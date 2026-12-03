@@ -222,7 +222,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
   char *mem;
   uint64 a;
 
-  if(newsz >= TRAPFRAME)
+  if(newsz >= DEV_MMIO_BASE)
     return 0;
   if(newsz < oldsz)
     return oldsz;
@@ -534,7 +534,7 @@ static char *
 uvm_resolve_kva(struct proc *p, uint64 va, int write)
 {
   uint64 va0 = PGROUNDDOWN(va);
-  if(p == 0 || va0 >= MAXVA)
+  if(p == 0 || va0 >= DEV_MMIO_BASE)
     return 0;
 
   pte_t *pte = walk(p->pagetable, va0, 0);
@@ -613,6 +613,25 @@ ismapped(pagetable_t pagetable, uint64 va)
   }
   if (*pte & PTE_V){
     return 1;
+  }
+  return 0;
+}
+
+int
+uvmmap_dev(pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
+{
+  if((va % PGSIZE) != 0 || (pa % PGSIZE) != 0 || (size % PGSIZE) != 0 || size == 0)
+    return -1;
+  if(va < DEV_MMIO_BASE || va + size < va || va + size > DEV_MMIO_TOP)
+    return -1;
+
+  for(uint64 off = 0; off < size; off += PGSIZE){
+    if(mappages(pagetable, va + off, PGSIZE, pa + off, PTE_R | PTE_W | PTE_U) != 0){
+      if(off > 0)
+        uvmunmap(pagetable, va, off / PGSIZE, 0);
+      return -1;
+    }
+    sfence_vma_va(va + off);
   }
   return 0;
 }

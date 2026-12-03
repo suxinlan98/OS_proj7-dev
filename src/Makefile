@@ -28,6 +28,7 @@ COMMON_OBJS = \
   $K/sysfile.o \
   $K/ipc.o \
   $K/irq.o \
+  $K/devmap.o \
   $K/initramfs.o \
   $K/initramfs_data.o
 
@@ -276,6 +277,7 @@ UPROGS=\
 	$(BUILD)/$U/_cowtest\
 	$(BUILD)/$U/_ctrd\
 	$(BUILD)/$U/_ctrcli\
+	$(BUILD)/$U/_dvmmaptest\
 
 EXT2_BLOCKS := $(shell awk '/^#define[[:space:]]+EXT2SIZE/{print $$3}' $K/param.h)
 

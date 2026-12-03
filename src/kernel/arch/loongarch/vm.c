@@ -177,7 +177,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
   uint64 a;
   uint64 perm;
 
-  if(newsz >= TRAPFRAME)
+  if(newsz >= DEV_MMIO_BASE)
     return 0;
   if(newsz < oldsz)
     return oldsz;
@@ -460,7 +460,7 @@ static char *
 uvm_resolve_kva(struct proc *p, uint64 va, int write)
 {
   uint64 va0 = PGROUNDDOWN(va);
-  if(p == 0 || va0 >= MAXVA)
+  if(p == 0 || va0 >= DEV_MMIO_BASE)
     return 0;
 
   pte_t *pte = walk(p->pagetable, va0, 0);
@@ -526,6 +526,27 @@ uvm_copy_between(struct proc *dst_p, uint64 dst_va,
     len -= n;
     dst_va += n;
     src_va += n;
+  }
+  return 0;
+}
+
+int
+uvmmap_dev(pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
+{
+  if((va % PGSIZE) != 0 || (pa % PGSIZE) != 0 || (size % PGSIZE) != 0 || size == 0)
+    return -1;
+  if(va < DEV_MMIO_BASE || va + size < va || va + size > DEV_MMIO_TOP)
+    return -1;
+
+  // Strongly-ordered uncached (MAT=0, omitting PTE_MAT), user R/W, non-exec.
+  uint64 perm = PTE_P | PTE_W | PTE_D | PTE_PLV | PTE_NX;
+  for(uint64 off = 0; off < size; off += PGSIZE){
+    if(mappages(pagetable, va + off, PGSIZE, pa + off, perm) != 0){
+      if(off > 0)
+        uvmunmap(pagetable, va, off / PGSIZE, 0);
+      return -1;
+    }
+    invtlb_va(va + off);
   }
   return 0;
 }

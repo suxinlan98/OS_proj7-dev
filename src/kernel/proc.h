@@ -141,6 +141,17 @@ enum procstate {
 
 #define PFLAG_SERVICE (1 << 0)  // resident microkernel service slot
 
+#define NDEVMAP 8  // max concurrent user-space MMIO mappings per process
+
+struct devmap {
+  uint64 va;      // page-aligned base user VA in [DEV_MMIO_BASE, DEV_MMIO_TOP)
+  uint64 pa;      // page-aligned base device PA
+  uint64 npages;  // number of mapped pages
+  uint64 off;     // sub-page offset (original pa - pa)
+  uint64 size;    // original requested byte size
+  int    valid;   // 1 if slot is active
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -181,4 +192,7 @@ struct proc {
   struct ipc_grant ipc_grants[NIPC_GRANTS]; // Call-scoped memory grants
   int ipc_ngrants;                    // Number of active grant slots (0..NIPC_GRANTS)
   int ipc_grant_in_use;               // Active cross-space copies pinning pagetable
+
+  // User-space device MMIO mappings (above p->sz, below TRAPFRAME)
+  struct devmap devmaps[NDEVMAP];
 };

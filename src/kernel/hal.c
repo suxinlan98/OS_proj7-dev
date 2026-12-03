@@ -86,3 +86,23 @@ hal_disk_rw(struct buf *b, int write)
 {
   virtio_disk_rw(b, write);
 }
+
+static int
+range_within(uint64 pa, uint64 size, uint64 base, uint64 limit)
+{
+  return pa >= base && pa <= limit && size <= limit - pa;
+}
+
+int
+hal_dev_mmio_allowed(uint64 pa, uint64 size)
+{
+  if(size == 0 || pa + size < pa)
+    return 0;
+  // Whitelist user-mappable MMIO devices on RISC-V QEMU virt:
+  // UART0 and VIRTIO0 only; explicitly exclude RAM, CLINT, and PLIC.
+  if(range_within(pa, size, UART0, UART0 + PGSIZE))
+    return 1;
+  if(range_within(pa, size, VIRTIO0, VIRTIO0 + PGSIZE))
+    return 1;
+  return 0;
+}

@@ -38,3 +38,5 @@
 #define SYS_irq_ack         37
 #define SYS_ipc_call_grant  38
 #define SYS_ipc_grant_copy  39
+#define SYS_dvmmap          40
+#define SYS_dvmunmap        41

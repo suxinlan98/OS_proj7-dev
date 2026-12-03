@@ -28,6 +28,9 @@
 #define KSTACK(p) (TRAPFRAME - ((p)+1)* 2*PGSIZE)
 #define TRAPFRAME (MAXVA - PGSIZE)
 #define TRAMPOLINE TRAPFRAME
+#define DEV_MMIO_TOP (TRAPFRAME - PGSIZE)
+#define DEV_MMIO_SIZE (1UL << 30)
+#define DEV_MMIO_BASE (DEV_MMIO_TOP - DEV_MMIO_SIZE)
 
 #else
 
@@ -94,5 +97,8 @@
 //   TRAPFRAME (p->trapframe, used by the trampoline)
 //   TRAMPOLINE (the same page as in the kernel)
 #define TRAPFRAME (TRAMPOLINE - PGSIZE)
+#define DEV_MMIO_TOP (TRAPFRAME - PGSIZE)
+#define DEV_MMIO_SIZE (1UL << 30)
+#define DEV_MMIO_BASE (DEV_MMIO_TOP - DEV_MMIO_SIZE)
 
 #endif

@@ -172,6 +172,7 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
   ipc_proc_init(p);
+  devmap_init(p);
 
   return p;
 }
@@ -196,6 +197,7 @@ freeproc(struct proc *p)
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
 
+  devmap_cleanup(p, pt);
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;
@@ -294,7 +296,7 @@ growproc(int n)
   sz = p->sz;
   if(n > 0){
     uint64 inc = (uint64)n;
-    if(sz + inc < sz || sz + inc >= TRAPFRAME)
+    if(sz + inc < sz || sz + inc >= DEV_MMIO_BASE)
       return -1;
     if((sz = uvmalloc(p->pagetable, sz, sz + inc, PTE_W | PTE_NX)) == 0) {
       return -1;
@@ -408,6 +410,7 @@ kexit(int status)
   struct trapframe *tf = p->trapframe;
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
+  devmap_cleanup(p, pt);
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;

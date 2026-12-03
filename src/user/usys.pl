@@ -66,3 +66,5 @@ entry("irq_unbind");
 entry("irq_enable");
 entry("irq_disable");
 entry("irq_ack");
+entry("dvmmap");
+entry("dvmunmap");

@@ -239,6 +239,7 @@ uint64          vmfault(pagetable_t, uint64, int);
 uint64          vmfault_proc(struct proc *, uint64, int);
 uint64          cow_alloc(pagetable_t, uint64);
 int             uvm_copy_between(struct proc *, uint64, struct proc *, uint64, uint64);
+int             uvmmap_dev(pagetable_t, uint64, uint64, uint64);
 
 // plic.c
 void            plicinit(void);
@@ -271,6 +272,11 @@ void            ipc_ep_notify(struct ipc_endpoint *, uint64);
 void            irqinit(void);
 int             irq_dispatch(int);
 void            irq_unbind_ep(struct ipc_endpoint *, uint64);
+
+// devmap.c
+void            devmap_init(struct proc *);
+void            devmap_cleanup(struct proc *, pagetable_t);
+int             hal_dev_mmio_allowed(uint64, uint64);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
