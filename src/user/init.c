@@ -1,5 +1,6 @@
-// init: Bootstraps microkernel services (uartd, consoled, virtio_diskd, xv6fsd,
-// ext2d, fat32d, vfsd) with least-privilege capabilities and launches sh.
+// init: Bootstraps and supervises microkernel services (uartd, consoled,
+// virtio_diskd, xv6fsd, ext2d, fat32d, vfsd) with least-privilege capabilities
+// and launches sh.
 
 #include "kernel/types.h"
 #include "include/stat.h"
@@ -18,6 +19,28 @@
 #include "include/fcntl.h"
 
 char *argv[] = { "sh", 0 };
+
+enum svc_id {
+  SVC_UART = 0,
+  SVC_CONSOLE,
+  SVC_BLK,
+  SVC_XV6FS,
+  SVC_EXT2,
+  SVC_FAT32,
+  SVC_VFS,
+  SVC_COUNT
+};
+
+static const char *svc_names[SVC_COUNT] = {
+  "uartd", "consoled", "virtio_diskd", "xv6fsd", "ext2d", "fat32d", "vfsd"
+};
+
+// Master endpoint capabilities retained privately by init for crash recovery.
+// Never inherited by sh or ordinary user processes (closed before exec("sh")).
+static int svc_eps[SVC_COUNT];
+static int svc_pids[SVC_COUNT];
+static int uart_irq;
+static int blk_irq;
 
 static void
 fmt_int(int val, char *buf)
@@ -126,75 +149,59 @@ spawn_service(const char *path, const char *name,
   return pid;
 }
 
-// Start uartd (/boot/uartd <recv_cap> <console_notify_cap>).
-// Consumes uart_ep; returns client send cap uart_cli or -1 on error.
 static int
-start_uartd(int uart_ep, int console_ep)
+launch_uartd(void)
 {
-  struct dev_info uart_info;
-  if(devinfo(DEV_ID_UART0, &uart_info) < 0)
+  int uart_srv = ipc_cap_mint(svc_eps[SVC_UART], CAP_R, 0);
+  int console_notify = ipc_cap_mint(svc_eps[SVC_CONSOLE], CAP_W, 0);
+  if(uart_srv < 0 || console_notify < 0){
+    if(uart_srv >= 0) ipc_close(uart_srv);
+    if(console_notify >= 0) ipc_close(console_notify);
     return -1;
-
-  int uart_srv = ipc_cap_mint(uart_ep, CAP_R, 0);
-  int console_notify = ipc_cap_mint(console_ep, CAP_W, 0);
-  int uart_cli = ipc_cap_mint(uart_ep, CAP_W, 0);
-  ipc_close(uart_ep);
-  if(uart_srv < 0 || console_notify < 0 || uart_cli < 0)
-    return -1;
+  }
 
   int args[2] = { uart_srv, console_notify };
   int pid = spawn_service("/boot/uartd", "uartd", args, 2, args, 2);
   ipc_close(uart_srv);
   ipc_close(console_notify);
-  if(pid < 0 || irq_grant(pid, uart_info.irq) < 0 ||
-     wait_service_ping(uart_cli, UART_OP_PING) < 0)
+  if(pid < 0 || irq_grant(pid, uart_irq) < 0 ||
+     wait_service_ping(svc_eps[SVC_UART], UART_OP_PING) < 0)
     return -1;
 
-  return uart_cli;
+  svc_pids[SVC_UART] = pid;
+  return pid;
 }
 
-// Start consoled (/boot/consoled <recv_cap> <uart_cli> <vfs_notify>).
-// Consumes console_ep and uart_cli; writes client send caps for vfsd and xv6fsd.
 static int
-start_consoled(int console_ep, int uart_cli, int vfs_ep,
-               int *console_vfs_out, int *console_xv6_out)
+launch_consoled(void)
 {
-  int console_srv = ipc_cap_mint(console_ep, CAP_R, 0);
-  int vfs_notify = ipc_cap_mint(vfs_ep, CAP_W, 0);
-  int console_vfs = ipc_cap_mint(console_ep, CAP_W, 0);
-  int console_xv6 = ipc_cap_mint(console_ep, CAP_W, 0);
-  ipc_close(console_ep);
-  if(console_srv < 0 || vfs_notify < 0 || console_vfs < 0 || console_xv6 < 0)
+  int console_srv = ipc_cap_mint(svc_eps[SVC_CONSOLE], CAP_R, 0);
+  int uart_cli = ipc_cap_mint(svc_eps[SVC_UART], CAP_W, 0);
+  int vfs_notify = ipc_cap_mint(svc_eps[SVC_VFS], CAP_W, 0);
+  if(console_srv < 0 || uart_cli < 0 || vfs_notify < 0){
+    if(console_srv >= 0) ipc_close(console_srv);
+    if(uart_cli >= 0) ipc_close(uart_cli);
+    if(vfs_notify >= 0) ipc_close(vfs_notify);
     return -1;
+  }
 
   int args[3] = { console_srv, uart_cli, vfs_notify };
   int pid = spawn_service("/boot/consoled", "consoled", args, 3, args, 3);
   ipc_close(console_srv);
   ipc_close(uart_cli);
   ipc_close(vfs_notify);
-  if(pid < 0 || wait_service_ping(console_vfs, CONSOLE_OP_PING) < 0)
+  if(pid < 0 || wait_service_ping(svc_eps[SVC_CONSOLE], CONSOLE_OP_PING) < 0)
     return -1;
 
-  *console_vfs_out = console_vfs;
-  *console_xv6_out = console_xv6;
-  return 0;
+  svc_pids[SVC_CONSOLE] = pid;
+  return pid;
 }
 
-// Start virtio_diskd (/boot/virtio_diskd <recv_cap> <dev_id>) on DEV_ID_BLK0,
-// and mint partition-isolated volume send caps for xv6fsd, ext2d, and fat32d.
 static int
-start_virtio_diskd(int blk_ep, int *blk_xv6_out, int *blk_ext2_out, int *blk_fat32_out)
+launch_virtio_diskd(void)
 {
-  struct dev_info blk_info;
-  if(devinfo(DEV_ID_BLK0, &blk_info) < 0)
-    return -1;
-
-  int blk_srv = ipc_cap_mint(blk_ep, CAP_R, 0);
-  int blk_xv6 = ipc_cap_mint(blk_ep, CAP_W, BLK_VOL_XV6);
-  int blk_ext2 = ipc_cap_mint(blk_ep, CAP_W, BLK_VOL_EXT2);
-  int blk_fat32 = ipc_cap_mint(blk_ep, CAP_W, BLK_VOL_FAT32);
-  ipc_close(blk_ep);
-  if(blk_srv < 0 || blk_xv6 < 0 || blk_ext2 < 0 || blk_fat32 < 0)
+  int blk_srv = ipc_cap_mint(svc_eps[SVC_BLK], CAP_R, 0);
+  if(blk_srv < 0)
     return -1;
 
   int keep[1] = { blk_srv };
@@ -202,57 +209,61 @@ start_virtio_diskd(int blk_ep, int *blk_xv6_out, int *blk_ext2_out, int *blk_fat
   int pid = spawn_service("/boot/virtio_diskd", "virtio_diskd",
                           keep, 1, args, 2);
   ipc_close(blk_srv);
-  if(pid < 0 || irq_grant(pid, blk_info.irq) < 0 ||
-     wait_service_ping(blk_xv6, BLK_OP_PING) < 0)
+  if(pid < 0 || irq_grant(pid, blk_irq) < 0 ||
+     wait_service_ping(svc_eps[SVC_BLK], BLK_OP_PING) < 0)
     return -1;
 
-  *blk_xv6_out = blk_xv6;
-  *blk_ext2_out = blk_ext2;
-  *blk_fat32_out = blk_fat32;
-  return 0;
+  svc_pids[SVC_BLK] = pid;
+  return pid;
 }
 
-// Spawn a user-space filesystem daemon (xv6fsd / ext2d / fat32d), verify
-// readiness via FS_OP_PING, and return its client send cap for vfsd.
 static int
-start_fsd(const char *path, const char *name, int blk_cap, int console_cap)
+launch_fsd(enum svc_id id, const char *path, const char *name,
+           uint64 vol_badge, int with_console)
 {
-  int fs_ep = ipc_ep_create();
-  if(fs_ep < 0)
-    return -1;
-
-  int fs_srv = ipc_cap_mint(fs_ep, CAP_R, 0);
-  int fs_cli = ipc_cap_mint(fs_ep, CAP_W, 0);
-  ipc_close(fs_ep);
-  if(fs_srv < 0 || fs_cli < 0)
-    return -1;
-
-  int args[3] = { fs_srv, blk_cap, console_cap };
-  int nargs = (console_cap >= 0) ? 3 : 2;
-  int pid = spawn_service(path, name, args, nargs, args, nargs);
-  ipc_close(fs_srv);
-  ipc_close(blk_cap);
-  if(console_cap >= 0)
-    ipc_close(console_cap);
-  if(pid < 0 || wait_service_ping(fs_cli, FS_OP_PING) < 0){
-    ipc_close(fs_cli);
+  int fs_srv = ipc_cap_mint(svc_eps[id], CAP_R, 0);
+  int blk_cli = ipc_cap_mint(svc_eps[SVC_BLK], CAP_W, vol_badge);
+  int console_cli = with_console ? ipc_cap_mint(svc_eps[SVC_CONSOLE], CAP_W, 0) : -1;
+  if(fs_srv < 0 || blk_cli < 0 || (with_console && console_cli < 0)){
+    if(fs_srv >= 0) ipc_close(fs_srv);
+    if(blk_cli >= 0) ipc_close(blk_cli);
+    if(console_cli >= 0) ipc_close(console_cli);
     return -1;
   }
 
-  return fs_cli;
+  int args[3] = { fs_srv, blk_cli, console_cli };
+  int nargs = with_console ? 3 : 2;
+  int pid = spawn_service(path, name, args, nargs, args, nargs);
+  ipc_close(fs_srv);
+  ipc_close(blk_cli);
+  if(console_cli >= 0)
+    ipc_close(console_cli);
+  if(pid < 0 || wait_service_ping(svc_eps[id], FS_OP_PING) < 0)
+    return -1;
+
+  svc_pids[id] = pid;
+  return pid;
 }
 
-// Start vfsd (/boot/vfsd <recv_cap> <hook_cap> <console_cli> <xv6_cli>
-// <ext2_cli> <fat32_cli>), close all backend send caps in init so ordinary
-// processes never inherit them, and place CAP_VFSD at slot 15.
 static int
-start_vfsd(int vfs_ep, int console_cli,
-           int xv6_cli, int ext2_cli, int fat32_cli)
+launch_vfsd(void)
 {
-  int vfs_srv = ipc_cap_mint(vfs_ep, CAP_R, 0);
-  int vfs_hook = ipc_cap_mint(vfs_ep, CAP_W, 0);
-  if(vfs_srv < 0 || vfs_hook < 0)
+  int vfs_srv = ipc_cap_mint(svc_eps[SVC_VFS], CAP_R, 0);
+  int vfs_hook = ipc_cap_mint(svc_eps[SVC_VFS], CAP_W, 0);
+  int console_cli = ipc_cap_mint(svc_eps[SVC_CONSOLE], CAP_W, 0);
+  int xv6_cli = ipc_cap_mint(svc_eps[SVC_XV6FS], CAP_W, 0);
+  int ext2_cli = ipc_cap_mint(svc_eps[SVC_EXT2], CAP_W, 0);
+  int fat32_cli = ipc_cap_mint(svc_eps[SVC_FAT32], CAP_W, 0);
+  if(vfs_srv < 0 || vfs_hook < 0 || console_cli < 0 ||
+     xv6_cli < 0 || ext2_cli < 0 || fat32_cli < 0){
+    if(vfs_srv >= 0) ipc_close(vfs_srv);
+    if(vfs_hook >= 0) ipc_close(vfs_hook);
+    if(console_cli >= 0) ipc_close(console_cli);
+    if(xv6_cli >= 0) ipc_close(xv6_cli);
+    if(ext2_cli >= 0) ipc_close(ext2_cli);
+    if(fat32_cli >= 0) ipc_close(fat32_cli);
     return -1;
+  }
 
   int args[6] = { vfs_srv, vfs_hook, console_cli, xv6_cli, ext2_cli, fat32_cli };
   int pid = spawn_service("/boot/vfsd", "vfsd", args, 6, args, 6);
@@ -262,56 +273,78 @@ start_vfsd(int vfs_ep, int console_cli,
   ipc_close(xv6_cli);
   ipc_close(ext2_cli);
   ipc_close(fat32_cli);
-  if(pid < 0)
+  if(pid < 0 || wait_service_ping(svc_eps[SVC_VFS], VFS_OP_PING) < 0)
     return -1;
 
-  int vfs_cli = place_cap_at_slot(vfs_ep, CAP_W, 0, CAP_VFSD);
-  ipc_close(vfs_ep);
-  if(vfs_cli != CAP_VFSD || wait_service_ping(CAP_VFSD, VFS_OP_PING) < 0)
-    return -1;
+  svc_pids[SVC_VFS] = pid;
+  return pid;
+}
 
-  return 0;
+static int
+launch_service_by_id(enum svc_id id)
+{
+  switch(id){
+  case SVC_UART:
+    return launch_uartd();
+  case SVC_CONSOLE:
+    return launch_consoled();
+  case SVC_BLK:
+    return launch_virtio_diskd();
+  case SVC_XV6FS:
+    return launch_fsd(SVC_XV6FS, "/boot/xv6fsd", "xv6fsd", BLK_VOL_XV6, 1);
+  case SVC_EXT2:
+    return launch_fsd(SVC_EXT2, "/boot/ext2d", "ext2d", BLK_VOL_EXT2, 0);
+  case SVC_FAT32:
+    return launch_fsd(SVC_FAT32, "/boot/fat32d", "fat32d", BLK_VOL_FAT32, 0);
+  case SVC_VFS:
+    return launch_vfsd();
+  default:
+    return -1;
+  }
+}
+
+static void
+handle_service_exit(int wpid)
+{
+  for(int i = 0; i < SVC_COUNT; i++){
+    if(svc_pids[i] > 0 && svc_pids[i] == wpid){
+      svc_pids[i] = -1;
+      int npid = launch_service_by_id((enum svc_id)i);
+      // Log only after restart + PING succeeds so restarting uartd/consoled
+      // never deadlocks init on console write.
+      if(npid > 0)
+        printf("init: restarted %s (pid %d)\n", svc_names[i], npid);
+      return;
+    }
+  }
 }
 
 static int
 bootstrap_core_services(void)
 {
-  int uart_ep = ipc_ep_create();
-  int console_ep = ipc_ep_create();
-  int blk_ep = ipc_ep_create();
-  int vfs_ep = ipc_ep_create();
-  if(uart_ep < 0 || console_ep < 0 || blk_ep < 0 || vfs_ep < 0)
+  struct dev_info uart_info, blk_info;
+  if(devinfo(DEV_ID_UART0, &uart_info) < 0 || devinfo(DEV_ID_BLK0, &blk_info) < 0)
+    return -1;
+  uart_irq = uart_info.irq;
+  blk_irq = blk_info.irq;
+
+  for(int i = 0; i < SVC_COUNT; i++){
+    svc_eps[i] = ipc_ep_create();
+    svc_pids[i] = -1;
+    if(svc_eps[i] < 0)
+      return -1;
+  }
+
+  for(int i = 0; i < SVC_COUNT; i++){
+    if(launch_service_by_id((enum svc_id)i) < 0)
+      return -1;
+  }
+
+  // Place CAP_VFSD at fixed slot 15 for init and forked user processes.
+  int vfs_cli = place_cap_at_slot(svc_eps[SVC_VFS], CAP_W, 0, CAP_VFSD);
+  if(vfs_cli != CAP_VFSD || wait_service_ping(CAP_VFSD, VFS_OP_PING) < 0)
     return -1;
 
-  int uart_cli = start_uartd(uart_ep, console_ep);
-  if(uart_cli < 0)
-    return -1;
-
-  int console_vfs = -1, console_xv6 = -1;
-  if(start_consoled(console_ep, uart_cli, vfs_ep, &console_vfs, &console_xv6) < 0)
-    return -1;
-
-  int blk_xv6 = -1, blk_ext2 = -1, blk_fat32 = -1;
-  if(start_virtio_diskd(blk_ep, &blk_xv6, &blk_ext2, &blk_fat32) < 0)
-    return -1;
-
-  int xv6_cli = start_fsd("/boot/xv6fsd", "xv6fsd", blk_xv6, console_xv6);
-  if(xv6_cli < 0)
-    return -1;
-
-  int ext2_cli = start_fsd("/boot/ext2d", "ext2d", blk_ext2, -1);
-  if(ext2_cli < 0)
-    return -1;
-
-  int fat32_cli = start_fsd("/boot/fat32d", "fat32d", blk_fat32, -1);
-  if(fat32_cli < 0)
-    return -1;
-
-  if(start_vfsd(vfs_ep, console_vfs, xv6_cli, ext2_cli, fat32_cli) < 0)
-    return -1;
-
-  int keep_vfs[1] = { CAP_VFSD };
-  close_all_except_list(keep_vfs, 1);
   return 0;
 }
 
@@ -338,6 +371,10 @@ main(void)
       exit(1);
     }
     if(pid == 0){
+      // Strip supervisor master endpoints before exec so sh and ordinary
+      // user processes inherit only CAP_VFSD.
+      int keep_vfs[1] = { CAP_VFSD };
+      close_all_except_list(keep_vfs, 1);
       exec("sh", argv);
       printf("init: exec sh failed\n");
       exit(1);
@@ -350,6 +387,8 @@ main(void)
       } else if(wpid < 0){
         printf("init: wait returned an error\n");
         exit(1);
+      } else {
+        handle_service_exit(wpid);
       }
     }
   }

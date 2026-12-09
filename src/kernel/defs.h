@@ -183,6 +183,7 @@ int             irq_route_bound(int);
 int             irq_authority_grant(struct proc *, int);
 int             irq_grant_pid(int, int);
 void            irq_authority_release(struct proc *);
+void            irq_proc_exit(struct proc *);
 int             proc_irq_authorized(struct proc *, int);
 
 // devmap.c

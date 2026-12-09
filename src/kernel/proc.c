@@ -594,10 +594,10 @@ kexit(int status)
   // Notify subscribed user-space services before waking waiting parent.
   proc_notify_exit(p->pid);
 
-  // Revoke delegated IRQ authority at process death, after IPC teardown
-  // (which may auto-unbind the route). freeproc() repeats this as an
-  // idempotent safety net for failed creations and slot reuse.
-  irq_authority_release(p);
+  // Revoke delegated IRQ authority and tear down any active routes at process
+  // death (with no locks held). freeproc() repeats irq_authority_release() as
+  // an idempotent safety net for failed creations and slot reuse.
+  irq_proc_exit(p);
 
   // Free the exiting process's own user address space and trapframe in
   // parallel here (with no locks held) rather than serializing all zombie
