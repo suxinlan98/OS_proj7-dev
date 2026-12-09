@@ -182,6 +182,10 @@ fs_namelen(const char *name)
   return n;
 }
 
+static uint64 cur_req_rcvid;
+static uint64 pending_reply_rcvid;
+static struct ipc_reply_msg pending_reply_msg;
+
 static void
 reply_status(uint64 rcvid, int status, uint64 d0)
 {
@@ -191,6 +195,11 @@ reply_status(uint64 rcvid, int status, uint64 d0)
   memset(&rep, 0, sizeof(rep));
   rep.status = status;
   rep.data[0] = d0;
+  if(rcvid == cur_req_rcvid && pending_reply_rcvid == 0){
+    pending_reply_rcvid = rcvid;
+    pending_reply_msg = rep;
+    return;
+  }
   ipc_reply(rcvid, &rep);
 }
 
@@ -2133,7 +2142,13 @@ main(int argc, char *argv[])
   ipc_close(hook_cap);
 
   struct ipc_request_msg req;
-  while(ipc_recv(recv_cap, &req) == EIPC_OK){
+  for(;;){
+    uint64 rep_rcvid = pending_reply_rcvid;
+    pending_reply_rcvid = 0;
+    if(ipc_reply_recv(recv_cap, rep_rcvid,
+                      rep_rcvid ? &pending_reply_msg : 0, &req) != EIPC_OK)
+      break;
+    cur_req_rcvid = (req.tag == IPC_TAG_NOTIFY) ? 0 : req.rcvid;
     if(req.tag == IPC_TAG_NOTIFY){
       if(req.notify & VFS_NOTIFY_CONSOLE_RX)
         pump_console_waiters();

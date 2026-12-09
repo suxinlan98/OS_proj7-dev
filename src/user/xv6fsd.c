@@ -106,6 +106,23 @@ console_log_ireclaim(uint inum)
 
 // ---- IPC reply helpers ----
 
+static uint64 cur_req_rcvid;
+static uint64 pending_reply_rcvid;
+static struct ipc_reply_msg pending_reply_msg;
+
+static void
+send_reply(uint64 rcvid, const struct ipc_reply_msg *rep)
+{
+  if(rcvid == 0)
+    return;
+  if(rcvid == cur_req_rcvid && pending_reply_rcvid == 0){
+    pending_reply_rcvid = rcvid;
+    pending_reply_msg = *rep;
+    return;
+  }
+  ipc_reply(rcvid, rep);
+}
+
 static void
 reply_status(uint64 rcvid, int status)
 {
@@ -114,7 +131,7 @@ reply_status(uint64 rcvid, int status)
   struct ipc_reply_msg rep;
   memset(&rep, 0, sizeof(rep));
   rep.status = status;
-  ipc_reply(rcvid, &rep);
+  send_reply(rcvid, &rep);
 }
 
 static void
@@ -129,7 +146,7 @@ reply_node(uint64 rcvid, const struct xv6_inode *xi)
   rep.data[1] = (uint64)(ushort)xi->type;
   rep.data[2] = (uint64)(ushort)xi->major;
   rep.data[3] = (uint64)(ushort)xi->minor;
-  ipc_reply(rcvid, &rep);
+  send_reply(rcvid, &rep);
 }
 
 // ---- Name helpers ----
@@ -1016,7 +1033,7 @@ handle_read_common(const struct ipc_request_msg *req, int is_readdir)
   if(off > xi->size || off + n < off){
     rep.status = 0;
     rep.data[0] = (uint64)off;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
   if(off + n > xi->size)
@@ -1046,7 +1063,7 @@ handle_read_common(const struct ipc_request_msg *req, int is_readdir)
 
   rep.status = (int)tot;
   rep.data[0] = (uint64)cur_off;
-  ipc_reply(req->rcvid, &rep);
+  send_reply(req->rcvid, &rep);
 }
 
 static void
@@ -1160,7 +1177,7 @@ handle_stat(const struct ipc_request_msg *req)
   rep.data[0] = (uint64)(ushort)xi->type;
   rep.data[1] = (uint64)(ushort)xi->nlink;
   rep.data[2] = (uint64)xi->size;
-  ipc_reply(req->rcvid, &rep);
+  send_reply(req->rcvid, &rep);
 }
 
 static void
@@ -1227,7 +1244,13 @@ main(int argc, char *argv[])
     console_cap = atoi(argv[3]);
 
   struct ipc_request_msg req;
-  while(ipc_recv(recv_cap, &req) == EIPC_OK){
+  for(;;){
+    uint64 rep_rcvid = pending_reply_rcvid;
+    pending_reply_rcvid = 0;
+    if(ipc_reply_recv(recv_cap, rep_rcvid,
+                      rep_rcvid ? &pending_reply_msg : 0, &req) != EIPC_OK)
+      break;
+    cur_req_rcvid = (req.tag == IPC_TAG_NOTIFY) ? 0 : req.rcvid;
     if(req.tag == IPC_TAG_NOTIFY)
       continue;
     if(req.rcvid == 0)

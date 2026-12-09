@@ -143,6 +143,22 @@ service_uart_hw(int ack_irq)
 }
 
 static int hw_ready;
+static uint64 cur_req_rcvid;
+static uint64 pending_reply_rcvid;
+static struct ipc_reply_msg pending_reply_msg;
+
+static void
+send_reply(uint64 rcvid, const struct ipc_reply_msg *rep)
+{
+  if(rcvid == 0)
+    return;
+  if(rcvid == cur_req_rcvid && pending_reply_rcvid == 0){
+    pending_reply_rcvid = rcvid;
+    pending_reply_msg = *rep;
+    return;
+  }
+  ipc_reply(rcvid, rep);
+}
 
 static void
 handle_write(const struct ipc_request_msg *req)
@@ -152,24 +168,24 @@ handle_write(const struct ipc_request_msg *req)
 
   if(!hw_ready){
     rep.status = EIPC_BUSY;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
 
   uint32 n = req->grant_len[0];
   if(n == 0){
     rep.status = 0;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
   if((req->grant_flags[0] & IPC_GRANT_R) == 0){
     rep.status = -1;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
   if(pending_tx_rcvid != 0){
     rep.status = EIPC_BUSY;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
 
@@ -188,7 +204,7 @@ handle_read_poll(const struct ipc_request_msg *req)
 
   if(!hw_ready){
     rep.status = EIPC_BUSY;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
 
@@ -198,12 +214,12 @@ handle_read_poll(const struct ipc_request_msg *req)
   uint32 max_len = req->grant_len[0];
   if(max_len == 0 || rx_r == rx_w){
     rep.status = 0;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
   if((req->grant_flags[0] & IPC_GRANT_W) == 0){
     rep.status = -1;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
 
@@ -222,7 +238,7 @@ handle_read_poll(const struct ipc_request_msg *req)
 
     if(ipc_grant_write(req->rcvid, 0, total, stage, chunk) != EIPC_OK){
       rep.status = (total > 0) ? (int)total : -1;
-      ipc_reply(req->rcvid, &rep);
+      send_reply(req->rcvid, &rep);
       return;
     }
     rx_r += chunk;
@@ -230,7 +246,7 @@ handle_read_poll(const struct ipc_request_msg *req)
   }
 
   rep.status = (int)total;
-  ipc_reply(req->rcvid, &rep);
+  send_reply(req->rcvid, &rep);
 }
 
 static int
@@ -277,7 +293,13 @@ main(int argc, char *argv[])
   console_notify_cap = atoi(argv[2]);
 
   struct ipc_request_msg req;
-  while(ipc_recv(recv_cap, &req) == EIPC_OK){
+  for(;;){
+    uint64 rep_rcvid = pending_reply_rcvid;
+    pending_reply_rcvid = 0;
+    if(ipc_reply_recv(recv_cap, rep_rcvid,
+                      rep_rcvid ? &pending_reply_msg : 0, &req) != EIPC_OK)
+      break;
+    cur_req_rcvid = (req.tag == IPC_TAG_NOTIFY) ? 0 : req.rcvid;
     if(req.tag == IPC_TAG_NOTIFY){
       if(hw_ready && (req.notify & UART_IRQ_NOTIFY_BIT))
         service_uart_hw(1);
@@ -294,10 +316,12 @@ main(int argc, char *argv[])
       } else {
         rep.status = init_uart_hw();
       }
-      if(req.rcvid != 0)
-        ipc_reply(req.rcvid, &rep);
-      if(!hw_ready && req.sender_pid == 1 && rep.status < 0)
+      if(!hw_ready && req.sender_pid == 1 && rep.status < 0){
+        if(req.rcvid != 0)
+          ipc_reply(req.rcvid, &rep);
         exit(1);
+      }
+      send_reply(req.rcvid, &rep);
     } else if(req.tag == UART_OP_WRITE){
       if(req.rcvid != 0)
         handle_write(&req);
@@ -308,7 +332,7 @@ main(int argc, char *argv[])
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = EIPC_INVAL;
-      ipc_reply(req.rcvid, &rep);
+      send_reply(req.rcvid, &rep);
     }
   }
 

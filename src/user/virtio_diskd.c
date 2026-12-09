@@ -661,13 +661,30 @@ alloc_slot(void)
   return -1;
 }
 
+static uint64 cur_req_rcvid;
+static uint64 pending_reply_rcvid;
+static struct ipc_reply_msg pending_reply_msg;
+
+static void
+send_reply(uint64 rcvid, const struct ipc_reply_msg *rep)
+{
+  if(rcvid == 0)
+    return;
+  if(rcvid == cur_req_rcvid && pending_reply_rcvid == 0){
+    pending_reply_rcvid = rcvid;
+    pending_reply_msg = *rep;
+    return;
+  }
+  ipc_reply(rcvid, rep);
+}
+
 static void
 reply_status(uint64 rcvid, int status)
 {
   struct ipc_reply_msg rep;
   memset(&rep, 0, sizeof(rep));
   rep.status = status;
-  ipc_reply(rcvid, &rep);
+  send_reply(rcvid, &rep);
 }
 
 // Submit one validated block read/write request onto a free inflight slot.
@@ -1009,7 +1026,13 @@ main(int argc, char *argv[])
   dev_id = atoi(argv[2]);
 
   struct ipc_request_msg req;
-  while(ipc_recv(recv_cap, &req) == EIPC_OK){
+  for(;;){
+    uint64 rep_rcvid = pending_reply_rcvid;
+    pending_reply_rcvid = 0;
+    if(ipc_reply_recv(recv_cap, rep_rcvid,
+                      rep_rcvid ? &pending_reply_msg : 0, &req) != EIPC_OK)
+      break;
+    cur_req_rcvid = (req.tag == IPC_TAG_NOTIFY) ? 0 : req.rcvid;
     if(req.tag == IPC_TAG_NOTIFY){
       if(hw_ready && (req.notify & BLK_IRQ_NOTIFY_BIT))
         service_blk_irq();
@@ -1026,10 +1049,12 @@ main(int argc, char *argv[])
       } else {
         rep.status = init_blk_hw();
       }
-      if(req.rcvid != 0)
-        ipc_reply(req.rcvid, &rep);
-      if(!hw_ready && req.sender_pid == 1 && rep.status < 0)
+      if(!hw_ready && req.sender_pid == 1 && rep.status < 0){
+        if(req.rcvid != 0)
+          ipc_reply(req.rcvid, &rep);
         exit(1);
+      }
+      send_reply(req.rcvid, &rep);
     } else if(req.tag == BLK_OP_INFO){
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
@@ -1048,8 +1073,7 @@ main(int argc, char *argv[])
           rep.data[3] = req.badge;
         }
       }
-      if(req.rcvid != 0)
-        ipc_reply(req.rcvid, &rep);
+      send_reply(req.rcvid, &rep);
     } else if(req.tag == BLK_OP_READ || req.tag == BLK_OP_WRITE){
       if(req.rcvid != 0)
         handle_io_req(&req);

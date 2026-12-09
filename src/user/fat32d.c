@@ -228,6 +228,23 @@ fat32_tolower(char c)
 
 // ---- IPC helpers ----
 
+static uint64 cur_req_rcvid;
+static uint64 pending_reply_rcvid;
+static struct ipc_reply_msg pending_reply_msg;
+
+static void
+send_reply(uint64 rcvid, const struct ipc_reply_msg *rep)
+{
+  if(rcvid == 0)
+    return;
+  if(rcvid == cur_req_rcvid && pending_reply_rcvid == 0){
+    pending_reply_rcvid = rcvid;
+    pending_reply_msg = *rep;
+    return;
+  }
+  ipc_reply(rcvid, rep);
+}
+
 static void
 reply_status(uint64 rcvid, int status)
 {
@@ -236,7 +253,7 @@ reply_status(uint64 rcvid, int status)
   struct ipc_reply_msg rep;
   memset(&rep, 0, sizeof(rep));
   rep.status = status;
-  ipc_reply(rcvid, &rep);
+  send_reply(rcvid, &rep);
 }
 
 static void
@@ -251,7 +268,7 @@ reply_node(uint64 rcvid, const struct fat32_node *fn)
   rep.data[1] = (uint64)(ushort)fn->type;
   rep.data[2] = 0;
   rep.data[3] = 0;
-  ipc_reply(rcvid, &rep);
+  send_reply(rcvid, &rep);
 }
 
 static int
@@ -1485,14 +1502,14 @@ handle_read_common(const struct ipc_request_msg *req, int is_readdir)
     int r = fat32_readdir_to_grant(fn, req->rcvid, &cur, n);
     rep.status = r;
     rep.data[0] = (uint64)cur;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
 
   if(off > fn->size || off + n < off){
     rep.status = 0;
     rep.data[0] = (uint64)off;
-    ipc_reply(req->rcvid, &rep);
+    send_reply(req->rcvid, &rep);
     return;
   }
   if(off + n > fn->size)
@@ -1522,7 +1539,7 @@ handle_read_common(const struct ipc_request_msg *req, int is_readdir)
 
   rep.status = (int)tot;
   rep.data[0] = (uint64)off;
-  ipc_reply(req->rcvid, &rep);
+  send_reply(req->rcvid, &rep);
 }
 
 static void
@@ -1629,7 +1646,7 @@ handle_stat(const struct ipc_request_msg *req)
   rep.data[0] = (uint64)(ushort)fn->type;
   rep.data[1] = (uint64)(ushort)fn->nlink;
   rep.data[2] = (uint64)fn->size;
-  ipc_reply(req->rcvid, &rep);
+  send_reply(req->rcvid, &rep);
 }
 
 static void
@@ -1693,7 +1710,13 @@ main(int argc, char *argv[])
   blk_cap = atoi(argv[2]);
 
   struct ipc_request_msg req;
-  while(ipc_recv(recv_cap, &req) == EIPC_OK){
+  for(;;){
+    uint64 rep_rcvid = pending_reply_rcvid;
+    pending_reply_rcvid = 0;
+    if(ipc_reply_recv(recv_cap, rep_rcvid,
+                      rep_rcvid ? &pending_reply_msg : 0, &req) != EIPC_OK)
+      break;
+    cur_req_rcvid = (req.tag == IPC_TAG_NOTIFY) ? 0 : req.rcvid;
     if(req.tag == IPC_TAG_NOTIFY)
       continue;
     if(req.rcvid == 0)
