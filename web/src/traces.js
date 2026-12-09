@@ -25,8 +25,8 @@ const commonEntry = (program, source, line, args) => [
       param('a7 / syscall no.', 'register', '系统调用号，决定内核调用哪个 sys_* 函数'),
       param('a0-a5', 'register', '系统调用参数寄存器；地址值此时仍是用户虚拟地址'),
     ]),
-  node('dispatch', 'syscall', '系统调用分派', 'syscall(void)', 'src/kernel/syscall.c', 136,
-    '从陷阱帧取得系统调用号，在 syscalls[] 表中找到处理函数，并把返回值写回用户寄存器。', [
+  node('dispatch', 'syscall', '系统调用分派', 'syscall(void)', 'src/kernel/syscall.c', 162,
+    '从陷阱帧取得系统调用号，在 syscalls[] 表中找到处理函数（IPC / 进程管理等纯内核原语），并把返回值写回用户寄存器。', [
       param('num', 'int', '从 trapframe 读取的系统调用号'),
       param('p->trapframe->a0', 'uint64', '处理完成后保存返回值的位置'),
     ]),
@@ -35,10 +35,10 @@ const commonEntry = (program, source, line, args) => [
 const backendFor = (target, state) => {
   const absolute = resolvePath(state.cwd, target || '.');
   if (state.mounts.ext2 && (absolute === state.mounts.ext2 || absolute.startsWith(`${state.mounts.ext2}/`)))
-    return { type: 'ext2', label: 'ext2', lookup: 'ext2_lookup(dp, name)', file: 'src/kernel/ext2.c', line: 592 };
+    return { type: 'ext2', label: 'ext2', lookup: 'handle_lookup(req)', file: 'src/user/ext2d.c', line: 1146 };
   if (state.mounts.fat32 && (absolute === state.mounts.fat32 || absolute.startsWith(`${state.mounts.fat32}/`)))
-    return { type: 'fat32', label: 'FAT32', lookup: 'fat32_lookup(dp, name)', file: 'src/kernel/fat32.c', line: 1001 };
-  return { type: 'xv6', label: 'xv6', lookup: 'dirlookup(dp, name, poff)', file: 'src/kernel/fs.c', line: 636 };
+    return { type: 'fat32', label: 'FAT32', lookup: 'handle_lookup(req)', file: 'src/user/fat32d.c', line: 1167 };
+  return { type: 'xv6', label: 'xv6', lookup: 'handle_lookup(req)', file: 'src/user/xv6fsd.c', line: 681 };
 };
 
 export function resolvePath(cwd, target = '.') {
@@ -55,17 +55,17 @@ export function resolvePath(cwd, target = '.') {
 function pathNodes(target, state, backend, parent = false) {
   const absolute = resolvePath(state.cwd, target);
   return [
-    node('path', 'vfs', parent ? '解析父目录' : '解析路径', parent ? 'nameiparent(path, name)' : 'namei(path)', 'src/kernel/fs.c', parent ? 782 : 775,
-      `将路径“${target}”逐分量解析。本次是${target.startsWith('/') ? '绝对路径，从 ROOTINO 开始' : `相对路径，从 cwd=${state.cwd} 开始`}。`, [
-        param('path', 'char *', '待解析路径字符串；进入内核后已复制到内核缓冲区', target),
-        param('name', 'char[DIRSIZ]', parent ? '输出最后一级名字' : 'namex() 内部暂存当前路径分量'),
+    node('path', 'vfs', parent ? '解析父目录' : '解析路径', parent ? 'vfs_nameiparent(pid, path, name)' : 'vfs_namei(pid, path)', 'src/user/vfsd.c', parent ? 1019 : 1012,
+      `由用户态 vfsd 将路径“${target}”逐分量解析。本次是${target.startsWith('/') ? '绝对路径，从根挂载点开始' : `相对路径，从 cwd=${state.cwd} 开始`}。`, [
+        param('path', 'char *', '待解析路径字符串；经 IPC Grant 复制到 vfsd', target),
+        param('name', 'char[DIRSIZ]', parent ? '输出最后一级名字' : 'namex_ext() 内部暂存当前路径分量'),
       ], [
         { name: 'absolute path', meaning: '规范化后的目标路径', value: absolute },
-        { name: 'ip', meaning: '当前正在解析的目录 inode 指针', value: target.startsWith('/') ? 'ROOTINO' : 'myproc()->cwd' },
+        { name: 'vp', meaning: '当前正在解析的目录 vnode 指针', value: target.startsWith('/') ? 'vfs_root()' : 'proc->cwd' },
       ]),
-    node('lookup', 'vfs', `${backend.label} 目录查找`, `vfs_lookup() → ${backend.lookup}`, backend.file, backend.line,
-      `由当前目录 inode 的 ops->lookup 分派到 ${backend.label} 后端，将路径分量名称转换为下一级 inode。`, [
-        param('dp', 'struct inode *', 'directory pointer，当前目录的内存 inode'),
+    node('lookup', 'vfs', `${backend.label} 目录查找`, `FS_OP_LOOKUP → ${backend.lookup}`, backend.file, backend.line,
+      `vfsd 通过 fs_abi IPC 调用 ${backend.label} 用户态服务，将路径分量名称转换为目标 inode 元数据。`, [
+        param('dir_inum', 'uint', '当前目录在后端服务中的 inode 编号'),
         param('name', 'char *', '当前路径分量名称'),
       ]),
   ];
@@ -75,58 +75,53 @@ function readTrace(args, state, program = 'cat') {
   const target = args.tokens[1] || '.';
   const backend = backendFor(target, state);
   const backendRead = {
-    xv6: { fn: 'readi()', file: 'src/kernel/fs.c', line: 556 },
-    ext2: { fn: 'ext2_readi()', file: 'src/kernel/ext2.c', line: 971 },
-    fat32: { fn: 'fat32_readi()', file: 'src/kernel/fat32.c', line: 850 },
+    xv6: { fn: 'handle_read_common()', file: 'src/user/xv6fsd.c', line: 1005 },
+    ext2: { fn: 'handle_read_common()', file: 'src/user/ext2d.c', line: 1476 },
+    fat32: { fn: 'handle_read_common()', file: 'src/user/fat32d.c', line: 1472 },
   }[backend.type];
   const blockFn = backend.type === 'xv6'
-    ? 'bmap() → bread()'
-    : backend.type === 'fat32' ? 'FAT 链 → block_read_bytes()' : 'block_read_bytes()';
-  const blockFile = backend.type === 'xv6' ? 'src/kernel/fs.c' : 'src/kernel/block.c';
-  const blockLine = backend.type === 'xv6' ? 467 : 17;
+    ? 'bmap() → bcache_read()'
+    : backend.type === 'fat32' ? 'FAT 链 → bcache_read_bytes()' : 'bcache_read_bytes()';
+  const blockFile = 'src/user/bcache.c';
+  const blockLine = 215;
   return [
     ...commonEntry(program, `src/user/${program}.c`, program === 'cat' ? 25 : 77, args),
     ...pathNodes(target, state, backend),
-    node('open', 'syscall', '打开文件', 'sys_open(void)', 'src/kernel/sysfile.c', 331,
-      '校验用户参数和打开模式，得到 inode，并创建 struct file 与 fd 的映射。', [
-        param('path', 'char *', '用户提供的路径，argstr() 将它复制到内核数组', target),
+    node('open', 'syscall', 'IPC 打开文件', 'open() → VFS_OP_OPEN', 'src/user/ulib.c', 13,
+      '用户态 ulib 将路径通过随调用 Grant 发送至 vfsd，由 handle_open() 建立打开文件对象与 fd 映射。', [
+        param('path', 'char *', '用户提供的路径', target),
         param('omode', 'int', '打开方式；读取通常为 O_RDONLY', 'O_RDONLY'),
       ]),
-    node('fd', 'file', '文件描述符映射', 'fd → proc->ofile[fd] → struct file', 'src/kernel/file.h', 3,
-      '用户只持有整数 fd；内核的 struct file 保存可读权限、共享偏移 off 和 inode 指针 ip。', [
+    node('fd', 'file', '文件描述符映射', 'fd → vfs_proc.ofile[fd] → struct vfs_file', 'src/user/vfsd.c', 86,
+      '用户只持有整数 fd；vfsd 维护的 struct vfs_file 保存可读权限、共享偏移 off 和 vnode 指针 vp。', [
         param('fd', 'int', '当前进程文件描述符表的下标'),
-        param('f->off', 'uint', '当前读取偏移，每次成功读取后增加'),
-        param('f->ip', 'struct inode *', `指向 ${backend.label} 文件的内存 inode`),
+        param('vf->off', 'uint', '当前读取偏移，每次成功读取后增加'),
+        param('vf->vp', 'struct vnode *', `指向 ${backend.label} 文件的内存 vnode`),
       ]),
-    node('read', 'file', '统一读取入口', 'fileread(struct file *f, uint64 addr, int n)', 'src/kernel/file.c', 107,
-      '检查可读权限；普通文件经 inode 操作表读取，成功后推进共享文件偏移。', [
-        param('f', 'struct file *', '内核打开文件对象，不是用户 fd'),
-        param('addr', 'uint64', '接收数据的用户虚拟地址'),
+    node('read', 'file', '统一读取入口', 'read() → vfsd::handle_read()', 'src/user/vfsd.c', 1568,
+      'vfsd 检查可读权限并按分块从对应文件系统服务读取数据，成功后推进共享文件偏移。', [
+        param('fd', 'int', '进程打开文件描述符'),
         param('n', 'int', '本轮最多读取的字节数'),
       ]),
-    node('vfsread', 'vfs', `${backend.label} 读分发`, `vfs_readi() → ${backendRead.fn}`, 'src/kernel/vfs.c', 478,
-      `通过 ip->ops->read 调用 ${backend.label} 后端。上层 read() 接口和文件偏移语义不变。`, [
-        param('ip', 'struct inode *', `所属文件系统为 ${backend.label}`),
-        param('user_dst', 'int', '1 表示 dst 是用户虚拟地址', '1'),
-        param('dst', 'uint64', '用户缓冲区虚拟地址'),
+    node('vfsread', 'vfs', `${backend.label} 读分发`, `FS_OP_READ → ${backendRead.fn}`, 'src/user/vfsd.c', 1568,
+      `vfsd 通过统一 fs_abi IPC 调用 ${backend.label} 服务进程，上层 read() 接口和偏移语义保持不变。`, [
+        param('vp', 'struct vnode *', `所属文件系统为 ${backend.label}`),
         param('off', 'uint', '本次读取的文件字节偏移'),
         param('n', 'uint', '请求读取字节数'),
       ]),
     node('fsread', 'fs', `${backend.label} 文件读取`, backendRead.fn, backendRead.file, backendRead.line,
-      `${backend.label} 后端解释自己的 inode 和块映射格式，将文件偏移转换为后端能够读取的数据位置。`),
-    node('block', 'block', '块定位与读取', blockFn, blockFile, blockLine,
-      `${backend.label} 将文件内部位置换算成设备块号；块缓存命中时直接使用 RAM 中的 buf->data，未命中才访问磁盘。`, [
-        param('dev', 'uint', '文件系统所在块设备号', backend.type === 'xv6' ? '1' : backend.type === 'ext2' ? '2' : '3'),
-        param('blockno', 'uint', '文件系统块号，不是内存地址'),
-        param('bp->data', 'uchar[BSIZE]', 'RAM 中保存目标磁盘块内容的数组'),
+      `${backend.label} 独立服务解释自己的 inode 和块映射格式，将文件偏移转换为逻辑块位置。`),
+    node('block', 'block', '用户态块缓存读取', blockFn, blockFile, blockLine,
+      `${backend.label} 私有 bcache 命中时直接返回内存缓存块，未命中时向 virtio_diskd 发起 BLK_OP_READ IPC。`, [
+        param('vol_badge', 'uint64', '不可伪造的分区能力 badge', backend.type === 'xv6' ? 'BLK_VOL_XV6' : backend.type === 'ext2' ? 'BLK_VOL_EXT2' : 'BLK_VOL_FAT32'),
+        param('blockno', 'uint', '分区内块号'),
       ]),
-    node('hal', 'block', '按平台访问磁盘', 'bread() → hal_disk_rw(bp, 0)', 'src/kernel/hal.c', 43,
-      '仅在 buffer cache 未命中时进入 HAL；RISC-V 走 virtio-mmio，LoongArch 走 virtio-pci。'),
-    node('copyout', 'syscall', '复制到用户内存', 'copyout(pagetable, dstva, src, len)', 'src/kernel/vm.c', 343,
-      '遍历当前进程页表，把用户虚拟地址转换为物理页地址，再将块缓存中的字节复制到用户缓冲区。', [
-        param('pagetable', 'pagetable_t', '当前进程用户页表'),
-        param('dstva', 'uint64', '目标用户虚拟地址'),
-        param('src', 'char *', '源内核地址，通常位于 bp->data'),
+    node('hal', 'block', '用户态块驱动 I/O', 'BLK_OP_READ → handle_io_req()', 'src/user/virtio_diskd.c', 966,
+      '仅在私有 bcache 未命中时进入无缓存块驱动 virtio_diskd；自动适配 RISC-V VirtIO-MMIO 与 LoongArch VirtIO-PCI。'),
+    node('copyout', 'syscall', '跨地址空间授权拷贝', 'ipc_grant_write() → uvm_copy_between()', 'src/kernel/uvm.c', 383,
+      '内核按随调用 Grant 校验权限与 COW 页表，直接将读取结果拷贝至调用方用户缓冲区。', [
+        param('dst_p', 'struct proc *', '目标用户进程'),
+        param('dst_va', 'uint64', '目标用户虚拟地址'),
         param('len', 'uint64', '本轮复制字节数'),
       ]),
   ];
@@ -155,53 +150,52 @@ function writeTrace(args, state) {
           param('buf', 'char *', '待输出字符串的用户虚拟地址', args.tokens.slice(1).join(' ')),
           param('n', 'int', '字符串字节数'),
         ]),
-      node('console', 'block', '控制台设备输出', 'devsw[CONSOLE].write → consolewrite()', 'src/kernel/console.c', 72,
-        'struct file 的类型是 FD_DEVICE，filewrite() 按 major 设备号调用 console 驱动。'),
+      node('console', 'block', '用户态控制台与串口输出', 'consoled::handle_write() → uartd::handle_write()', 'src/user/consoled.c', 151,
+        'vfsd 识别 VF_CONSOLE 后经 IPC 转发至 consoled，再由独占 16550A MMIO 的 uartd 输出到串口。'),
     ];
   }
   const backend = backendFor(target, state);
   const backendWrite = {
-    xv6: { fn: 'writei()', file: 'src/kernel/fs.c', line: 590 },
-    ext2: { fn: 'ext2_writei()', file: 'src/kernel/ext2.c', line: 1035 },
-    fat32: { fn: 'fat32_writei()', file: 'src/kernel/fat32.c', line: 931 },
+    xv6: { fn: 'handle_write()', file: 'src/user/xv6fsd.c', line: 1070 },
+    ext2: { fn: 'handle_write()', file: 'src/user/ext2d.c', line: 1548 },
+    fat32: { fn: 'handle_write()', file: 'src/user/fat32d.c', line: 1546 },
   }[backend.type];
   const blockWrite = backend.type === 'xv6' ? {
-    fn: 'log_write(bp) → bwrite(bp)', file: 'src/kernel/log.c', line: 216,
+    fn: 'xv6_log_write() → bcache_write()', file: 'src/user/xv6fs_log.c', line: 224,
   } : {
-    fn: 'block_write_bytes()', file: 'src/kernel/block.c', line: 36,
+    fn: 'bcache_write_bytes()', file: 'src/user/bcache.c', line: 241,
   };
   return [
     ...commonEntry('echo', 'src/user/echo.c', 6, args),
     ...pathNodes(target, state, backend, true),
-    node('create', 'syscall', '打开或创建目标', 'sys_open() → create()', 'src/kernel/sysfile.c', 331,
-      'shell 先按 O_CREATE|O_WRONLY 打开重定向目标；若不存在，由目标父目录所属后端创建文件。', [
+    node('create', 'syscall', '打开或创建目标', 'open() → vfsd::handle_open()', 'src/user/vfsd.c', 1504,
+      'shell 先按 O_CREATE|O_WRONLY 打开重定向目标；若不存在，由目标父目录所属用户态文件系统服务创建文件。', [
         param('path', 'char *', '重定向目标路径', target),
         param('omode', 'int', '打开模式位组合', 'O_CREATE | O_WRONLY'),
       ]),
-    node('vcreate', 'vfs', `${backend.label} 创建`, 'vfs_create(dp, name, T_FILE, 0, 0)', 'src/kernel/vfs.c', 452,
-      `调用父目录 dp 的 create 操作，在 ${backend.label} 中建立目录项和文件元数据。`, [
-        param('dp', 'struct inode *', '目标文件的父目录 inode'),
+    node('vcreate', 'vfs', `${backend.label} 创建`, 'FS_OP_CREATE → handle_create()', backend.file, backend.type === 'xv6' ? 715 : backend.type === 'ext2' ? 1181 : 1239,
+      `通过 fs_abi IPC 在 ${backend.label} 服务中建立目录项和文件元数据。`, [
+        param('dir_inum', 'uint', '目标文件的父目录 inode 编号'),
         param('name', 'char *', '新文件末级名称', target.split('/').pop()),
         param('type', 'short', '新 inode 类型', 'T_FILE'),
       ]),
-    node('write', 'file', '统一写入入口', 'filewrite(struct file *f, uint64 addr, int n)', 'src/kernel/file.c', 135,
-      '按日志容量拆分写入；每一段调用 VFS 写操作并推进 f->off。', [
-        param('f', 'struct file *', '打开文件对象'),
-        param('addr', 'uint64', '源数据所在的用户虚拟地址'),
+    node('write', 'file', '统一写入入口', 'write() → vfsd::handle_write()', 'src/user/vfsd.c', 1644,
+      '按缓冲块拆分写入；每一段通过 IPC 调用后端服务并推进 vf->off。', [
+        param('fd', 'int', '打开文件描述符'),
         param('n', 'int', '待写入字节数'),
       ]),
-    node('vwrite', 'vfs', `${backend.label} 写分发`, `vfs_writei() → ${backendWrite.fn}`, 'src/kernel/vfs.c', 486,
-      `根据 ip->ops->write 进入 ${backend.label}，保持 write() 用户接口不变。`),
+    node('vwrite', 'vfs', `${backend.label} 写分发`, `FS_OP_WRITE → ${backendWrite.fn}`, 'src/user/vfsd.c', 1644,
+      `vfsd 经 fs_abi 进入 ${backend.label} 服务进程，保持 write() 用户接口不变。`),
     node('fswrite', 'fs', `${backend.label} 文件写入`, backendWrite.fn, backendWrite.file, backendWrite.line,
       `${backend.label} 后端更新文件数据、大小和自己的磁盘元数据。`),
-    node('blockwrite', 'block', '写回块缓存', blockWrite.fn, blockWrite.file, blockWrite.line,
+    node('blockwrite', 'block', '写回用户态块缓存', blockWrite.fn, blockWrite.file, blockWrite.line,
       backend.type === 'xv6'
-        ? '原生 xv6 修改先加入文件系统日志；提交事务时再写入归属块。'
-        : `${backend.label} 通过字节块接口修改 buffer cache，并直接调用 bwrite() 写回。`),
-    node('hal', 'block', '提交到块设备', 'bwrite() → hal_disk_rw(buf, 1)', 'src/kernel/hal.c', 43,
-      '块层把文件系统设备号换算为统一磁盘区域，再由 HAL 隐藏 RISC-V virtio-mmio 与 LoongArch virtio-pci 差异。', [
-        param('b', 'struct buf *', '待写回的 RAM 块缓存对象'),
-        param('write', 'int', '1 表示从内存写入磁盘', '1'),
+        ? 'xv6fsd 修改先写入用户态 WAL 重做日志；提交事务后再写回归属块。'
+        : `${backend.label} 通过私有 bcache 修改缓存块并写回至 virtio_diskd。`),
+    node('hal', 'block', '提交到用户态块驱动', 'BLK_OP_WRITE → handle_io_req()', 'src/user/virtio_diskd.c', 966,
+      'virtio_diskd 根据不可伪造的分区 badge 执行扇区换算与越界检查，再经 VirtIO-MMIO / VirtIO-PCI 落盘。', [
+        param('vol_badge', 'uint64', '分区能力标识'),
+        param('op', 'uint64', 'BLK_OP_WRITE', '1'),
       ]),
   ];
 }
@@ -210,34 +204,35 @@ function mountTrace(args, state) {
   const type = args.tokens[1] || 'ext2';
   const target = args.tokens[2] || '/mnt';
   const dev = type === 'fat32' ? '3' : '2';
+  const fsFile = type === 'fat32' ? 'src/user/fat32d.c' : 'src/user/ext2d.c';
+  const fsMountLine = type === 'fat32' ? 1093 : 1058;
   return [
     ...commonEntry('mount', 'src/user/mount.c', 19, args),
-    node('sysmount', 'syscall', '挂载系统调用', 'sys_mount(void)', 'src/kernel/sysfile.c', 20,
-      '从用户地址空间复制文件系统类型与路径，读取设备号，再调用 VFS。', [
+    node('sysmount', 'syscall', 'IPC 挂载请求', 'mount() → VFS_OP_MOUNT', 'src/user/ulib.c', 254,
+      '用户态 ulib 通过双槽 Grant 将文件系统类型与挂载路径发送至 vfsd。', [
         param('fstype', 'char[16]', '文件系统类型字符串', type),
         param('path', 'char[MAXPATH]', '挂载目标目录路径', target),
         param('dev', 'int', '块设备编号', dev),
       ]),
     ...pathNodes(target, state, backendFor(target, state)),
-    node('vfsMount', 'vfs', '建立挂载关系', 'vfs_mount(char *fstype, char *path, int dev)', 'src/kernel/vfs.c', 137,
+    node('vfsMount', 'vfs', '建立挂载关系', 'vfs_do_mount(pid, fstype, path, dev)', 'src/user/vfsd.c', 1121,
       '验证目标存在且为目录，拒绝重复挂载，从 mtable 中分配表项，并记录 mountpoint、parent 与后端 root。', [
         param('fstype', 'char *', '后端名称', type),
         param('path', 'char *', '父文件系统中的挂载点', target),
         param('dev', 'int', '后端读取的设备编号', dev),
       ]),
-    node('mtable', 'vfs', '更新内存挂载表', 'struct mount', 'src/kernel/vfs.h', 45,
-      `建立“${target} 的 xv6 inode → ${type} 根 inode”的映射。之后 namex() 遇到该 inode 就切换文件系统。`, [
-        param('mountpoint', 'struct inode *', '父文件系统中的挂载点 inode'),
-        param('parent', 'struct inode *', '挂载点的父目录，用于处理挂载根的 ..'),
-        param('root', 'struct inode *', `被挂载 ${type} 的根 inode`),
-        param('fs_private', 'void *', '后端超级块等私有状态'),
+    node('mtable', 'vfs', '更新用户态挂载表', 'struct mount', 'src/user/vfsd.c', 66,
+      `建立“${target} 的 xv6 vnode → ${type} 根 vnode”的映射。之后 namex_ext() 遇到该 vnode 就切换文件系统服务。`, [
+        param('mountpoint', 'struct vnode *', '父文件系统中的挂载点 vnode'),
+        param('parent', 'struct vnode *', '挂载点的父目录，用于处理挂载根的 ..'),
+        param('root', 'struct vnode *', `被挂载 ${type} 的根 vnode`),
       ]),
-    node('fsmount', 'fs', `初始化 ${type}`, `${type}_mount(struct mount *mnt)`, `src/kernel/${type}.c`, type === 'ext2' ? 1136 : 597,
-      `读取并验证 ${type} 超级块，初始化后端状态，创建根 inode 并写入 mnt->root。`, [
-        param('mnt', 'struct mount *', '当前挂载实例；后端将 root 和 fs_private 填入其中'),
+    node('fsmount', 'fs', `初始化 ${type} 服务`, 'FS_OP_MOUNT → handle_mount()', fsFile, fsMountLine,
+      `读取并验证 ${type} 超级块，初始化独立服务状态，返回根 inode 元数据给 vfsd。`, [
+        param('dev', 'int', '卷设备编号', dev),
       ]),
-    node('hal', 'block', '读取文件系统镜像', 'block_read_bytes() → bread() → hal_disk_rw(buf, 0)', 'src/kernel/block.c', 17,
-      `经统一块层读取设备 ${dev} 的超级块。HAL 根据架构选择不同的中断与 virtio 接口。`),
+    node('hal', 'block', '读取文件系统镜像', 'bcache_read_bytes() → BLK_OP_READ', 'src/user/virtio_diskd.c', 966,
+      `由 ${type} 服务向 virtio_diskd 读取分区超级块；virtio_diskd 屏蔽 RISC-V VirtIO-MMIO 与 LoongArch VirtIO-PCI 差异。`),
   ];
 }
 
@@ -245,26 +240,25 @@ function umountTrace(args, state) {
   const target = args.tokens[1] || '/mnt';
   const backend = backendFor(target, state);
   const backendUnmount = backend.type === 'fat32'
-    ? ['fat32_unmount(struct mount *mnt)', 'src/kernel/fat32.c', 667]
+    ? ['handle_unmount(req)', 'src/user/fat32d.c', 1148]
     : backend.type === 'ext2'
-      ? ['ext2_unmount(struct mount *mnt)', 'src/kernel/ext2.c', 1190]
-      : ['fsops->unmount(mnt)', 'src/kernel/vfs.c', 329];
+      ? ['handle_unmount(req)', 'src/user/ext2d.c', 1127]
+      : ['FS_OP_UNMOUNT', 'src/user/xv6fsd.c', 1243];
   return [
     ...commonEntry('umount', 'src/user/umount.c', 7, args),
-    node('sysumount', 'syscall', '卸载系统调用', 'sys_umount(void)', 'src/kernel/sysfile.c', 34,
-      '从用户地址空间复制挂载点路径，并调用 VFS 解除挂载。', [
+    node('sysumount', 'syscall', 'IPC 卸载请求', 'umount() → VFS_OP_UMOUNT', 'src/user/ulib.c', 225,
+      '用户态 ulib 通过 Grant 将挂载点路径发送至 vfsd::handle_umount()。', [
         param('path', 'char[MAXPATH]', '要解除挂载的目录路径', target),
       ]),
-    node('vfsumount', 'vfs', '冻结并检查挂载实例', 'vfs_umount(char *path)', 'src/kernel/vfs.c', 269,
-      '持有挂载操作锁，将表项切换为 UNMOUNTING，阻止新的路径进入；若仍有打开文件、cwd 或路径遍历引用，则恢复 MOUNTED 并拒绝卸载。', [
+    node('vfsumount', 'vfs', '冻结并检查挂载实例', 'vfs_do_umount(pid, path)', 'src/user/vfsd.c', 1204,
+      '将表项切换为 MOUNT_UNMOUNTING，阻止新的路径进入；若仍有打开文件或 cwd 引用，则触发排空预算并拒绝卸载。', [
         param('path', 'char *', '父文件系统中的挂载点路径', target),
-        param('mnt->readers', 'uint', '正在读取挂载表对象的短期读者数'),
-        param('mnt->state', 'enum mount_state', '挂载生命周期状态', 'MOUNTED → UNMOUNTING'),
+        param('mnt->state', 'enum mount_state', '挂载生命周期状态', 'MOUNTED → MOUNT_UNMOUNTING'),
       ]),
-    node('busy', 'vfs', '检查是否仍被使用', 'vfs_mount_busy(mnt)', 'src/kernel/vfs.c', 315,
-      '扫描 inode 引用和进程 cwd；忙挂载不能解除，防止释放仍在使用的后端状态。'),
+    node('busy', 'vfs', '检查是否仍被使用', 'vfs_mount_busy(mnt)', 'src/user/vfsd.c', 329,
+      '扫描 vnode 引用、打开文件表与进程 cwd；忙挂载不能解除，防止释放仍在使用的后端状态。'),
     node('fsumount', 'fs', `清理 ${backend.label} 后端`, backendUnmount[0], backendUnmount[1], backendUnmount[2],
-      '后端释放每挂载实例的私有状态；随后 VFS 清空挂载表项并释放 mountpoint、parent 与 root 引用。'),
+      '后端刷回缓存并释放挂载状态；随后 vfsd 清空挂载表项并释放 mountpoint、parent 与 root 引用。'),
   ];
 }
 
@@ -272,53 +266,45 @@ function mutationTrace(args, state, kind) {
   const target = kind === 'link' ? args.tokens[2] : args.tokens[1];
   const backend = backendFor(target || '.', state);
   const config = {
-    mkdir: ['mkdir', 'sys_mkdir(void)', 400, 'vfs_create()', 452, '创建目录'],
-    rm: ['rm', 'sys_unlink(void)', 193, 'vfs_unlink()', 460, '删除目录项'],
-    link: ['ln', 'sys_link(void)', 148, 'vfs_link()', 468, '建立硬链接'],
-    cd: ['sh', 'sys_chdir(void)', 440, 'vfs_lookup()', 419, '切换工作目录'],
+    mkdir: ['mkdir', 'handle_mkdir(req)', 1877, 'FS_OP_CREATE', 1877, '创建目录'],
+    rm: ['rm', 'handle_unlink(req)', 1907, 'FS_OP_UNLINK', 1907, '删除目录项'],
+    link: ['ln', 'handle_link(req)', 1916, 'FS_OP_LINK', 1916, '建立硬链接'],
+    cd: ['sh', 'handle_chdir(req)', 1852, 'FS_OP_LOOKUP', 1852, '切换工作目录'],
   }[kind];
   const backendOps = {
     ext2: {
-      mkdir: ['ext2_create()', 'src/kernel/ext2.c', 824],
-      rm: ['ext2_unlink()', 'src/kernel/ext2.c', 884],
-      link: ['ext2_link()', 'src/kernel/ext2.c', 931],
-      cd: ['ext2_lookup()', 'src/kernel/ext2.c', 592],
+      mkdir: ['handle_create()', 'src/user/ext2d.c', 1181],
+      rm: ['handle_unlink()', 'src/user/ext2d.c', 1304],
+      link: ['handle_link()', 'src/user/ext2d.c', 1384],
+      cd: ['handle_lookup()', 'src/user/ext2d.c', 1146],
     },
     fat32: {
-      mkdir: ['fat32_create()', 'src/kernel/fat32.c', 1025],
-      rm: ['fat32_unlink()', 'src/kernel/fat32.c', 1116],
-      link: ['fat32_link()', 'src/kernel/fat32.c', 1155],
-      cd: ['fat32_lookup()', 'src/kernel/fat32.c', 1001],
+      mkdir: ['handle_create()', 'src/user/fat32d.c', 1239],
+      rm: ['handle_unlink()', 'src/user/fat32d.c', 1341],
+      link: ['FS_OP_LINK (unsupported)', 'src/user/fat32d.c', 1719],
+      cd: ['handle_lookup()', 'src/user/fat32d.c', 1167],
     },
     xv6: {
-      mkdir: ['create() → ialloc() → dirlink()', 'src/kernel/sysfile.c', 264],
-      rm: ['dirlookup() → writei() → ip->nlink--', 'src/kernel/sysfile.c', 223],
-      link: ['xv6_link()', 'src/kernel/vfs.c', 27],
-      cd: ['xv6_lookup() → dirlookup()', 'src/kernel/vfs.c', 21],
+      mkdir: ['handle_create_common()', 'src/user/xv6fsd.c', 715],
+      rm: ['handle_unlink()', 'src/user/xv6fsd.c', 857],
+      link: ['handle_link()', 'src/user/xv6fsd.c', 952],
+      cd: ['handle_lookup()', 'src/user/xv6fsd.c', 681],
     },
   }[backend.type][kind];
-  const vfsFn = backend.type === 'xv6' && (kind === 'mkdir' || kind === 'rm')
-    ? backendOps[0] : config[3];
-  const vfsFile = backend.type === 'xv6' && (kind === 'mkdir' || kind === 'rm')
-    ? backendOps[1] : 'src/kernel/vfs.c';
-  const vfsLine = backend.type === 'xv6' && (kind === 'mkdir' || kind === 'rm')
-    ? backendOps[2] : config[4];
   return [
     ...commonEntry(config[0], `src/user/${config[0]}.c`, kind === 'cd' ? 146 : 6, args),
     ...pathNodes(target || '.', state, backend, kind !== 'cd'),
-    node('sysop', 'syscall', config[5], config[1], 'src/kernel/sysfile.c', config[2],
-      `处理用户参数和通用语义检查，再将操作交给路径所属的 ${backend.label} 后端。`, [
+    node('sysop', 'syscall', config[5], config[1], 'src/user/vfsd.c', config[2],
+      `vfsd 处理用户参数与挂载/权限语义检查，再经 fs_abi 将操作交给路径所属的 ${backend.label} 服务。`, [
         param('path', 'char *', '目标路径', target || '.'),
       ]),
-    node('vop', 'vfs', `${backend.label} 操作分发`, vfsFn, vfsFile, vfsLine,
+    node('vop', 'vfs', `${backend.label} IPC 操作分发`, config[3], 'src/user/vfsd.c', config[4],
       kind === 'link'
-        ? '要求源 inode 与目标父目录的 fstype、dev 相同；FAT32 后端明确返回 -1。'
-        : backend.type === 'xv6' && (kind === 'mkdir' || kind === 'rm')
-          ? '原生 xv6 路径保留其已有事务和目录更新代码；扩展文件系统才经 inode 操作表分发。'
-          : `通过 inode 操作表调用 ${backend.label} 后端，避免系统调用层判断具体磁盘格式。`),
+        ? '要求源 vnode 与目标父目录的 fstype、dev 相同；FAT32 后端明确返回 -1。'
+        : `通过统一 fs_abi IPC 调用 ${backend.label} 服务进程，保持 VFS 与具体磁盘格式彻底解耦。`),
     node('backend', 'fs', `${backend.label} 更新`, backendOps[0], backendOps[1], backendOps[2],
       kind === 'rm'
-        ? '删除名字并减少链接数；若文件仍打开，引用计数保证数据延迟到最后一次 close 后释放。挂载点会被拒绝删除。'
+        ? '删除目录项并递减链接数；若文件仍打开，nlookup 引用计数保证数据延迟到最后一次 close/FORGET 后释放。挂载点在 vfsd 侧被拒绝删除。'
         : `${backend.label} 按自身目录和元数据格式完成操作。`),
   ];
 }
@@ -328,8 +314,8 @@ function genericTrace(args) {
     ...commonEntry(args.tokens[0] || 'sh', 'src/user/sh.c', 146, args),
     node('fork', 'user', 'shell 创建子进程', 'fork() → exec(program, argv)', 'src/user/sh.c', 90,
       'shell 用 fork 创建子进程，再由 exec 按程序名加载用户 ELF；父 shell 调用 wait 等待。'),
-    node('exec', 'syscall', '加载用户程序', 'sys_exec() → kexec(path, argv)', 'src/kernel/exec.c', 31,
-      '解析可执行文件路径，读取 ELF 段，建立新用户页表并从 main() 开始运行。'),
+    node('exec', 'syscall', '加载用户程序', 'sys_exec() → kexec(path, argv)', 'src/kernel/exec.c', 291,
+      '内核通过抽象 ELF 字节流（initramfs 或 exec_bind 到 vfsd）读取 ELF 段，建立新用户页表并从 main() 开始运行。'),
   ];
 }
 

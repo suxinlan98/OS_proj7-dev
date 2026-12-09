@@ -112,10 +112,12 @@ export function collectEvidence(repoRoot, payload) {
       if (wrapperLine) addEvidence(items, seen, repoRoot, 'src/user/usys.pl', wrapperLine, `${syscall} system-call wrapper`);
       const dispatchLine = findTextLine(repoRoot, 'src/kernel/syscall.c', new RegExp(`SYS_${escapeRegExp(syscall)}\\]`));
       if (dispatchLine) addEvidence(items, seen, repoRoot, 'src/kernel/syscall.c', dispatchLine, `${syscall} dispatch entry`);
-      for (const implementation of ['src/kernel/sysfile.c', 'src/kernel/sysproc.c']) {
-        const sysLine = findSymbolLine(repoRoot, implementation, `sys_${syscall}`);
-        if (sysLine) addEvidence(items, seen, repoRoot, implementation, sysLine, `sys_${syscall}`);
-      }
+      const sysLine = findSymbolLine(repoRoot, 'src/kernel/sysproc.c', `sys_${syscall}`);
+      if (sysLine) addEvidence(items, seen, repoRoot, 'src/kernel/sysproc.c', sysLine, `sys_${syscall}`);
+      const ulibLine = findSymbolLine(repoRoot, 'src/user/ulib.c', syscall);
+      if (ulibLine) addEvidence(items, seen, repoRoot, 'src/user/ulib.c', ulibLine, `ulib::${syscall}`);
+      const vfsLine = findSymbolLine(repoRoot, 'src/user/vfsd.c', `handle_${syscall}`);
+      if (vfsLine) addEvidence(items, seen, repoRoot, 'src/user/vfsd.c', vfsLine, `vfsd::handle_${syscall}`);
     }
   }
 
