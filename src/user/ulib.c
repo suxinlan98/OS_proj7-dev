@@ -339,6 +339,25 @@ gets(char *buf, int max)
 {
   int i, cc;
   char c;
+  struct stat st;
+
+  if(max <= 0)
+    return buf;
+
+  if(max > 2 && fstat(0, &st) == 0 && st.type == T_DEVICE){
+    // Canonical console device always returns at most one line ending at '\n',
+    // avoiding per-byte IPC round-trips without over-reading past line end.
+    for(i = 0; i + 1 < max; ){
+      cc = read(0, buf + i, max - 1 - i);
+      if(cc < 1)
+        break;
+      i += cc;
+      if(buf[i - 1] == '\n' || buf[i - 1] == '\r')
+        break;
+    }
+    buf[i] = '\0';
+    return buf;
+  }
 
   for(i=0; i+1 < max; ){
     cc = read(0, &c, 1);
