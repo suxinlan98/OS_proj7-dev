@@ -602,8 +602,12 @@ ipc_close_slot(struct proc *p, int cap)
     ep->notify_pending = 0;
   release(&ep->lock);
 
-  if(detach_ext)
+  if(detach_ext){
+    // Repro-only deterministic preemption at this unlocked window (simulates
+    // timer IRQ / SMP scheduling between ep->lock release and irq_unbind_ep).
+    yield();
     irq_unbind_ep(ep, ep_gen);
+  }
 
   return EIPC_OK;
 }
