@@ -192,6 +192,9 @@ static volatile uint16 *pci_notify;
 static volatile uint8  *pci_isr;
 static volatile uint32 *pci_devcfg;
 static uint32 pci_notify_mult;
+static uint8  repro_stale_status;
+static uint16 repro_stale_qen;
+static uint64 repro_stale_desc_pa;
 
 // Pinned DMA memory regions (each ring is 1 single page; iobuf pool spans
 // multiple pages that are virtually contiguous but NOT physically contiguous).
@@ -579,6 +582,14 @@ init_pci_transport(const struct dev_info *info)
 
   pci_w16(pci_devno, PCI_COMMAND, PCI_CMD_IO | PCI_CMD_MEMORY | PCI_CMD_MASTER);
   __sync_synchronize();
+  // Read-only repro probe: inspect live VirtIO device state right after
+  // PCI_CMD_MASTER was enabled and before pmem_alloc() / vt_set_status(0).
+  pci_common->queue_select = 0;
+  __sync_synchronize();
+  repro_stale_status = pci_common->device_status;
+  repro_stale_qen = pci_common->queue_enable;
+  repro_stale_desc_pa = ((uint64)pci_common->queue_desc_hi << 32) |
+                        (uint64)pci_common->queue_desc_lo;
   return 0;
 }
 
@@ -1029,6 +1040,9 @@ main(int argc, char *argv[])
         rep.status = EIPC_BUSY;
       } else {
         rep.status = init_blk_hw();
+        rep.data[0] = repro_stale_status;
+        rep.data[1] = repro_stale_qen;
+        rep.data[2] = repro_stale_desc_pa;
       }
       ipc_loop_reply(&srv_loop, req.rcvid, &rep);
       if(!hw_ready && req.sender_pid == 1 && rep.status < 0){

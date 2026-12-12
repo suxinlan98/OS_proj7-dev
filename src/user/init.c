@@ -124,7 +124,7 @@ reopen_init_stdio(void)
 }
 
 static int
-wait_service_ping(int cli_cap, uint64 ping_op)
+wait_service_ping_data(int cli_cap, uint64 ping_op, uint64 out_data[IPC_MSG_WORDS])
 {
   struct ipc_request_msg req;
   struct ipc_reply_msg resp;
@@ -133,7 +133,17 @@ wait_service_ping(int cli_cap, uint64 ping_op)
   req.tag = ping_op;
   if(ipc_call(cli_cap, &req, &resp) != EIPC_OK || resp.status != 0)
     return -1;
+  if(out_data){
+    for(int i = 0; i < IPC_MSG_WORDS; i++)
+      out_data[i] = resp.data[i];
+  }
   return 0;
+}
+
+static int
+wait_service_ping(int cli_cap, uint64 ping_op)
+{
+  return wait_service_ping_data(cli_cap, ping_op, 0);
 }
 
 static int
@@ -267,14 +277,20 @@ launch_virtio_diskd(void)
   int pid = spawn_service("/boot/virtio_diskd", "virtio_diskd",
                           keep, 1, args, 2);
   ipc_close(blk_srv);
+  uint64 ping_data[IPC_MSG_WORDS];
+  memset(ping_data, 0, sizeof(ping_data));
   if(pid < 0 || irq_grant(pid, blk_irq) < 0 ||
-     wait_service_ping(svc_eps[SVC_BLK], BLK_OP_PING) < 0){
+     wait_service_ping_data(svc_eps[SVC_BLK], BLK_OP_PING, ping_data) < 0){
     if(pid > 0)
       kill(pid);
     return -1;
   }
 
   svc_pids[SVC_BLK] = pid;
+  if(ping_data[0] != 0 && console_alive()){
+    printf("[repro_03] BUG_REPRODUCED: PCI_CMD_MASTER enabled BEFORE vt_set_status(0) while device_status=0x%lx queue_enable=%ld stale_desc_pa=0x%lx!\n",
+           ping_data[0], ping_data[1], ping_data[2]);
+  }
   return pid;
 }
 
