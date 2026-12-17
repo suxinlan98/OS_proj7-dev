@@ -38,6 +38,14 @@
 #define FAT32_ATTR_ARCH      0x20U
 #define FAT32_ATTR_LFN       0x0fU
 
+#define FAT32_CLN_SHUT_BIT   0x08000000U
+#define FAT32_HRD_ERR_BIT    0x04000000U
+#define FAT32_CLEAN_MASK     (FAT32_CLN_SHUT_BIT | FAT32_HRD_ERR_BIT)
+#define FAT32_FSCK_MAX_CLUS  262144U
+#define FAT32_FSCK_BMAP_SZ   (FAT32_FSCK_MAX_CLUS / 8U)
+
+#define BPB_FSINFO           48
+
 #define BPB_BYTSPERSEC       11
 #define BPB_SECPERCLUS       13
 #define BPB_RSVDSECCNT       14
@@ -53,10 +61,12 @@
 
 struct fat32_fs {
   int    used;
+  int    io_err;
   uint   bytes_per_sec;
   uint   sec_per_clus;
   uint   cluster_size;
   uint   rsvd_sec;
+  uint   fsinfo_sec;
   uint   num_fats;
   uint   fat_sz;
   uint   total_sec;
@@ -430,8 +440,10 @@ fat32_write_fat(uint clus, uint val)
   fat32_put32(buf, val & FAT32_MASK);
   for(uint i = 0; i < fat32fs.num_fats; i++){
     if(bcache_write_bytes(&bc, fat32_fat_offset(i, clus), buf, sizeof(buf)) !=
-       (int)sizeof(buf))
+       (int)sizeof(buf)){
+      fat32fs.io_err = 1;
       return -1;
+    }
   }
   return 0;
 }
@@ -629,8 +641,11 @@ fat32_read_entry(uint off, struct fat32_dirent *de)
 static int
 fat32_write_entry(uint off, const struct fat32_dirent *de)
 {
-  return bcache_write_bytes(&bc, off, (const uchar *)de, sizeof(*de)) ==
-         (int)sizeof(*de) ? 0 : -1;
+  int rc = bcache_write_bytes(&bc, off, (const uchar *)de, sizeof(*de)) ==
+           (int)sizeof(*de) ? 0 : -1;
+  if(rc < 0)
+    fat32fs.io_err = 1;
+  return rc;
 }
 
 static int
@@ -1032,6 +1047,7 @@ fat32_parse_bpb(const uchar *boot, uint64 vol_blocks, struct fat32_fs *fs)
   fs->bytes_per_sec = fat32_get16(boot + BPB_BYTSPERSEC);
   fs->sec_per_clus = boot[BPB_SECPERCLUS];
   fs->rsvd_sec = fat32_get16(boot + BPB_RSVDSECCNT);
+  fs->fsinfo_sec = fat32_get16(boot + BPB_FSINFO);
   fs->num_fats = boot[BPB_NUMFATS];
   fs->total_sec = fat32_get32(boot + BPB_TOTSEC32);
   fs->fat_sz = fat32_get32(boot + BPB_FATSZ32);
@@ -1074,6 +1090,425 @@ fat32_parse_bpb(const uchar *boot, uint64 vol_blocks, struct fat32_fs *fs)
   return 0;
 }
 
+// ---- FAT32 clean-shutdown flag & fsck repair engine ----
+
+static uchar fsck_reach[FAT32_FSCK_BMAP_SZ];
+static uchar fsck_dir_todo[FAT32_FSCK_BMAP_SZ];
+static uchar fsck_dir_done[FAT32_FSCK_BMAP_SZ];
+static uchar fsck_fat0_sec[512];
+static uchar fsck_fatm_sec[512];
+static uchar fsck_fsinfo_sec[512];
+
+static int
+fat32_bmap_test(const uchar *bm, uint idx)
+{
+  return (bm[idx / 8U] & (1U << (idx % 8U))) != 0;
+}
+
+static void
+fat32_bmap_set(uchar *bm, uint idx)
+{
+  bm[idx / 8U] |= (uchar)(1U << (idx % 8U));
+}
+
+static void
+fat32_bmap_clear(uchar *bm, uint idx)
+{
+  bm[idx / 8U] &= (uchar)~(1U << (idx % 8U));
+}
+
+static int
+fat32_get_clean_state(int *clean_out)
+{
+  uchar buf[4];
+  if(bcache_read_bytes(&bc, fat32_fat_offset(0, 1), buf, sizeof(buf)) !=
+     (int)sizeof(buf))
+    return -1;
+  uint raw = fat32_get32(buf);
+  *clean_out = ((raw & FAT32_CLEAN_MASK) == FAT32_CLEAN_MASK);
+  return 0;
+}
+
+static int
+fat32_set_clean_state(int clean, int io_ok)
+{
+  uchar buf[4];
+  if(bcache_read_bytes(&bc, fat32_fat_offset(0, 1), buf, sizeof(buf)) !=
+     (int)sizeof(buf))
+    return -1;
+  uint raw = fat32_get32(buf);
+  if(clean)
+    raw |= FAT32_CLN_SHUT_BIT;
+  else
+    raw &= ~FAT32_CLN_SHUT_BIT;
+  if(io_ok)
+    raw |= FAT32_HRD_ERR_BIT;
+  else
+    raw &= ~FAT32_HRD_ERR_BIT;
+
+  fat32_put32(buf, raw);
+  for(uint i = 0; i < fat32fs.num_fats; i++){
+    if(bcache_write_bytes(&bc, fat32_fat_offset(i, 1), buf, sizeof(buf)) !=
+       (int)sizeof(buf))
+      return -1;
+  }
+  return 0;
+}
+
+static void
+fat32_update_fsinfo_hint(uint free_clusters, uint next_free)
+{
+  if(fat32fs.fsinfo_sec == 0 || fat32fs.fsinfo_sec >= fat32fs.rsvd_sec)
+    return;
+  uint off = fat32fs.fsinfo_sec * fat32fs.bytes_per_sec;
+  if(bcache_read_bytes(&bc, off, fsck_fsinfo_sec, sizeof(fsck_fsinfo_sec)) !=
+     (int)sizeof(fsck_fsinfo_sec))
+    return;
+  if(fat32_get32(fsck_fsinfo_sec + 0) != 0x41615252U ||
+     fat32_get32(fsck_fsinfo_sec + 484) != 0x61417272U ||
+     fat32_get32(fsck_fsinfo_sec + 508) != 0xaa550000U)
+    return;
+  fat32_put32(fsck_fsinfo_sec + 488, free_clusters);
+  fat32_put32(fsck_fsinfo_sec + 492, next_free);
+  (void)bcache_write_bytes(&bc, off, fsck_fsinfo_sec, sizeof(fsck_fsinfo_sec));
+}
+
+static int
+fat32_fsck_clear_lfn_slots(const uint *offs, int cnt, uint *repairs)
+{
+  for(int i = 0; i < cnt; i++){
+    if(fat32_remove_entry(offs[i]) < 0)
+      return -1;
+    (*repairs)++;
+  }
+  return 0;
+}
+
+static int
+fat32_fsck_walk_chain(uint first_clus, uint *len_out, uint *repairs)
+{
+  uint max_clus = fat32fs.nclus + 1;
+  uint cur = first_clus;
+  uint prev = 0;
+  uint len = 0;
+
+  while(cur >= 2 && cur <= max_clus){
+    if(fat32_bmap_test(fsck_reach, cur)){
+      if(prev >= 2){
+        if(fat32_write_fat(prev, 0x0fffffffU) < 0)
+          return -1;
+      }
+      (*repairs)++;
+      break;
+    }
+
+    fat32_bmap_set(fsck_reach, cur);
+    len++;
+
+    uint next = 0;
+    if(fat32_read_fat(cur, &next) < 0)
+      return -1;
+    if(fat32_is_eoc(next))
+      break;
+    if(next < 2 || next > max_clus){
+      if(fat32_write_fat(cur, 0x0fffffffU) < 0)
+        return -1;
+      (*repairs)++;
+      break;
+    }
+    prev = cur;
+    cur = next;
+  }
+
+  *len_out = len;
+  return 0;
+}
+
+static int
+fat32_fsck_trim_chain(uint first_clus, uint keep_cnt)
+{
+  if(keep_cnt == 0 || first_clus < 2)
+    return -1;
+  uint cur = first_clus;
+  for(uint i = 1; i < keep_cnt; i++){
+    uint next = 0;
+    if(fat32_read_fat(cur, &next) < 0 || fat32_is_eoc(next) || next < 2)
+      return 0;
+    cur = next;
+  }
+
+  uint tail = 0;
+  if(fat32_read_fat(cur, &tail) < 0)
+    return -1;
+  if(fat32_is_eoc(tail))
+    return 0;
+  if(fat32_write_fat(cur, 0x0fffffffU) < 0)
+    return -1;
+
+  uint hops = 0;
+  while(tail >= 2 && tail <= fat32fs.nclus + 1 && !fat32_is_eoc(tail)){
+    if(++hops > fat32fs.nclus)
+      break;
+    uint next = 0;
+    if(fat32_read_fat(tail, &next) < 0)
+      return -1;
+    fat32_bmap_clear(fsck_reach, tail);
+    tail = next;
+  }
+  return 0;
+}
+
+static int
+fat32_fsck_volume(uint *repairs_out)
+{
+  uint max_clus = fat32fs.nclus + 1;
+  if(max_clus >= FAT32_FSCK_MAX_CLUS)
+    return -1;
+
+  uint repairs = 0;
+  memset(fsck_reach, 0, (max_clus + 8U) / 8U);
+  memset(fsck_dir_todo, 0, (max_clus + 8U) / 8U);
+  memset(fsck_dir_done, 0, (max_clus + 8U) / 8U);
+
+  uint root_fat = 0;
+  if(fat32_read_fat(fat32fs.root_clus, &root_fat) < 0)
+    return -1;
+  if((root_fat & FAT32_MASK) == 0){
+    if(fat32_write_fat(fat32fs.root_clus, 0x0fffffffU) < 0)
+      return -1;
+    repairs++;
+  }
+
+  uint root_len = 0;
+  if(fat32_fsck_walk_chain(fat32fs.root_clus, &root_len, &repairs) < 0 ||
+     root_len == 0)
+    return -1;
+  fat32_bmap_set(fsck_dir_todo, fat32fs.root_clus);
+
+  // Pass 1: Walk directory hierarchy, repair dangling LFN / size / cross-links.
+  for(;;){
+    uint dhead = 0;
+    for(uint c = 2; c <= max_clus; c++){
+      if(fat32_bmap_test(fsck_dir_todo, c) && !fat32_bmap_test(fsck_dir_done, c)){
+        dhead = c;
+        break;
+      }
+    }
+    if(dhead == 0)
+      break;
+
+    fat32_bmap_clear(fsck_dir_todo, dhead);
+    fat32_bmap_set(fsck_dir_done, dhead);
+
+    struct fat32_lfn lst;
+    memset(&lst, 0, sizeof(lst));
+
+    uint clus = dhead;
+    uint hops = 0;
+    int end_of_dir = 0;
+    while(clus >= 2 && clus <= max_clus && !end_of_dir){
+      if(++hops > fat32fs.nclus)
+        break;
+      for(uint pos = 0; pos < fat32fs.cluster_size; pos += sizeof(struct fat32_dirent)){
+        uint off = fat32_clus_offset(clus) + pos;
+        struct fat32_dirent de;
+        if(fat32_read_entry(off, &de) < 0)
+          return -1;
+
+        if(de.name[0] == 0x00){
+          if(lst.slot_cnt > 0 &&
+             fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+            return -1;
+          fat32_lfn_reset(&lst);
+          end_of_dir = 1;
+          break;
+        }
+        if(de.name[0] == 0xe5){
+          if(lst.slot_cnt > 0 &&
+             fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+            return -1;
+          fat32_lfn_reset(&lst);
+          continue;
+        }
+        if((de.attr & FAT32_ATTR_LFN) == FAT32_ATTR_LFN){
+          const struct fat32_lfn_dirent *lde = (const struct fat32_lfn_dirent *)&de;
+          int seq = lde->ord & 0x3F;
+          int starts = (lde->ord & 0x40) != 0;
+          int valid_seq = (seq >= 1 && seq <= FAT32_MAX_LFN_SLOTS) &&
+                          (starts || (lst.expect != 0 && seq == lst.expect && lde->cksum == lst.cksum));
+          if(starts && lst.slot_cnt > 0){
+            if(fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+              return -1;
+            fat32_lfn_reset(&lst);
+          }
+          if(!valid_seq){
+            if(lst.slot_cnt > 0 &&
+               fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+              return -1;
+            fat32_lfn_reset(&lst);
+            if(fat32_remove_entry(off) < 0)
+              return -1;
+            repairs++;
+            continue;
+          }
+          fat32_lfn_feed(&lst, &de, off);
+          continue;
+        }
+        if(de.attr & FAT32_ATTR_VOL){
+          if(lst.slot_cnt > 0 &&
+             fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+            return -1;
+          fat32_lfn_reset(&lst);
+          continue;
+        }
+
+        if(lst.slot_cnt > 0 &&
+           (!lst.ready || lst.cksum != fat32_lfn_checksum(de.name))){
+          if(fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+            return -1;
+        }
+        fat32_lfn_reset(&lst);
+
+        int is_dot = (de.name[0] == '.' && de.name[1] == ' ');
+        int is_dotdot = (de.name[0] == '.' && de.name[1] == '.' && de.name[2] == ' ');
+        if(is_dot || is_dotdot)
+          continue;
+
+        uint fclus = fat32_first_cluster(&de);
+        if(de.attr & FAT32_ATTR_DIR){
+          if(fclus < 2 || fclus > max_clus || fat32_bmap_test(fsck_reach, fclus)){
+            if(fat32_remove_entry(off) < 0)
+              return -1;
+            repairs++;
+            continue;
+          }
+          if(de.size != 0){
+            de.size = 0;
+            if(fat32_write_entry(off, &de) < 0)
+              return -1;
+            repairs++;
+          }
+          uint clen = 0;
+          if(fat32_fsck_walk_chain(fclus, &clen, &repairs) < 0)
+            return -1;
+          if(!fat32_bmap_test(fsck_dir_done, fclus))
+            fat32_bmap_set(fsck_dir_todo, fclus);
+        } else {
+          if(fclus == 0){
+            if(de.size != 0){
+              de.size = 0;
+              if(fat32_write_entry(off, &de) < 0)
+                return -1;
+              repairs++;
+            }
+          } else if(fclus < 2 || fclus > max_clus || fat32_bmap_test(fsck_reach, fclus)){
+            fat32_set_cluster(&de, 0);
+            de.size = 0;
+            if(fat32_write_entry(off, &de) < 0)
+              return -1;
+            repairs++;
+          } else {
+            uint clen = 0;
+            if(fat32_fsck_walk_chain(fclus, &clen, &repairs) < 0)
+              return -1;
+            uint64 cap_bytes = (uint64)clen * fat32fs.cluster_size;
+            if((uint64)de.size > cap_bytes){
+              de.size = (uint)cap_bytes;
+              if(fat32_write_entry(off, &de) < 0)
+                return -1;
+              repairs++;
+            } else if(clen > 1){
+              uint needed = (de.size == 0) ? 1U
+                : (uint)(((uint64)de.size + fat32fs.cluster_size - 1) / fat32fs.cluster_size);
+              if(clen > needed){
+                if(fat32_fsck_trim_chain(fclus, needed) < 0)
+                  return -1;
+              }
+            }
+          }
+        }
+      }
+      if(end_of_dir)
+        break;
+      uint next = 0;
+      if(fat32_read_fat(clus, &next) < 0 || fat32_is_eoc(next))
+        break;
+      clus = next;
+    }
+
+    if(lst.slot_cnt > 0 &&
+       fat32_fsck_clear_lfn_slots(lst.slot_offs, lst.slot_cnt, &repairs) < 0)
+      return -1;
+  }
+
+  // Pass 2: Reclaim unreachable orphan clusters in FAT0 and mirror FAT0 -> FAT1..N.
+  uint entries_per_sec = fat32fs.bytes_per_sec / 4U;
+  uint total_entries = max_clus + 1U;
+  uint nsec = (total_entries + entries_per_sec - 1U) / entries_per_sec;
+  uint free_clusters = 0;
+  uint first_free = 0;
+
+  for(uint s = 0; s < nsec; s++){
+    uint fat0_off = (fat32fs.rsvd_sec + s) * fat32fs.bytes_per_sec;
+    if(bcache_read_bytes(&bc, fat0_off, fsck_fat0_sec, 512) != 512)
+      return -1;
+
+    int fat0_dirty = 0;
+    uint base_clus = s * entries_per_sec;
+    for(uint i = 0; i < entries_per_sec; i++){
+      uint clus = base_clus + i;
+      if(clus < 2 || clus > max_clus)
+        continue;
+      uint raw = fat32_get32(fsck_fat0_sec + i * 4U);
+      if(!fat32_bmap_test(fsck_reach, clus)){
+        free_clusters++;
+        if(first_free == 0)
+          first_free = clus;
+        if((raw & FAT32_MASK) != 0){
+          fat32_put32(fsck_fat0_sec + i * 4U, raw & ~FAT32_MASK);
+          fat0_dirty = 1;
+          repairs++;
+        }
+      }
+    }
+
+    if(fat0_dirty &&
+       bcache_write_bytes(&bc, fat0_off, fsck_fat0_sec, 512) != 512)
+      return -1;
+
+    for(uint fatno = 1; fatno < fat32fs.num_fats; fatno++){
+      uint fatm_off = (fat32fs.rsvd_sec + fatno * fat32fs.fat_sz + s) * fat32fs.bytes_per_sec;
+      if(bcache_read_bytes(&bc, fatm_off, fsck_fatm_sec, 512) != 512)
+        return -1;
+      int fatm_dirty = 0;
+      for(uint i = 0; i < entries_per_sec; i++){
+        uint clus = base_clus + i;
+        if(clus < 2 || clus > max_clus)
+          continue;
+        uint v0 = fat32_get32(fsck_fat0_sec + i * 4U);
+        uint vm = fat32_get32(fsck_fatm_sec + i * 4U);
+        if((vm & FAT32_MASK) != (v0 & FAT32_MASK)){
+          fat32_put32(fsck_fatm_sec + i * 4U, (vm & ~FAT32_MASK) | (v0 & FAT32_MASK));
+          fatm_dirty = 1;
+          if(!fat0_dirty)
+            repairs++;
+        }
+      }
+      if(fatm_dirty &&
+         bcache_write_bytes(&bc, fatm_off, fsck_fatm_sec, 512) != 512)
+        return -1;
+    }
+  }
+
+  if(first_free >= 2)
+    fat32fs.next_free = first_free;
+  fat32_update_fsinfo_hint(free_clusters, first_free ? first_free : 2U);
+
+  if(repairs_out)
+    *repairs_out = repairs;
+  return 0;
+}
+
 // ---- FS_OP_* RPC handlers ----
 
 static int
@@ -1087,18 +1522,47 @@ check_session(const struct ipc_request_msg *req)
 }
 
 static void
-fat32_teardown_session(uint64 next_badge)
+fat32_teardown_session(uint64 next_badge, int mark_clean)
 {
   if(fat32fs.used){
     for(int i = 0; i < NINODE; i++){
       if(ntable[i].used && ntable[i].nlink == 0)
         fat32_free_chain(ntable[i].first_clus);
     }
+    if(mark_clean)
+      (void)fat32_set_clean_state(1, !fat32fs.io_err);
     bcache_invalidate(&bc);
     memset(&fat32fs, 0, sizeof(fat32fs));
     memset(ntable, 0, sizeof(ntable));
   }
   client_badge = next_badge;
+}
+
+static int
+fat32_prepare_volume(uint64 expected_dev)
+{
+  struct ipc_request_msg breq;
+  struct ipc_reply_msg brep;
+  memset(&breq, 0, sizeof(breq));
+  memset(&brep, 0, sizeof(brep));
+  breq.tag = BLK_OP_INFO;
+  if(ipc_call(blk_cap, &breq, &brep) != EIPC_OK || brep.status < 0 ||
+     brep.data[1] != BSIZE || brep.data[3] != expected_dev)
+    return -1;
+  uint64 vol_blocks = brep.data[0];
+
+  if(bcache_init(&bc, bbufs, NBUF, blk_cap) < 0)
+    return -1;
+
+  uchar boot[BSIZE];
+  struct fat32_fs fs;
+  if(bcache_read_bytes(&bc, 0, boot, sizeof(boot)) != (int)sizeof(boot) ||
+     fat32_parse_bpb(boot, vol_blocks, &fs) < 0)
+    return -1;
+
+  fat32fs = fs;
+  fat32fs.next_free = 2;
+  return 0;
 }
 
 static void
@@ -1116,41 +1580,31 @@ handle_mount(const struct ipc_request_msg *req)
     // Replacement vfsd session (strictly newer CAP_W badge minted by init):
     // reclaim FAT cluster chains of any open-but-unlinked (nlink == 0) nodes
     // pinned by the dead VFS instance before resetting mount state.
-    fat32_teardown_session(req->badge);
+    fat32_teardown_session(req->badge, 1);
   }
 
-  struct ipc_request_msg breq;
-  struct ipc_reply_msg brep;
-  memset(&breq, 0, sizeof(breq));
-  memset(&brep, 0, sizeof(brep));
-  breq.tag = BLK_OP_INFO;
-  if(ipc_call(blk_cap, &breq, &brep) != EIPC_OK || brep.status < 0 ||
-     brep.data[1] != BSIZE || brep.data[3] != req->data[0]){
-    reply_status(req->rcvid, -1);
-    return;
-  }
-  uint64 vol_blocks = brep.data[0];
-
-  if(bcache_init(&bc, bbufs, NBUF, blk_cap) < 0){
-    reply_status(req->rcvid, -1);
-    return;
-  }
   memset(ntable, 0, sizeof(ntable));
-
-  uchar boot[BSIZE];
-  struct fat32_fs fs;
-  if(bcache_read_bytes(&bc, 0, boot, sizeof(boot)) != (int)sizeof(boot) ||
-     fat32_parse_bpb(boot, vol_blocks, &fs) < 0){
+  if(fat32_prepare_volume(req->data[0]) < 0){
+    memset(&fat32fs, 0, sizeof(fat32fs));
     reply_status(req->rcvid, -1);
     return;
   }
 
-  fat32fs = fs;
-  fat32fs.used = 1;
-  fat32fs.next_free = 2;
+  int clean = 0;
+  if(fat32_get_clean_state(&clean) < 0 ||
+     (!clean && fat32_fsck_volume(0) < 0) ||
+     fat32_set_clean_state(0, 1) < 0){
+    bcache_invalidate(&bc);
+    memset(&fat32fs, 0, sizeof(fat32fs));
+    reply_status(req->rcvid, -1);
+    return;
+  }
 
+  fat32fs.used = 1;
   struct fat32_node *root = fn_alloc_slot();
   if(root == 0){
+    (void)fat32_set_clean_state(1, 1);
+    bcache_invalidate(&bc);
     memset(&fat32fs, 0, sizeof(fat32fs));
     reply_status(req->rcvid, -1);
     return;
@@ -1176,8 +1630,44 @@ handle_unmount(const struct ipc_request_msg *req)
       return;
     }
   }
-  fat32_teardown_session(client_badge);
+  fat32_teardown_session(client_badge, 1);
   reply_status(req->rcvid, 0);
+}
+
+static void
+handle_fsck(const struct ipc_request_msg *req)
+{
+  if(req->badge == 0 || req->badge < client_badge){
+    reply_status(req->rcvid, -1);
+    return;
+  }
+  if(fat32fs.used){
+    if(req->badge == client_badge){
+      reply_status(req->rcvid, -1);
+      return;
+    }
+    fat32_teardown_session(req->badge, 0);
+  }
+
+  if(fat32_prepare_volume(req->data[0]) < 0){
+    memset(&fat32fs, 0, sizeof(fat32fs));
+    reply_status(req->rcvid, -1);
+    return;
+  }
+
+  uint repairs = 0;
+  if(fat32_fsck_volume(&repairs) < 0 ||
+     fat32_set_clean_state(1, 1) < 0){
+    bcache_invalidate(&bc);
+    memset(&fat32fs, 0, sizeof(fat32fs));
+    reply_status(req->rcvid, -1);
+    return;
+  }
+
+  bcache_invalidate(&bc);
+  memset(&fat32fs, 0, sizeof(fat32fs));
+  client_badge = req->badge;
+  reply_status(req->rcvid, (int)(repairs > 0x7fffffffU ? 0x7fffffffU : repairs));
 }
 
 static void
@@ -1700,6 +2190,10 @@ main(int argc, char *argv[])
     }
     if(req.tag == FS_OP_MOUNT){
       handle_mount(&req);
+      continue;
+    }
+    if(req.tag == FS_OP_FSCK){
+      handle_fsck(&req);
       continue;
     }
     if(req.tag < FS_OP_UNMOUNT || req.tag > FS_OP_FORGET){

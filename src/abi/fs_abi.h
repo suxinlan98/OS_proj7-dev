@@ -60,6 +60,8 @@
 //                   resp.status = 0/<0; resp.data[0..2] = type, nlink, size
 //   FS_OP_TRUNC   : req.data[0] = inum; resp.status = 0/<0
 //   FS_OP_FORGET  : req.data[0] = inum, data[1] = nlookup; resp.status = 0
+//   FS_OP_FSCK    : req.data[0] = logical dev id (volume must be unmounted)
+//                   resp.status = repaired inconsistency count (>= 0) or <0 on error
 #define FS_OP_PING        1
 #define FS_OP_MOUNT       2
 #define FS_OP_UNMOUNT     3
@@ -74,6 +76,7 @@
 #define FS_OP_STAT        12
 #define FS_OP_TRUNC       13
 #define FS_OP_FORGET      14
+#define FS_OP_FSCK        15
 
 // Backend reply status when a volume operation arrives before FS_OP_MOUNT
 // (e.g., after the filesystem daemon crashed and was restarted by init).

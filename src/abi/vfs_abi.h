@@ -23,6 +23,7 @@
 #define VFS_OP_LINK           13
 #define VFS_OP_MOUNT          14
 #define VFS_OP_UMOUNT         15
+#define VFS_OP_FSCK           16
 
 // Transient open backoff status when a mount is draining active readers for umount
 #define VFS_EAGAIN            (-2)

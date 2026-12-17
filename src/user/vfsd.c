@@ -1349,6 +1349,37 @@ vfs_do_umount(int pid, char *path)
   return 0;
 }
 
+static int
+vfs_do_fsck(char *fstype_str, int dev)
+{
+  if(fstype_str == 0 || !vfs_valid_mount_dev(dev))
+    return -1;
+
+  enum fs_type type = vfs_parse_fstype(fstype_str);
+  if(type == FS_NONE || type == FS_XV6)
+    return -1;
+  int cap = fs_cap_for(type);
+  if(cap < 0)
+    return -1;
+
+  for(int i = 1; i < NMOUNT; i++){
+    struct mount *mnt = &mtable[i];
+    if(mnt->state != MOUNT_FREE &&
+       (mnt->fstype == type || mnt->dev == (uint)dev))
+      return -1;
+  }
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_FSCK;
+  req.data[0] = (uint64)dev;
+  if(ipc_call(cap, &req, &rep) != EIPC_OK || rep.status < 0)
+    return -1;
+  return rep.status;
+}
+
 // ---- Pipe & Console non-blocking pumps ----
 
 static int
@@ -2062,6 +2093,15 @@ handle_umount(const struct ipc_request_msg *req)
   return vfs_do_umount(req->sender_pid, path);
 }
 
+static int
+handle_fsck(const struct ipc_request_msg *req)
+{
+  char fstype[VFS_MAX_FSTYPE];
+  if(extract_path_grant(req, 0, fstype, sizeof(fstype)) < 0)
+    return -1;
+  return vfs_do_fsck(fstype, (int)req->data[0]);
+}
+
 // ---- Kernel-only ELF loader handlers (sender_pid == 0 strictly enforced) ----
 
 static int
@@ -2318,6 +2358,9 @@ main(int argc, char *argv[])
       break;
     case VFS_OP_UMOUNT:
       status = handle_umount(&req);
+      break;
+    case VFS_OP_FSCK:
+      status = handle_fsck(&req);
       break;
     case EXEC_OP_OPEN:
       status = handle_exec_open(&req, &d0);
