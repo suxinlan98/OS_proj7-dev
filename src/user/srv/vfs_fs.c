@@ -297,6 +297,157 @@ fs_write(struct vnode *vp, const void *src, uint off, uint n)
 }
 
 int
+fs_ofd_open(struct vnode *vp, int vf_idx, int pid, int fd,
+            int readable, int writable)
+{
+  if(vp == 0 || vp->mnt == 0 || vf_idx < 0 || vf_idx >= NFILE ||
+     pid <= 0 || fd < 0 || fd >= NOFILE)
+    return -1;
+
+  uint64 flags = (readable ? FS_OFD_READ : 0) | (writable ? FS_OFD_WRITE : 0);
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_OPEN;
+  req.data[0] = vp->inum;
+  req.data[1] = (uint64)vf_idx;
+  req.data[2] = (uint64)(uint32)pid | ((uint64)(uint32)fd << 32);
+  req.data[3] = flags;
+  return (fs_dispatch(vp, &req, &rep, 0, 0) == 0) ? 0 : -1;
+}
+
+int
+fs_ofd_dup(struct vnode *vp, int vf_idx, int pid, int new_fd)
+{
+  if(vp == 0 || vp->mnt == 0 || vf_idx < 0 || vf_idx >= NFILE ||
+     pid <= 0 || new_fd < 0 || new_fd >= NOFILE)
+    return -1;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_DUP;
+  req.data[0] = (uint64)vf_idx;
+  req.data[1] = (uint64)(uint32)pid;
+  req.data[2] = (uint64)(uint32)new_fd;
+  return (fs_dispatch(vp, &req, &rep, 0, 0) == 0) ? 0 : -1;
+}
+
+void
+fs_ofd_close(struct vnode *vp, int pid, int fd, int release_vf_idx)
+{
+  if(!vp_is_live(vp))
+    return;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_CLOSE;
+  req.data[0] = (uint64)(uint32)pid;
+  req.data[1] = (uint64)(uint32)fd;
+  req.data[2] = (release_vf_idx >= 0) ? (uint64)release_vf_idx : ~0ULL;
+  (void)fs_dispatch(vp, &req, &rep, 0, 0);
+}
+
+void
+fs_ofd_fork(enum fs_type fstype, int ppid, int cpid)
+{
+  int cap = fs_cap_for(fstype);
+  if(cap < 0 || ppid <= 0 || cpid <= 0)
+    return;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_FORK;
+  req.data[0] = (uint64)(uint32)ppid;
+  req.data[1] = (uint64)(uint32)cpid;
+  int rc = ipc_call(cap, &req, &rep);
+  if(rc == EIPC_DEAD || (rc == EIPC_OK && rep.status == FS_ERR_UNMOUNTED))
+    vfs_notify_fs_down(fstype);
+}
+
+void
+fs_ofd_exit(enum fs_type fstype, int pid,
+            uint64 dead_ofd_lo, uint64 dead_ofd_hi)
+{
+  int cap = fs_cap_for(fstype);
+  if(cap < 0 || pid <= 0)
+    return;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_EXIT;
+  req.data[0] = (uint64)(uint32)pid;
+  req.data[1] = dead_ofd_lo;
+  req.data[2] = dead_ofd_hi;
+  if(ipc_call(cap, &req, &rep) == EIPC_DEAD)
+    vfs_notify_fs_down(fstype);
+}
+
+int
+fs_ofd_read(struct vnode *vp, int vf_idx, void *dst, uint n)
+{
+  if(n == 0)
+    return 0;
+  if(vp == 0 || vp->mnt == 0 || vf_idx < 0 || vf_idx >= NFILE)
+    return -1;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  struct ipc_grant g;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_READ;
+  req.data[0] = (uint64)vf_idx;
+  req.data[1] = (uint64)n;
+  g.va = (uint64)dst;
+  g.len = n;
+  g.flags = IPC_GRANT_W;
+
+  int st = fs_dispatch(vp, &req, &rep, &g, 1);
+  if(st == FS_ERR_NOSPC && d_shrink_mount(vp->mnt, 1) > 0){
+    memset(&rep, 0, sizeof(rep));
+    st = fs_dispatch(vp, &req, &rep, &g, 1);
+  }
+  return (st < 0) ? -1 : st;
+}
+
+int
+fs_ofd_write(struct vnode *vp, int vf_idx, const void *src, uint n)
+{
+  if(n == 0)
+    return 0;
+  if(vp == 0 || vp->mnt == 0 || vf_idx < 0 || vf_idx >= NFILE)
+    return -1;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  struct ipc_grant g;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.tag = FS_OP_OFD_WRITE;
+  req.data[0] = (uint64)vf_idx;
+  req.data[1] = (uint64)n;
+  g.va = (uint64)src;
+  g.len = n;
+  g.flags = IPC_GRANT_R;
+
+  int st = fs_dispatch(vp, &req, &rep, &g, 1);
+  if(st == FS_ERR_NOSPC && d_shrink_mount(vp->mnt, 1) > 0){
+    memset(&rep, 0, sizeof(rep));
+    st = fs_dispatch(vp, &req, &rep, &g, 1);
+  }
+  return (st < 0) ? -1 : st;
+}
+
+int
 fs_stat(struct vnode *vp, struct stat *st)
 {
   if(st == 0 || vp == 0 || vp->mnt == 0)

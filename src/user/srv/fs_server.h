@@ -14,8 +14,13 @@
 #define _USER_FS_SERVER_H_
 
 #include "kernel/include/types.h"
+#include "kernel/include/param.h"
+#include "include/fs_param.h"
 #include "abi/fs_abi.h"
 #include "user/lib/ipc_loop.h"
+
+_Static_assert(NFILE <= 128, "FS_OP_OFD_EXIT 128-bit bitmap must cover NFILE");
+_Static_assert(NFILE <= 32767, "fd_ofd short index must cover NFILE");
 
 // Pack one backend-neutral directory record into dst (caller guarantees at least
 // FS_DIRENT_RECLEN(namelen) bytes of space). Returns the 8-byte aligned reclen.
@@ -80,16 +85,31 @@ struct fs_ops {
   void (*forget)(void *ctx, uint64 inum, uint64 nlookup);
 };
 
+struct fs_ofd {
+  uint8  used;
+  uint8  flags;
+  uint   off;
+  uint64 inum;
+};
+
+struct fs_client_proc {
+  int   pid;
+  int   open_cnt;
+  short fd_ofd[NOFILE];
+};
+
 struct fs_server {
-  int                 recv_cap;
-  int                 blk_cap;
-  int                 mounted;
-  uint64              client_badge;
-  const struct fs_ops *ops;
-  void               *ctx;
-  struct ipc_loop     loop;
+  int                   recv_cap;
+  int                   blk_cap;
+  int                   mounted;
+  uint64                client_badge;
+  const struct fs_ops  *ops;
+  void                 *ctx;
+  struct ipc_loop       loop;
   // Kept inside server struct (static BSS) rather than on the 4 KiB user stack.
-  char                name_buf[FS_MAXNAME + 1];
+  char                  name_buf[FS_MAXNAME + 1];
+  struct fs_ofd         ofds[NFILE];
+  struct fs_client_proc procs[NPROC];
 };
 
 // Initialize a filesystem daemon server instance. Returns 0 on success, -1 on error.

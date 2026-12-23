@@ -16,6 +16,7 @@
 #include "include/fcntl.h"
 #include "kernel/include/ipc.h"
 #include "abi/proc_hook_abi.h"
+#include "abi/fs_abi.h"
 #include "abi/vfs_abi.h"
 #include "abi/exec_abi.h"
 #include "user/lib/user.h"
@@ -548,6 +549,153 @@ test_privilege_isolation(void)
   printf("OK\n");
 }
 
+static void
+test_direct_data_plane_and_isolation(void)
+{
+  printf("[7/7] direct FS data-plane badge isolation & unified OFD offset... ");
+
+  const char *fname = "fd_dp_test";
+  int vcap = vfs_cap();
+  if(vcap < 0)
+    fail("vfs_cap() failed");
+  unlink(fname);
+
+  int wfd = open(fname, O_CREATE | O_WRONLY | O_TRUNC);
+  if(wfd < 0)
+    fail("open fd_dp_test for write");
+
+  // 1. Direct fast-path write ("ABCD", off 0 -> 4)
+  if(write(wfd, "ABCD", 4) != 4)
+    fail("direct fast-path write 1");
+
+  // 2. Explicit slow-path VFS_OP_WRITE ("EFGH", must share FS-side OFD off 4 -> 8)
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  struct ipc_grant grant;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = VFS_OP_WRITE;
+  req.data[0] = (uint64)wfd;
+  req.data[1] = 4;
+  grant.va = (uint64)"EFGH";
+  grant.len = 4;
+  grant.flags = IPC_GRANT_R;
+  if(ipc_call_grant(vcap, &req, &resp, &grant, 1) != EIPC_OK || resp.status != 4)
+    fail("slow-path VFS_OP_WRITE failed");
+
+  // 3. Direct fast-path write again ("IJ", must append at off 8 -> 10)
+  if(write(wfd, "IJ", 2) != 2)
+    fail("direct fast-path write 2");
+
+  // 4. Acquire the user data-plane capability slot and verify strict privilege boundary
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = VFS_OP_DATA_CAP;
+  req.data[0] = VFS_FS_XV6;
+  req.data[1] = 0;
+  if(ipc_call_caps(vcap, &req, &resp, 1) != EIPC_OK || resp.status < 0)
+    fail("VFS_OP_DATA_CAP failed");
+  int dcap = resp.status;
+
+  if(ipc_notify(dcap, 1) != EIPC_PERM)
+    fail("data_cap allowed ipc_notify");
+  if(ipc_cap_mint(dcap, CAP_W, 1) != EIPC_PERM)
+    fail("data_cap allowed badge/cap derivation");
+
+  const uint64 forbidden_ops[] = {
+    FS_OP_PING, FS_OP_MOUNT, FS_OP_UNMOUNT, FS_OP_LOOKUP, FS_OP_CREATE,
+    FS_OP_MKNOD, FS_OP_UNLINK, FS_OP_LINK, FS_OP_READ, FS_OP_READDIR,
+    FS_OP_WRITE, FS_OP_STAT, FS_OP_TRUNC, FS_OP_FORGET, FS_OP_FSCK,
+    FS_OP_OFD_OPEN, FS_OP_OFD_DUP, FS_OP_OFD_CLOSE, FS_OP_OFD_FORK,
+    FS_OP_OFD_EXIT, FS_OP_OFD_READ, FS_OP_OFD_WRITE
+  };
+  for(uint i = 0; i < sizeof(forbidden_ops) / sizeof(forbidden_ops[0]); i++){
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    req.tag = forbidden_ops[i];
+    req.data[0] = 1;
+    if(ipc_call(dcap, &req, &resp) != EIPC_OK || resp.status != EIPC_PERM)
+      fail("data_cap allowed control-plane FS_OP");
+  }
+
+  // Write-only FD must reject direct FS_OP_DATA_READ
+  char buf[16];
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = FS_OP_DATA_READ;
+  req.data[0] = (uint64)wfd;
+  req.data[1] = 2;
+  grant.va = (uint64)buf;
+  grant.len = 2;
+  grant.flags = IPC_GRANT_W;
+  if(ipc_call_grant(dcap, &req, &resp, &grant, 1) != EIPC_OK ||
+     resp.status != FS_ERR_INVAL)
+    fail("write-only FD allowed direct FS_OP_DATA_READ");
+
+  close(wfd);
+
+  // Closed FD must reject direct FS_OP_DATA_WRITE with FS_ERR_BADF
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = FS_OP_DATA_WRITE;
+  req.data[0] = (uint64)wfd;
+  req.data[1] = 2;
+  grant.va = (uint64)"ZZ";
+  grant.len = 2;
+  grant.flags = IPC_GRANT_R;
+  if(ipc_call_grant(dcap, &req, &resp, &grant, 1) != EIPC_OK ||
+     resp.status != FS_ERR_BADF)
+    fail("closed FD allowed direct FS_OP_DATA_WRITE");
+
+  // 5. Verify mixed direct/slow/dup read offset continuity ("ABCDEFGHIJ")
+  int rfd = open(fname, O_RDONLY);
+  if(rfd < 0)
+    fail("reopen fd_dp_test for read");
+
+  // Read-only FD must reject direct FS_OP_DATA_WRITE
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = FS_OP_DATA_WRITE;
+  req.data[0] = (uint64)rfd;
+  req.data[1] = 1;
+  grant.va = (uint64)"Z";
+  grant.len = 1;
+  grant.flags = IPC_GRANT_R;
+  if(ipc_call_grant(dcap, &req, &resp, &grant, 1) != EIPC_OK ||
+     resp.status != FS_ERR_INVAL)
+    fail("read-only FD allowed direct FS_OP_DATA_WRITE");
+
+  memset(buf, 0, sizeof(buf));
+  if(read(rfd, buf, 3) != 3)
+    fail("direct fast-path read 1");
+
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = VFS_OP_READ;
+  req.data[0] = (uint64)rfd;
+  req.data[1] = 4;
+  grant.va = (uint64)(buf + 3);
+  grant.len = 4;
+  grant.flags = IPC_GRANT_W;
+  if(ipc_call_grant(vcap, &req, &resp, &grant, 1) != EIPC_OK || resp.status != 4)
+    fail("slow-path VFS_OP_READ failed");
+
+  int rfd2 = dup(rfd);
+  if(rfd2 < 0)
+    fail("dup rfd");
+  if(read(rfd2, buf + 7, 3) != 3)
+    fail("direct fast-path read via dup fd");
+  if(memcmp(buf, "ABCDEFGHIJ", 10) != 0)
+    fail("mixed fast/slow/dup payload mismatch");
+  if(read(rfd, buf, 1) != 0)
+    fail("expected EOF after 10 bytes");
+
+  close(rfd2);
+  close(rfd);
+  unlink(fname);
+  printf("OK\n");
+}
+
 int
 main(void)
 {
@@ -558,6 +706,7 @@ main(void)
   test_pipe_eof_crash_and_streaming();
   test_unlinkopen_crash_and_badptr();
   test_privilege_isolation();
+  test_direct_data_plane_and_isolation();
   printf("ALL FDTESTS PASSED [TOKEN:FD_CENTRAL_VFSD_OK_9481]\n");
   exit(0);
 }

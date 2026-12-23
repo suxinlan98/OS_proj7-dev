@@ -9,11 +9,29 @@
 int                vfs_recv_cap;
 int                vfs_console_cap;
 int                vfs_fs_caps[FS_MAX];
+int                vfs_fs_grant_caps[FS_MAX];
+uint64             vfs_session_epoch;
 struct ipc_loop    vfs_srv_loop;
 uchar              vfs_stage[STAGE_SZ];
 struct exec_handle exec_slots[NEXEC_SLOT];
 
 static uint64      exec_gen_seq;
+
+static uint64
+parse_u64(const char *s)
+{
+  uint64 v = 0;
+  if(s == 0 || *s < '0' || *s > '9')
+    return 0;
+  while(*s >= '0' && *s <= '9'){
+    uint64 d = (uint64)(*s - '0');
+    if(v > (0xffffffffffffffffULL - d) / 10ULL)
+      return 0;
+    v = v * 10ULL + d;
+    s++;
+  }
+  return (*s == '\0') ? v : 0;
+}
 
 static int
 read_grant_cstr_slot(uint64 rcvid, int gslot, char *dst, uint32 max_len)
@@ -63,8 +81,17 @@ vfile_inode_ok(const struct vfs_file *vf)
          vf->mnt_gen == vf->vp->mnt_gen;
 }
 
+static uint64
+vfile_route_hint(const struct vfs_file *vf)
+{
+  if(vf != 0 && vf->type == VF_INODE && vf->vp != 0 &&
+     vf->vp->type == T_FILE && vfile_inode_ok(vf))
+    return VFS_ROUTE_PACK(vf->vp->mnt->fstype, vfs_session_epoch);
+  return VFS_ROUTE_PACK(VFS_FS_NONE, vfs_session_epoch);
+}
+
 static int
-handle_open(const struct ipc_request_msg *req)
+handle_open(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   int pid = req->sender_pid;
   int omode = (int)req->data[0];
@@ -136,8 +163,17 @@ handle_open(const struct ipc_request_msg *req)
     vf->type = VF_INODE;
     vf->vp = vn;
     vf->mnt_gen = vn->mnt_gen;
+    if(vn->type == T_FILE &&
+       fs_ofd_open(vn, vf_idx, pid, fd, vf->readable, vf->writable) < 0){
+      vput(vn);
+      vp->ofile[fd] = -1;
+      memset(vf, 0, sizeof(*vf));
+      vf->pipe_id = -1;
+      return -1;
+    }
   }
 
+  *d0_out = vfile_route_hint(vf);
   return fd;
 }
 
@@ -189,7 +225,7 @@ handle_getdents(const struct ipc_request_msg *req)
 }
 
 static int
-handle_read(const struct ipc_request_msg *req)
+handle_read(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   int fd = (int)req->data[0];
   int n = (int)req->data[1];
@@ -200,11 +236,16 @@ handle_read(const struct ipc_request_msg *req)
   if(vp == 0 || vp->ofile[fd] < 0)
     return -1;
 
-  struct vfs_file *vf = &vfiles[vp->ofile[fd]];
+  int vf_idx = vp->ofile[fd];
+  struct vfs_file *vf = &vfiles[vf_idx];
   if(!vf->readable)
     return -1;
-  if(n == 0)
+  if(n == 0){
+    if(vf->type == VF_INODE && (vf->vp == 0 || !vfile_inode_ok(vf) || vf->vp->type == T_DIR))
+      return -1;
+    *d0_out = vfile_route_hint(vf);
     return 0;
+  }
   if((req->grant_flags[0] & IPC_GRANT_W) == 0 || req->grant_len[0] < (uint32)n)
     return -1;
 
@@ -232,7 +273,7 @@ handle_read(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_INODE && vf->vp != 0){
-    if(!vfile_inode_ok(vf) || vf->vp->type == T_DIR)
+    if(!vfile_inode_ok(vf) || vf->vp->type != T_FILE)
       return -1;
 
     uint32 total = 0;
@@ -241,19 +282,29 @@ handle_read(const struct ipc_request_msg *req)
       if(chunk > STAGE_SZ)
         chunk = STAGE_SZ;
 
-      int r = fs_read(vf->vp, vfs_stage, vf->off, chunk);
-      if(r < 0 || !vfile_inode_ok(vf))
-        return (total > 0) ? (int)total : -1;
+      int r = fs_ofd_read(vf->vp, vf_idx, vfs_stage, chunk);
+      if(r < 0 || !vfile_inode_ok(vf)){
+        if(total > 0){
+          *d0_out = vfile_route_hint(vf);
+          return (int)total;
+        }
+        return -1;
+      }
       if(r == 0)
         break;
 
-      if(ipc_grant_write(req->rcvid, 0, total, vfs_stage, (uint32)r) != EIPC_OK)
-        return (total > 0) ? (int)total : -1;
-      vf->off += (uint)r;
+      if(ipc_grant_write(req->rcvid, 0, total, vfs_stage, (uint32)r) != EIPC_OK){
+        if(total > 0){
+          *d0_out = vfile_route_hint(vf);
+          return (int)total;
+        }
+        return -1;
+      }
       total += (uint32)r;
       if((uint32)r < chunk)
         break;
     }
+    *d0_out = vfile_route_hint(vf);
     return (int)total;
   }
 
@@ -261,7 +312,7 @@ handle_read(const struct ipc_request_msg *req)
 }
 
 static int
-handle_write(const struct ipc_request_msg *req)
+handle_write(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   int fd = (int)req->data[0];
   int n = (int)req->data[1];
@@ -272,11 +323,16 @@ handle_write(const struct ipc_request_msg *req)
   if(vp == 0 || vp->ofile[fd] < 0)
     return -1;
 
-  struct vfs_file *vf = &vfiles[vp->ofile[fd]];
+  int vf_idx = vp->ofile[fd];
+  struct vfs_file *vf = &vfiles[vf_idx];
   if(!vf->writable)
     return -1;
-  if(n == 0)
+  if(n == 0){
+    if(vf->type == VF_INODE && (vf->vp == 0 || !vfile_inode_ok(vf) || vf->vp->type != T_FILE))
+      return -1;
+    *d0_out = vfile_route_hint(vf);
     return 0;
+  }
   if((req->grant_flags[0] & IPC_GRANT_R) == 0 || req->grant_len[0] < (uint32)n)
     return -1;
 
@@ -331,27 +387,37 @@ handle_write(const struct ipc_request_msg *req)
       if((uint32)cresp.status < chunk)
         break;
     }
+    *d0_out = vfile_route_hint(vf);
     return (int)done;
   }
 
   if(vf->type == VF_INODE && vf->vp != 0){
-    if(!vfile_inode_ok(vf))
+    if(!vfile_inode_ok(vf) || vf->vp->type != T_FILE)
       return -1;
     uint32 done = 0;
     while(done < (uint32)n){
       uint32 chunk = (uint32)n - done;
       if(chunk > STAGE_SZ)
         chunk = STAGE_SZ;
-      if(ipc_grant_read(req->rcvid, 0, vfs_stage, done, chunk) != EIPC_OK)
-        return (done > 0) ? (int)done : -1;
-      int w = fs_write(vf->vp, vfs_stage, vf->off, chunk);
-      if(w > 0){
-        vf->off += (uint)w;
-        done += (uint32)w;
+      if(ipc_grant_read(req->rcvid, 0, vfs_stage, done, chunk) != EIPC_OK){
+        if(done > 0){
+          *d0_out = vfile_route_hint(vf);
+          return (int)done;
+        }
+        return -1;
       }
-      if(w != (int)chunk)
-        return (done > 0) ? (int)done : -1;
+      int w = fs_ofd_write(vf->vp, vf_idx, vfs_stage, chunk);
+      if(w > 0)
+        done += (uint32)w;
+      if(w != (int)chunk){
+        if(done > 0){
+          *d0_out = vfile_route_hint(vf);
+          return (int)done;
+        }
+        return -1;
+      }
     }
+    *d0_out = vfile_route_hint(vf);
     return (int)done;
   }
 
@@ -370,13 +436,19 @@ handle_close(const struct ipc_request_msg *req)
     return -1;
 
   int vf_idx = vp->ofile[fd];
+  struct vfs_file *vf = &vfiles[vf_idx];
+  if(vf->type == VF_INODE && vf->vp != 0 &&
+     vf->vp->type == T_FILE && vfile_inode_ok(vf)){
+    int rel = (vf->refcnt == 1) ? vf_idx : -1;
+    fs_ofd_close(vf->vp, req->sender_pid, fd, rel);
+  }
   vp->ofile[fd] = -1;
   vfile_close(vf_idx);
   return 0;
 }
 
 static int
-handle_dup(const struct ipc_request_msg *req)
+handle_dup(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   int fd = (int)req->data[0];
   if(fd < 0 || fd >= NOFILE)
@@ -391,8 +463,45 @@ handle_dup(const struct ipc_request_msg *req)
   if(new_fd < 0)
     return -1;
 
+  struct vfs_file *vf = &vfiles[vf_idx];
   vfiles[vf_idx].refcnt++;
+  if(vf->type == VF_INODE && vf->vp != 0 &&
+     vf->vp->type == T_FILE && vfile_inode_ok(vf))
+    (void)fs_ofd_dup(vf->vp, vf_idx, req->sender_pid, new_fd);
+
+  *d0_out = vfile_route_hint(vf);
   return new_fd;
+}
+
+static int
+handle_data_cap(const struct ipc_request_msg *req, uint64 *d0_out)
+{
+  if(req->sender_pid <= 0 || req->data[0] <= FS_NONE || req->data[0] >= FS_MAX)
+    return -1;
+
+  enum fs_type fstype = (enum fs_type)req->data[0];
+  int force_new = (req->data[1] != 0);
+  int gcap = vfs_fs_grant_caps[fstype];
+  if(gcap < 0)
+    return -1;
+
+  struct vfs_proc *vp = find_proc(req->sender_pid);
+  if(vp == 0)
+    return -1;
+
+  if(!force_new && vp->data_cap[fstype] >= 0){
+    *d0_out = vfs_session_epoch & VFS_ROUTE_EPOCH_MASK;
+    return vp->data_cap[fstype];
+  }
+
+  int slot = ipc_grant_cap(req->rcvid, gcap, CAP_W,
+                           FS_BADGE_DATA | vfs_session_epoch);
+  if(slot < 0)
+    return -1;
+
+  vp->data_cap[fstype] = (short)slot;
+  *d0_out = vfs_session_epoch & VFS_ROUTE_EPOCH_MASK;
+  return slot;
 }
 
 static int
@@ -699,15 +808,24 @@ handle_exec_close(const struct ipc_request_msg *req)
 }
 
 int
-main(void)
+main(int argc, char *argv[])
 {
+  if(argc < 2)
+    exit(1);
+
   vfs_recv_cap = ipc_cap_find(CAP_NAME_SELF);
   vfs_console_cap = ipc_cap_find(CAP_NAME_CONSOLED);
   vfs_fs_caps[FS_NONE] = -1;
   vfs_fs_caps[FS_XV6] = ipc_cap_find(CAP_NAME_XV6FSD);
   vfs_fs_caps[FS_EXT2] = ipc_cap_find(CAP_NAME_EXT2D);
   vfs_fs_caps[FS_FAT32] = ipc_cap_find(CAP_NAME_FAT32D);
-  if(vfs_recv_cap < 0 || vfs_console_cap < 0 || vfs_fs_caps[FS_XV6] < 0)
+  vfs_fs_grant_caps[FS_NONE] = -1;
+  vfs_fs_grant_caps[FS_XV6] = ipc_cap_find(CAP_NAME_XV6FSD_GRANT);
+  vfs_fs_grant_caps[FS_EXT2] = ipc_cap_find(CAP_NAME_EXT2D_GRANT);
+  vfs_fs_grant_caps[FS_FAT32] = ipc_cap_find(CAP_NAME_FAT32D_GRANT);
+  vfs_session_epoch = parse_u64(argv[1]);
+  if(vfs_recv_cap < 0 || vfs_console_cap < 0 || vfs_fs_caps[FS_XV6] < 0 ||
+     vfs_session_epoch == 0 || (vfs_session_epoch & FS_BADGE_DATA) != 0)
     exit(1);
 
   dcache_init();
@@ -752,19 +870,19 @@ main(void)
       status = 0;
       break;
     case VFS_OP_OPEN:
-      status = handle_open(&req);
+      status = handle_open(&req, &d0);
       break;
     case VFS_OP_READ:
-      status = handle_read(&req);
+      status = handle_read(&req, &d0);
       break;
     case VFS_OP_WRITE:
-      status = handle_write(&req);
+      status = handle_write(&req, &d0);
       break;
     case VFS_OP_CLOSE:
       status = handle_close(&req);
       break;
     case VFS_OP_DUP:
-      status = handle_dup(&req);
+      status = handle_dup(&req, &d0);
       break;
     case VFS_OP_FSTAT:
       status = handle_fstat(&req);
@@ -801,6 +919,9 @@ main(void)
       break;
     case VFS_OP_STAT:
       status = handle_stat(&req);
+      break;
+    case VFS_OP_DATA_CAP:
+      status = handle_data_cap(&req, &d0);
       break;
     case EXEC_OP_OPEN:
       status = handle_exec_open(&req, &d0);

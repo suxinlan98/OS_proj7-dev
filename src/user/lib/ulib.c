@@ -6,6 +6,7 @@
 #include "kernel/include/param.h"
 #include "include/fs_param.h"
 #include "kernel/include/ipc.h"
+#include "abi/fs_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -51,6 +52,26 @@ ulib_vfs_call(const struct ipc_request_msg *req, struct ipc_reply_msg *resp)
 }
 
 static int
+ulib_vfs_call_caps(const struct ipc_request_msg *req, struct ipc_reply_msg *resp,
+                   int max_caps)
+{
+  int c = vfs_cap();
+  if(c < 0)
+    return EIPC_NOENT;
+  int rc = ipc_call_caps(c, req, resp, max_caps);
+  if(rc == EIPC_INVAL || rc == EIPC_PERM){
+    int nc = ipc_cap_find(CAP_NAME_VFSD);
+    if(nc < 0){
+      cached_vfs_cap = -1;
+    } else if(nc != c){
+      cached_vfs_cap = nc;
+      rc = ipc_call_caps(nc, req, resp, max_caps);
+    }
+  }
+  return rc;
+}
+
+static int
 ulib_vfs_call_grant(const struct ipc_request_msg *req, struct ipc_reply_msg *resp,
                     const struct ipc_grant *grants, int ngrants)
 {
@@ -68,6 +89,236 @@ ulib_vfs_call_grant(const struct ipc_request_msg *req, struct ipc_reply_msg *res
     }
   }
   return rc;
+}
+
+// Per-FD fast-path routing cache (VFS_FS_NONE = vfsd-mediated or unknown;
+// VFS_FS_XV6..VFS_FS_FAT32 = regular T_FILE served directly by backend FS).
+static uint8  fd_route_fs[NOFILE];
+static uint64 fd_route_epoch[NOFILE];
+
+// Cached per-FS data-plane CAP_W slot + 1 (0 = not yet acquired in this image).
+static uint8  fs_data_cap_p1[VFS_FS_MAX];
+static uint64 fs_data_epoch[VFS_FS_MAX];
+
+static void
+ulib_sync_vfs_epoch(uint64 epoch)
+{
+  if(epoch == 0)
+    return;
+  for(uint t = VFS_FS_XV6; t < VFS_FS_MAX; t++){
+    if(fs_data_cap_p1[t] > 0 && fs_data_epoch[t] != epoch){
+      ipc_close((int)fs_data_cap_p1[t] - 1);
+      fs_data_cap_p1[t] = 0;
+      fs_data_epoch[t] = 0;
+    }
+  }
+  for(int fd = 0; fd < NOFILE; fd++){
+    if(fd_route_fs[fd] != VFS_FS_NONE && fd_route_epoch[fd] != epoch){
+      fd_route_fs[fd] = VFS_FS_NONE;
+      fd_route_epoch[fd] = 0;
+    }
+  }
+}
+
+static void
+ulib_clear_fd_route(int fd)
+{
+  if(fd >= 0 && fd < NOFILE){
+    fd_route_fs[fd] = VFS_FS_NONE;
+    fd_route_epoch[fd] = 0;
+  }
+}
+
+static void
+ulib_cache_fd_route(int fd, uint64 d0)
+{
+  if(fd < 0 || fd >= NOFILE)
+    return;
+  uint64 epoch = VFS_ROUTE_EPOCH(d0);
+  uint fstype = VFS_ROUTE_FS(d0);
+  ulib_sync_vfs_epoch(epoch);
+  if(fstype >= VFS_FS_XV6 && fstype < VFS_FS_MAX && epoch > 0){
+    fd_route_fs[fd] = (uint8)fstype;
+    fd_route_epoch[fd] = epoch;
+  } else {
+    ulib_clear_fd_route(fd);
+  }
+}
+
+static int
+ulib_ensure_fs_cap(uint fstype, uint64 expected_epoch, int force_new)
+{
+  if(fstype < VFS_FS_XV6 || fstype >= VFS_FS_MAX)
+    return -1;
+  if(!force_new && fs_data_cap_p1[fstype] > 0 &&
+     (expected_epoch == 0 || fs_data_epoch[fstype] == expected_epoch))
+    return (int)fs_data_cap_p1[fstype] - 1;
+
+  if(fs_data_cap_p1[fstype] > 0 && expected_epoch > 0 &&
+     fs_data_epoch[fstype] != expected_epoch){
+    ipc_close((int)fs_data_cap_p1[fstype] - 1);
+    fs_data_cap_p1[fstype] = 0;
+    fs_data_epoch[fstype] = 0;
+  }
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = VFS_OP_DATA_CAP;
+  req.data[0] = (uint64)fstype;
+  req.data[1] = force_new ? 1ULL : 0ULL;
+
+  if(ulib_vfs_call_caps(&req, &resp, 1) != EIPC_OK ||
+     resp.status < 0 || resp.status >= NOIPC || resp.data[0] == 0)
+    return -1;
+
+  ulib_sync_vfs_epoch(resp.data[0]);
+  fs_data_cap_p1[fstype] = (uint8)(resp.status + 1);
+  fs_data_epoch[fstype] = resp.data[0];
+  return resp.status;
+}
+
+static int
+vfs_rw_slow(int fd, void *buf, int n, int is_write)
+{
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  struct ipc_grant grant;
+
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = is_write ? VFS_OP_WRITE : VFS_OP_READ;
+  req.data[0] = (uint64)fd;
+  req.data[1] = (uint64)n;
+
+  int rc;
+  if(n == 0){
+    rc = ulib_vfs_call(&req, &resp);
+  } else {
+    grant.va = (uint64)buf;
+    grant.len = (uint32)n;
+    grant.flags = is_write ? IPC_GRANT_R : IPC_GRANT_W;
+    rc = ulib_vfs_call_grant(&req, &resp, &grant, 1);
+  }
+  if(rc != EIPC_OK)
+    return -1;
+  if(resp.status >= 0 && resp.data[0] != 0)
+    ulib_cache_fd_route(fd, resp.data[0]);
+  else if(resp.status < 0)
+    ulib_clear_fd_route(fd);
+  return resp.status;
+}
+
+static int
+ulib_rw(int fd, void *buf, int n, int is_write)
+{
+  if(fd < 0 || fd >= NOFILE || n < 0)
+    return -1;
+
+  uint fstype = fd_route_fs[fd];
+  if(fstype < VFS_FS_XV6 || fstype >= VFS_FS_MAX)
+    return vfs_rw_slow(fd, buf, n, is_write);
+
+  int dcap = ulib_ensure_fs_cap(fstype, fd_route_epoch[fd], 0);
+  if(dcap < 0)
+    return vfs_rw_slow(fd, buf, n, is_write);
+
+  uint64 op_tag = is_write ? FS_OP_DATA_WRITE : FS_OP_DATA_READ;
+  if(n == 0){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg resp;
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    req.tag = op_tag;
+    req.data[0] = (uint64)fd;
+    req.data[1] = 0;
+
+    int rc = ipc_call(dcap, &req, &resp);
+    if(rc == EIPC_INVAL || rc == EIPC_PERM){
+      fs_data_cap_p1[fstype] = 0;
+      dcap = ulib_ensure_fs_cap(fstype, fd_route_epoch[fd], 1);
+      if(dcap < 0)
+        return vfs_rw_slow(fd, buf, 0, is_write);
+      rc = ipc_call(dcap, &req, &resp);
+    }
+    if(rc != EIPC_OK){
+      if(rc == EIPC_DEAD)
+        ulib_clear_fd_route(fd);
+      return -1;
+    }
+    if(resp.status == FS_ERR_BADF || resp.status == FS_ERR_UNMOUNTED){
+      ulib_clear_fd_route(fd);
+      return vfs_rw_slow(fd, buf, 0, is_write);
+    }
+    return (resp.status < 0) ? -1 : 0;
+  }
+
+  uint32 done = 0;
+  uchar *p = (uchar *)buf;
+  while(done < (uint32)n){
+    uint32 chunk = (uint32)n - done;
+    if(chunk > FS_DATA_CHUNK)
+      chunk = FS_DATA_CHUNK;
+
+    struct ipc_request_msg req;
+    struct ipc_reply_msg resp;
+    struct ipc_grant grant;
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    req.tag = op_tag;
+    req.data[0] = (uint64)fd;
+    req.data[1] = (uint64)chunk;
+    grant.va = (uint64)(p + done);
+    grant.len = chunk;
+    grant.flags = is_write ? IPC_GRANT_R : IPC_GRANT_W;
+
+    int rc = ipc_call_grant(dcap, &req, &resp, &grant, 1);
+    if(rc == EIPC_INVAL || rc == EIPC_PERM){
+      fs_data_cap_p1[fstype] = 0;
+      dcap = ulib_ensure_fs_cap(fstype, fd_route_epoch[fd], 1);
+      if(dcap < 0){
+        int rem = vfs_rw_slow(fd, p + done, (int)((uint32)n - done), is_write);
+        if(rem < 0)
+          return (done > 0) ? (int)done : -1;
+        return (int)(done + (uint32)rem);
+      }
+      rc = ipc_call_grant(dcap, &req, &resp, &grant, 1);
+    }
+    if(rc != EIPC_OK){
+      if(rc == EIPC_DEAD)
+        ulib_clear_fd_route(fd);
+      return (done > 0) ? (int)done : -1;
+    }
+
+    if(resp.status == FS_ERR_NOSPC ||
+       resp.status == FS_ERR_UNMOUNTED ||
+       resp.status == FS_ERR_BADF){
+      if(resp.status != FS_ERR_NOSPC)
+        ulib_clear_fd_route(fd);
+      int rem = vfs_rw_slow(fd, p + done, (int)((uint32)n - done), is_write);
+      if(rem < 0)
+        return (done > 0) ? (int)done : -1;
+      return (int)(done + (uint32)rem);
+    }
+
+    if(resp.status < 0)
+      return (done > 0) ? (int)done : -1;
+
+    if(is_write){
+      if(resp.status > 0)
+        done += (uint32)resp.status;
+      if(resp.status != (int)chunk)
+        return (done > 0) ? (int)done : -1;
+    } else {
+      if(resp.status == 0)
+        break;
+      done += (uint32)resp.status;
+      if((uint32)resp.status < chunk)
+        break;
+    }
+  }
+  return (int)done;
 }
 
 int
@@ -94,40 +345,18 @@ open(const char *path, int omode)
 
   if(ulib_vfs_call_grant(&req, &resp, &grant, 1) != EIPC_OK)
     return -1;
-  if(resp.status == 0)
-    stdin_kind = 0;
+  if(resp.status >= 0){
+    if(resp.status == 0)
+      stdin_kind = 0;
+    ulib_cache_fd_route(resp.status, resp.data[0]);
+  }
   return resp.status;
 }
 
 int
 read(int fd, void *buf, int n)
 {
-  if(fd < 0 || fd >= NOFILE || n < 0)
-    return -1;
-
-  struct ipc_request_msg req;
-  struct ipc_reply_msg resp;
-  struct ipc_grant grant;
-
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = VFS_OP_READ;
-  req.data[0] = (uint64)fd;
-  req.data[1] = (uint64)n;
-
-  if(n == 0){
-    if(ulib_vfs_call(&req, &resp) != EIPC_OK)
-      return -1;
-    return resp.status;
-  }
-
-  grant.va = (uint64)buf;
-  grant.len = (uint32)n;
-  grant.flags = IPC_GRANT_W;
-
-  if(ulib_vfs_call_grant(&req, &resp, &grant, 1) != EIPC_OK)
-    return -1;
-  return resp.status;
+  return ulib_rw(fd, buf, n, 0);
 }
 
 int
@@ -164,32 +393,7 @@ getdents(int fd, void *buf, int n)
 int
 write(int fd, const void *buf, int n)
 {
-  if(fd < 0 || fd >= NOFILE || n < 0)
-    return -1;
-
-  struct ipc_request_msg req;
-  struct ipc_reply_msg resp;
-  struct ipc_grant grant;
-
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = VFS_OP_WRITE;
-  req.data[0] = (uint64)fd;
-  req.data[1] = (uint64)n;
-
-  if(n == 0){
-    if(ulib_vfs_call(&req, &resp) != EIPC_OK)
-      return -1;
-    return resp.status;
-  }
-
-  grant.va = (uint64)buf;
-  grant.len = (uint32)n;
-  grant.flags = IPC_GRANT_R;
-
-  if(ulib_vfs_call_grant(&req, &resp, &grant, 1) != EIPC_OK)
-    return -1;
-  return resp.status;
+  return ulib_rw(fd, (void *)buf, n, 1);
 }
 
 int
@@ -197,6 +401,8 @@ close(int fd)
 {
   if(fd < 0 || fd >= NOFILE)
     return -1;
+
+  ulib_clear_fd_route(fd);
 
   struct ipc_request_msg req;
   struct ipc_reply_msg resp;
@@ -227,8 +433,11 @@ dup(int fd)
 
   if(ulib_vfs_call(&req, &resp) != EIPC_OK)
     return -1;
-  if(resp.status == 0)
-    stdin_kind = 0;
+  if(resp.status >= 0){
+    if(resp.status == 0)
+      stdin_kind = 0;
+    ulib_cache_fd_route(resp.status, resp.data[0]);
+  }
   return resp.status;
 }
 
@@ -273,8 +482,12 @@ pipe(int *p)
 
   if(ulib_vfs_call_grant(&req, &resp, &grant, 1) != EIPC_OK)
     return -1;
-  if(resp.status == 0 && (p[0] == 0 || p[1] == 0))
-    stdin_kind = 0;
+  if(resp.status == 0){
+    ulib_clear_fd_route(p[0]);
+    ulib_clear_fd_route(p[1]);
+    if(p[0] == 0 || p[1] == 0)
+      stdin_kind = 0;
+  }
   return resp.status;
 }
 

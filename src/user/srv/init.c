@@ -130,17 +130,17 @@ note_child_exit(int wpid)
 }
 
 static void
-fmt_int(int val, char *buf)
+fmt_u64(uint64 val, char *buf)
 {
-  char tmp[12];
+  char tmp[24];
   int n = 0;
-  if(val <= 0){
+  if(val == 0){
     buf[0] = '0';
     buf[1] = '\0';
     return;
   }
   while(val > 0){
-    tmp[n++] = '0' + (val % 10);
+    tmp[n++] = '0' + (int)(val % 10);
     val /= 10;
   }
   for(int i = 0; i < n; i++)
@@ -270,7 +270,7 @@ ping_service(int master_ep, uint64 ping_op)
 // CAP_R on any service endpoint across fork_svc() -> do_fork() -> proc_notify_fork().
 #define SVC_MAX_KEEP   (NOIPC - 1)
 #define SVC_MAX_EXTRA  8
-#define SVC_INT_BUFSZ  12
+#define SVC_INT_BUFSZ  24
 _Static_assert(SVC_MAX_KEEP <= IPC_MSG_WORDS * 8,
                "ipc_reply_msg.data holds all packed cap slots");
 
@@ -285,7 +285,7 @@ static int
 spawn_service(const char *path, const char *name, int tier,
               int grant_dev, int grant_irq,
               const struct svc_cap_spec *caps, int ncaps,
-              const int *extra_args, int nextra)
+              const uint64 *extra_args, int nextra)
 {
   if(ncaps < 0 || ncaps > SVC_MAX_KEEP ||
      nextra < 0 || nextra > SVC_MAX_EXTRA)
@@ -334,7 +334,7 @@ spawn_service(const char *path, const char *name, int tier,
     char *sargv[SVC_MAX_EXTRA + 2];
     sargv[0] = (char *)name;
     for(int i = 0; i < nextra; i++){
-      fmt_int(extra_args[i], bufs[i]);
+      fmt_u64(extra_args[i], bufs[i]);
       sargv[i + 1] = bufs[i];
     }
     sargv[nextra + 1] = 0;
@@ -443,7 +443,7 @@ launch_virtio_diskd(void)
   struct svc_cap_spec caps[1] = {
     { CAP_NAME_SELF, svc_eps[SVC_BLK], CAP_R, 0 },
   };
-  int extra[1] = { DEV_ID_BLK0 };
+  uint64 extra[1] = { DEV_ID_BLK0 };
   int pid = spawn_service("/boot/virtio_diskd", "virtio_diskd",
                           svc_tiers[SVC_BLK], DEV_ID_BLK0, blk_irq,
                           caps, 1, extra, 1);
@@ -489,18 +489,23 @@ launch_vfsd(void)
     return -1;
 
   uint64 vfs_epoch = ++vfs_client_epoch;
-  if(vfs_epoch == 0)
+  if(vfs_epoch == 0 || (vfs_epoch & FS_BADGE_DATA) != 0)
     return -1;
+  uint64 data_badge = FS_BADGE_DATA | vfs_epoch;
 
-  struct svc_cap_spec caps[5] = {
-    { CAP_NAME_SELF,     svc_eps[SVC_VFS],     CAP_R, 0 },
-    { CAP_NAME_CONSOLED, svc_eps[SVC_CONSOLE], CAP_W, 0 },
-    { CAP_NAME_XV6FSD,   svc_eps[SVC_XV6FS],   CAP_W, vfs_epoch },
-    { CAP_NAME_EXT2D,    svc_eps[SVC_EXT2],    CAP_W, vfs_epoch },
-    { CAP_NAME_FAT32D,   svc_eps[SVC_FAT32],   CAP_W, vfs_epoch },
+  struct svc_cap_spec caps[8] = {
+    { CAP_NAME_SELF,         svc_eps[SVC_VFS],     CAP_R,       0 },
+    { CAP_NAME_CONSOLED,     svc_eps[SVC_CONSOLE], CAP_W,       0 },
+    { CAP_NAME_XV6FSD,       svc_eps[SVC_XV6FS],   CAP_W,       vfs_epoch },
+    { CAP_NAME_EXT2D,        svc_eps[SVC_EXT2],    CAP_W,       vfs_epoch },
+    { CAP_NAME_FAT32D,       svc_eps[SVC_FAT32],   CAP_W,       vfs_epoch },
+    { CAP_NAME_XV6FSD_GRANT, svc_eps[SVC_XV6FS],   CAP_GRANT_W, data_badge },
+    { CAP_NAME_EXT2D_GRANT,  svc_eps[SVC_EXT2],    CAP_GRANT_W, data_badge },
+    { CAP_NAME_FAT32D_GRANT, svc_eps[SVC_FAT32],   CAP_GRANT_W, data_badge },
   };
+  uint64 extra[1] = { vfs_epoch };
   int pid = spawn_service("/boot/vfsd", "vfsd", svc_tiers[SVC_VFS],
-                          0, 0, caps, 5, 0, 0);
+                          0, 0, caps, 8, extra, 1);
   if(pid < 0)
     return -1;
   if(ping_service(svc_eps[SVC_VFS], VFS_OP_PING) < 0){

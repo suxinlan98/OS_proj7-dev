@@ -59,6 +59,8 @@ find_or_alloc_proc(int pid)
       procs[i].pid = pid;
       for(int fd = 0; fd < NOFILE; fd++)
         procs[i].ofile[fd] = -1;
+      for(int t = 0; t < FS_MAX; t++)
+        procs[i].data_cap[t] = -1;
       procs[i].cwd = vfs_root_dentry();
       return &procs[i];
     }
@@ -423,6 +425,14 @@ pump_console_waiters(void)
 
 // ---- Process lifecycle hooks (sender_pid == 0 strictly enforced) ----
 
+static int
+vfile_is_live_reg(const struct vfs_file *vf)
+{
+  return vf != 0 && vf->type == VF_INODE && vf->vp != 0 &&
+         vf->vp->type == T_FILE && vp_is_live(vf->vp) &&
+         vf->mnt_gen == vf->vp->mnt_gen;
+}
+
 int
 handle_hook_fork(const struct ipc_request_msg *req)
 {
@@ -436,14 +446,20 @@ handle_hook_fork(const struct ipc_request_msg *req)
   if(child == 0)
     return -1;
 
+  uint32 fs_mask = 0;
   struct vfs_proc *parent = find_proc(ppid);
   if(parent != 0){
     for(int fd = 0; fd < NOFILE; fd++){
       short vf_idx = parent->ofile[fd];
       child->ofile[fd] = vf_idx;
-      if(vf_idx >= 0)
+      if(vf_idx >= 0){
         vfiles[vf_idx].refcnt++;
+        if(vfile_is_live_reg(&vfiles[vf_idx]))
+          fs_mask |= (1U << vfiles[vf_idx].vp->mnt->fstype);
+      }
     }
+    for(int t = 0; t < FS_MAX; t++)
+      child->data_cap[t] = parent->data_cap[t];
     if(parent->cwd != 0){
       if(child->cwd != 0)
         dput(child->cwd);
@@ -452,8 +468,15 @@ handle_hook_fork(const struct ipc_request_msg *req)
   } else {
     for(int fd = 0; fd < NOFILE; fd++)
       child->ofile[fd] = -1;
+    for(int t = 0; t < FS_MAX; t++)
+      child->data_cap[t] = -1;
     if(child->cwd == 0)
       child->cwd = vfs_root_dentry();
+  }
+
+  for(int t = FS_XV6; t < FS_MAX; t++){
+    if(fs_mask & (1U << t))
+      fs_ofd_fork((enum fs_type)t, ppid, cpid);
   }
 
   return 0;
@@ -478,13 +501,46 @@ handle_hook_exit(const struct ipc_request_msg *req)
 
   struct vfs_proc *vp = find_proc(pid);
   if(vp != 0){
+    uint32 fs_mask = 0;
+    uint64 dead_lo[FS_MAX];
+    uint64 dead_hi[FS_MAX];
+    memset(dead_lo, 0, sizeof(dead_lo));
+    memset(dead_hi, 0, sizeof(dead_hi));
+
     for(int fd = 0; fd < NOFILE; fd++){
       if(vp->ofile[fd] >= 0){
         int vf_idx = vp->ofile[fd];
         vp->ofile[fd] = -1;
+
+        enum fs_type fstype = FS_NONE;
+        int last_ref = 0;
+        if(vfile_is_live_reg(&vfiles[vf_idx])){
+          fstype = vfiles[vf_idx].vp->mnt->fstype;
+          last_ref = (vfiles[vf_idx].refcnt == 1);
+        }
+
         vfile_close(vf_idx);
+
+        if(fstype > FS_NONE && fstype < FS_MAX){
+          fs_mask |= (1U << fstype);
+          if(last_ref){
+            if(vf_idx < 64)
+              dead_lo[fstype] |= (1ULL << vf_idx);
+            else
+              dead_hi[fstype] |= (1ULL << (vf_idx - 64));
+          }
+        }
       }
     }
+
+    for(int t = FS_XV6; t < FS_MAX; t++){
+      if(fs_mask & (1U << t))
+        fs_ofd_exit((enum fs_type)t, pid, dead_lo[t], dead_hi[t]);
+    }
+
+    for(int t = 0; t < FS_MAX; t++)
+      vp->data_cap[t] = -1;
+
     if(vp->cwd != 0){
       dput(vp->cwd);
       vp->cwd = 0;

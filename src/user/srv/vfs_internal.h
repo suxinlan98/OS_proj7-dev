@@ -37,6 +37,14 @@ enum fs_type {
   FS_MAX   = 4
 };
 
+_Static_assert((uint)FS_NONE == VFS_FS_NONE &&
+               (uint)FS_XV6 == VFS_FS_XV6 &&
+               (uint)FS_EXT2 == VFS_FS_EXT2 &&
+               (uint)FS_FAT32 == VFS_FS_FAT32 &&
+               (uint)FS_MAX == VFS_FS_MAX,
+               "enum fs_type must match VFS_FS_* wire IDs");
+_Static_assert(NFILE <= 128, "OFD exit bitmap fits at most 128 files");
+
 enum mount_state {
   MOUNT_FREE = 0,
   MOUNTING,
@@ -118,6 +126,7 @@ struct vfs_proc {
   int            used;
   int            pid;
   short          ofile[NOFILE];
+  short          data_cap[FS_MAX];
   struct dentry *cwd;
 };
 
@@ -157,6 +166,8 @@ struct exec_handle {
 extern int                vfs_recv_cap;
 extern int                vfs_console_cap;
 extern int                vfs_fs_caps[FS_MAX];
+extern int                vfs_fs_grant_caps[FS_MAX];
+extern uint64             vfs_session_epoch;
 extern struct ipc_loop    vfs_srv_loop;
 extern uchar              vfs_stage[STAGE_SZ];
 
@@ -213,6 +224,17 @@ int           vfs_mount_busy(struct mount *mnt);
 int           fs_read(struct vnode *vp, void *dst, uint off, uint n);
 int           fs_readdir(struct vnode *vp, void *dst, uint *off, uint n);
 int           fs_write(struct vnode *vp, const void *src, uint off, uint n);
+int           fs_ofd_open(struct vnode *vp, int vf_idx, int pid, int fd,
+                          int readable, int writable);
+int           fs_ofd_dup(struct vnode *vp, int vf_idx, int pid, int new_fd);
+void          fs_ofd_close(struct vnode *vp, int pid, int fd,
+                           int release_vf_idx);
+void          fs_ofd_fork(enum fs_type fstype, int ppid, int cpid);
+void          fs_ofd_exit(enum fs_type fstype, int pid,
+                           uint64 dead_ofd_lo, uint64 dead_ofd_hi);
+int           fs_ofd_read(struct vnode *vp, int vf_idx, void *dst, uint n);
+int           fs_ofd_write(struct vnode *vp, int vf_idx, const void *src,
+                           uint n);
 int           fs_stat(struct vnode *vp, struct stat *st);
 int           fs_trunc(struct vnode *vp);
 struct vnode *fs_lookup(struct vnode *dp, const char *name);

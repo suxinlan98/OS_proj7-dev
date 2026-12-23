@@ -4,9 +4,12 @@
 #include "kernel/include/types.h"
 
 // Process-local capability names for filesystem backend endpoints
-#define CAP_NAME_XV6FSD   "xv6fsd"
-#define CAP_NAME_EXT2D    "ext2d"
-#define CAP_NAME_FAT32D   "fat32d"
+#define CAP_NAME_XV6FSD        "xv6fsd"
+#define CAP_NAME_EXT2D         "ext2d"
+#define CAP_NAME_FAT32D        "fat32d"
+#define CAP_NAME_XV6FSD_GRANT  "xv6fsd.data_grant"
+#define CAP_NAME_EXT2D_GRANT   "ext2d.data_grant"
+#define CAP_NAME_FAT32D_GRANT  "fat32d.data_grant"
 
 // Maximum single path-component name length accepted over FS IPC (bytes).
 // Covers xv6fs (DIRSIZ=14), ext2 (255), and FAT32 backends uniformly.
@@ -30,17 +33,28 @@ struct fs_dirent {
 _Static_assert(sizeof(struct fs_dirent) == FS_DIRENT_HDR_SIZE,
                "fs_dirent header must be 16 bytes");
 
-// Filesystem backend IPC opcodes (vfsd -> xv6fsd / ext2d / fat32d).
+// Filesystem backend IPC opcodes (vfsd -> xv6fsd / ext2d / fat32d, plus
+// badge-isolated direct user data-plane read/write).
 //
-// Reference-counting & session-epoch contract:
-//   - init mints each vfsd incarnation's CAP_W capabilities to xv6fsd, ext2d,
-//     and fat32d with a strictly monotonic non-zero 64-bit badge (client_badge;
-//     init's own ping capability uses badge == 0).
-//   - A mounted backend rejects non-PING requests whose req.badge does not
-//     match its active client_badge, rejects duplicate FS_OP_MOUNT from the
+// Reference-counting, session-epoch & data-plane capability contract:
+//   - init mints each vfsd incarnation's control-plane CAP_W capabilities to
+//     xv6fsd, ext2d, and fat32d with a strictly monotonic non-zero 64-bit badge
+//     (client_badge, bit 63 == 0; init's own ping capability uses badge == 0),
+//     alongside pre-badged CAP_GRANT_W capabilities carrying
+//     (FS_BADGE_DATA | client_badge).
+//   - Kernel badge monotonicity prevents vfsd or user processes from altering
+//     a non-zero badge, so capabilities derived for user processes via
+//     ipc_grant_cap() always carry (FS_BADGE_DATA | client_badge) with CAP_W.
+//   - Any request carrying FS_BADGE_DATA is strictly confined to
+//     FS_OP_DATA_READ and FS_OP_DATA_WRITE against (sender_pid, fd) bindings
+//     installed by the active vfsd session; all control-plane FS_OP_* opcodes
+//     require bit 63 == 0 and req.badge == client_badge.
+//   - A mounted backend rejects non-PING control requests whose req.badge does
+//     not match its active client_badge, rejects duplicate FS_OP_MOUNT from the
 //     same badge, and treats FS_OP_MOUNT with req.badge > client_badge as a
-//     replacement vfsd session (reclaiming any unlinked nlink == 0 orphans left
-//     pinned by the dead session before rebuilding mount state).
+//     replacement vfsd session (clearing stale OFD/FD tables and reclaiming any
+//     unlinked nlink == 0 orphans left pinned by the dead session before
+//     rebuilding mount state).
 //   - FS_OP_MOUNT (for root_inum), FS_OP_LOOKUP, FS_OP_CREATE, and
 //     FS_OP_MKNOD increment the backend's in-memory pin count (vfs_refs++)
 //     by 1 whenever they return status == 0.
@@ -51,57 +65,96 @@ _Static_assert(sizeof(struct fs_dirent) == FS_DIRENT_HDR_SIZE,
 //     its on-disk storage.
 //
 // Message layouts:
-//   FS_OP_PING    : verify service readiness; resp.status = 0
-//   FS_OP_MOUNT   : req.data[0] = logical dev id
-//                   resp.status = 0 on success (<0 on error)
-//                   resp.data[0..3] = root_inum, type, major, minor
-//   FS_OP_UNMOUNT : flush/invalidate volume when unreferenced; resp.status = 0/<0
-//   FS_OP_LOOKUP  : req.data[0] = dir_inum
-//                   grant[0] (R): component name bytes (len = grant_len[0])
-//                   resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
-//   FS_OP_CREATE  : req.data[0] = dir_inum, data[1] = type, data[2] = open_existing
-//                   grant[0] (R): component name bytes
-//                   resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
-//   FS_OP_MKNOD   : req.data[0] = dir_inum, data[1] = major, data[2] = minor
-//                   grant[0] (R): component name bytes
-//                   resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
-//   FS_OP_UNLINK  : req.data[0] = dir_inum
-//                   grant[0] (R): component name bytes
-//                   resp.status = 0/<0
-//   FS_OP_LINK    : req.data[0] = target_inum, data[1] = dir_inum
-//                   grant[0] (R): component name bytes
-//                   resp.status = 0/<0
-//   FS_OP_READ    : req.data[0] = inum, data[1] = off, data[2] = n
-//                   grant[0] (W): dst buffer (>= n bytes when n > 0)
-//                   resp.status = bytes read (>= 0) or <0 on error
-//   FS_OP_READDIR : req.data[0] = inum, data[1] = off, data[2] = n
-//                   grant[0] (W): dst fs_dirent buffer (>= n bytes when n > 0)
-//                   resp.status = bytes read (>= 0) or <0 on error
-//                   resp.data[0] = updated directory offset
-//   FS_OP_WRITE   : req.data[0] = inum, data[1] = off, data[2] = n
-//                   grant[0] (R): src buffer (>= n bytes when n > 0)
-//                   resp.status = bytes written (>= 0) or <0 on error
-//   FS_OP_STAT    : req.data[0] = inum
-//                   resp.status = 0/<0; resp.data[0..2] = type, nlink, size
-//   FS_OP_TRUNC   : req.data[0] = inum; resp.status = 0/<0
-//   FS_OP_FORGET  : req.data[0] = inum, data[1] = nlookup; resp.status = 0
-//   FS_OP_FSCK    : req.data[0] = logical dev id (volume must be unmounted)
-//                   resp.status = repaired inconsistency count (>= 0) or <0 on error
-#define FS_OP_PING        1
-#define FS_OP_MOUNT       2
-#define FS_OP_UNMOUNT     3
-#define FS_OP_LOOKUP      4
-#define FS_OP_CREATE      5
-#define FS_OP_MKNOD       6
-#define FS_OP_UNLINK      7
-#define FS_OP_LINK        8
-#define FS_OP_READ        9
-#define FS_OP_READDIR     10
-#define FS_OP_WRITE       11
-#define FS_OP_STAT        12
-#define FS_OP_TRUNC       13
-#define FS_OP_FORGET      14
-#define FS_OP_FSCK        15
+//   FS_OP_PING       : verify service readiness; resp.status = 0
+//   FS_OP_MOUNT      : req.data[0] = logical dev id
+//                      resp.status = 0 on success (<0 on error)
+//                      resp.data[0..3] = root_inum, type, major, minor
+//   FS_OP_UNMOUNT    : flush/invalidate volume when unreferenced; resp.status = 0/<0
+//   FS_OP_LOOKUP     : req.data[0] = dir_inum
+//                      grant[0] (R): component name bytes (len = grant_len[0])
+//                      resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
+//   FS_OP_CREATE     : req.data[0] = dir_inum, data[1] = type, data[2] = open_existing
+//                      grant[0] (R): component name bytes
+//                      resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
+//   FS_OP_MKNOD      : req.data[0] = dir_inum, data[1] = major, data[2] = minor
+//                      grant[0] (R): component name bytes
+//                      resp.status = 0/<0; resp.data[0..3] = inum, type, major, minor
+//   FS_OP_UNLINK     : req.data[0] = dir_inum
+//                      grant[0] (R): component name bytes
+//                      resp.status = 0/<0
+//   FS_OP_LINK       : req.data[0] = target_inum, data[1] = dir_inum
+//                      grant[0] (R): component name bytes
+//                      resp.status = 0/<0
+//   FS_OP_READ       : req.data[0] = inum, data[1] = off, data[2] = n
+//                      grant[0] (W): dst buffer (>= n bytes when n > 0)
+//                      resp.status = bytes read (>= 0) or <0 on error
+//   FS_OP_READDIR    : req.data[0] = inum, data[1] = off, data[2] = n
+//                      grant[0] (W): dst fs_dirent buffer (>= n bytes when n > 0)
+//                      resp.status = bytes read (>= 0) or <0 on error
+//                      resp.data[0] = updated directory offset
+//   FS_OP_WRITE      : req.data[0] = inum, data[1] = off, data[2] = n
+//                      grant[0] (R): src buffer (>= n bytes when n > 0)
+//                      resp.status = bytes written (>= 0) or <0 on error
+//   FS_OP_STAT       : req.data[0] = inum
+//                      resp.status = 0/<0; resp.data[0..2] = type, nlink, size
+//   FS_OP_TRUNC      : req.data[0] = inum; resp.status = 0/<0
+//   FS_OP_FORGET     : req.data[0] = inum, data[1] = nlookup; resp.status = 0
+//   FS_OP_FSCK       : req.data[0] = logical dev id (volume must be unmounted)
+//                      resp.status = repaired inconsistency count (>= 0) or <0 on error
+//   FS_OP_OFD_OPEN   : req.data[0] = inum, data[1] = ofd_slot,
+//                      data[2] = (uint32)pid | ((uint64)(uint32)fd << 32),
+//                      data[3] = FS_OFD_READ | FS_OFD_WRITE
+//                      resp.status = 0/<0
+//   FS_OP_OFD_DUP    : req.data[0] = ofd_slot, data[1] = pid, data[2] = new_fd
+//                      resp.status = 0/<0
+//   FS_OP_OFD_CLOSE  : req.data[0] = pid, data[1] = fd,
+//                      data[2] = release_ofd_slot (< NFILE if last ref, else ~0ULL)
+//                      resp.status = 0
+//   FS_OP_OFD_FORK   : req.data[0] = ppid, data[1] = cpid; resp.status = 0/<0
+//   FS_OP_OFD_EXIT   : req.data[0] = pid, data[1] = dead_ofd_lo, data[2] = dead_ofd_hi
+//                      resp.status = 0
+//   FS_OP_OFD_READ   : req.data[0] = ofd_slot, data[1] = n
+//                      grant[0] (W): dst buffer; advances ofds[ofd_slot].off
+//                      resp.status = bytes read (>= 0) or <0 on error
+//   FS_OP_OFD_WRITE  : req.data[0] = ofd_slot, data[1] = n
+//                      grant[0] (R): src buffer; advances ofds[ofd_slot].off
+//                      resp.status = bytes written (>= 0) or <0 on error
+//   FS_OP_DATA_READ  : [FS_BADGE_DATA] req.data[0] = fd, data[1] = n
+//                      grant[0] (W): user dst buffer; uses (sender_pid, fd) -> OFD
+//                      resp.status = bytes read (>= 0) or <0 on error
+//   FS_OP_DATA_WRITE : [FS_BADGE_DATA] req.data[0] = fd, data[1] = n
+//                      grant[0] (R): user src buffer; uses (sender_pid, fd) -> OFD
+//                      resp.status = bytes written (>= 0) or <0 on error
+#define FS_BADGE_DATA      (1ULL << 63)
+
+#define FS_OFD_READ        (1U << 0)
+#define FS_OFD_WRITE       (1U << 1)
+#define FS_DATA_CHUNK      16384U
+
+#define FS_OP_PING         1
+#define FS_OP_MOUNT        2
+#define FS_OP_UNMOUNT      3
+#define FS_OP_LOOKUP       4
+#define FS_OP_CREATE       5
+#define FS_OP_MKNOD        6
+#define FS_OP_UNLINK       7
+#define FS_OP_LINK         8
+#define FS_OP_READ         9
+#define FS_OP_READDIR      10
+#define FS_OP_WRITE        11
+#define FS_OP_STAT         12
+#define FS_OP_TRUNC        13
+#define FS_OP_FORGET       14
+#define FS_OP_FSCK         15
+#define FS_OP_OFD_OPEN     16
+#define FS_OP_OFD_DUP      17
+#define FS_OP_OFD_CLOSE    18
+#define FS_OP_OFD_FORK     19
+#define FS_OP_OFD_EXIT     20
+#define FS_OP_OFD_READ     21
+#define FS_OP_OFD_WRITE    22
+#define FS_OP_DATA_READ    23
+#define FS_OP_DATA_WRITE   24
 
 // Structured filesystem backend error codes (distinct from EIPC_* [-8..-1]).
 // Positive / zero status carries success or byte counts; negative values
