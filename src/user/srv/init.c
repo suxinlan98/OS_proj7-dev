@@ -355,11 +355,14 @@ spawn_service(const char *path, const char *name, int tier,
 
   ipc_close(boot_cli);
 
-  struct ipc_request_msg req;
+  struct ipc_msg ev;
   struct ipc_reply_msg resp;
-  memset(&req, 0, sizeof(req));
+  memset(&ev, 0, sizeof(ev));
   memset(&resp, 0, sizeof(resp));
-  if(ipc_recv(boot_srv, &req) != EIPC_OK || req.rcvid == 0 || req.sender_pid != pid){
+  if(ipc_recv(boot_srv, &ev) != EIPC_OK ||
+     ev.type != IPC_MSG_REQUEST ||
+     ev.req.rcvid == 0 ||
+     ev.req.sender_pid != pid){
     ipc_close(boot_srv);
     kill_and_reap_spawn(pid);
     return -1;
@@ -379,7 +382,7 @@ spawn_service(const char *path, const char *name, int tier,
 
   int ok = 1;
   for(int i = 0; i < ncaps; i++){
-    int slot = ipc_grant_cap(req.rcvid, caps[i].src_cap,
+    int slot = ipc_grant_cap(ev.req.rcvid, caps[i].src_cap,
                              caps[i].rights, caps[i].badge);
     if(slot < 0){
       ok = 0;
@@ -389,7 +392,7 @@ spawn_service(const char *path, const char *name, int tier,
   }
 
   resp.status = ok ? 0 : -1;
-  ipc_reply(req.rcvid, &resp);
+  ipc_reply(ev.req.rcvid, &resp);
   ipc_close(boot_srv);
   if(!ok){
     kill_and_reap_spawn(pid);

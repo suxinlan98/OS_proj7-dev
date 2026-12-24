@@ -635,37 +635,33 @@ fs_server_pump_deferred(struct fs_server *srv)
 void
 fs_server_run(struct fs_server *srv)
 {
-  struct ipc_request_msg req;
-  struct ipc_async_done done[16];
-  while(ipc_loop_next(&srv->loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if((req.notify & IPC_NOTIFY_ASYNC) && srv->bc != 0){
-        int n;
-        while((n = ipc_areap(srv->recv_cap, done, 16)) > 0){
-          for(int i = 0; i < n; i++)
-            (void)bcache_complete_async(srv->bc, &done[i]);
-        }
+  struct ipc_msg ev;
+  while(ipc_loop_next(&srv->loop, &ev) == EIPC_OK){
+    if(ev.type == IPC_MSG_NOTIFY)
+      continue;
+    if(ev.type == IPC_MSG_ASYNC_REPLY){
+      if(srv->bc != 0 && bcache_complete_async(srv->bc, &ev.areply) != 0){
         fs_server_pump_waiters(srv);
         bcache_clear_errors(srv->bc);
         fs_server_pump_deferred(srv);
       }
       continue;
     }
-    if(req.rcvid == 0)
+    if(ev.type != IPC_MSG_REQUEST || ev.req.rcvid == 0)
       continue;
 
-    if(req.tag == FS_OP_PING){
-      reply_status(srv, req.rcvid, FS_OK);
+    if(ev.req.tag == FS_OP_PING){
+      reply_status(srv, ev.req.rcvid, FS_OK);
       continue;
     }
 
     if(srv->def_cnt > 0 ||
-       (fs_server_has_inflight(srv) && !fs_op_is_readonly_concurrent(req.tag))){
-      if(fs_enqueue_deferred(srv, &req) < 0)
-        reply_status(srv, req.rcvid, FS_ERR_BUSY);
+       (fs_server_has_inflight(srv) && !fs_op_is_readonly_concurrent(ev.req.tag))){
+      if(fs_enqueue_deferred(srv, &ev.req) < 0)
+        reply_status(srv, ev.req.rcvid, FS_ERR_BUSY);
       continue;
     }
 
-    fs_server_dispatch_one(srv, &req);
+    fs_server_dispatch_one(srv, &ev.req);
   }
 }

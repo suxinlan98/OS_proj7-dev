@@ -298,7 +298,7 @@ int           vfs_async_start_mount(const struct ipc_request_msg *req,
 int           vfs_async_start_umount(const struct ipc_request_msg *req, char *path);
 int           vfs_async_start_fsck(const struct ipc_request_msg *req,
                                    char *fstype_str, int dev);
-void          vfs_async_pump_completions(void);
+void          vfs_async_complete_one(const struct ipc_async_reply *done);
 void          vfs_async_pump_pending(void);
 void          vfs_async_on_proc_exit(int pid);
 

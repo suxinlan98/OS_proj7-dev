@@ -341,12 +341,12 @@ main(void)
     exit(1);
 
   ipc_loop_init(&srv_loop, recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if(req.notify & CONSOLE_NOTIFY_UART_RX)
+  struct ipc_msg ev;
+  while(ipc_loop_next(&srv_loop, &ev) == EIPC_OK){
+    if(ev.type == IPC_MSG_NOTIFY){
+      if(ev.notify & CONSOLE_NOTIFY_UART_RX)
         pull_uart_rx();
-      if(req.notify & CONSOLE_NOTIFY_UART_TX){
+      if(ev.notify & CONSOLE_NOTIFY_UART_TX){
         if(tx_notify_vfs_armed){
           tx_notify_vfs_armed = 0;
           if(vfs_notify_cap >= 0)
@@ -355,28 +355,30 @@ main(void)
       }
       continue;
     }
+    if(ev.type != IPC_MSG_REQUEST)
+      continue;
 
-    if(req.tag == CONSOLE_OP_PING){
+    if(ev.req.tag == CONSOLE_OP_PING){
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = 0;
-      ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+      ipc_loop_reply(&srv_loop, ev.req.rcvid, &rep);
       ipc_loop_flush(&srv_loop);
       (void)pull_uart_rx();
-    } else if(req.tag == CONSOLE_OP_WRITE){
-      if(req.rcvid != 0)
-        handle_write(&req);
-    } else if(req.tag == CONSOLE_OP_READ_POLL){
-      if(req.rcvid != 0)
-        handle_read_poll(&req);
-    } else if(req.tag == CONSOLE_OP_READ_CONSUME){
-      if(req.rcvid != 0)
-        handle_read_consume(&req);
-    } else if(req.rcvid != 0){
+    } else if(ev.req.tag == CONSOLE_OP_WRITE){
+      if(ev.req.rcvid != 0)
+        handle_write(&ev.req);
+    } else if(ev.req.tag == CONSOLE_OP_READ_POLL){
+      if(ev.req.rcvid != 0)
+        handle_read_poll(&ev.req);
+    } else if(ev.req.tag == CONSOLE_OP_READ_CONSUME){
+      if(ev.req.rcvid != 0)
+        handle_read_consume(&ev.req);
+    } else if(ev.req.rcvid != 0){
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = EIPC_INVAL;
-      ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+      ipc_loop_reply(&srv_loop, ev.req.rcvid, &rep);
     }
   }
 

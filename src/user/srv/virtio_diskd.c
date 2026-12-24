@@ -1050,23 +1050,25 @@ main(int argc, char *argv[])
     exit(1);
 
   ipc_loop_init(&srv_loop, recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if(req.notify & BLK_IRQ_NOTIFY_BIT)
+  struct ipc_msg ev;
+  while(ipc_loop_next(&srv_loop, &ev) == EIPC_OK){
+    if(ev.type == IPC_MSG_NOTIFY){
+      if(ev.notify & BLK_IRQ_NOTIFY_BIT)
         service_blk_irq();
       continue;
     }
+    if(ev.type != IPC_MSG_REQUEST)
+      continue;
 
-    if(req.tag == BLK_OP_PING){
-      if(req.rcvid != 0)
-        reply_status(req.rcvid, 0);
-    } else if(req.tag == BLK_OP_INFO){
-      if(req.rcvid != 0){
+    if(ev.req.tag == BLK_OP_PING){
+      if(ev.req.rcvid != 0)
+        reply_status(ev.req.rcvid, 0);
+    } else if(ev.req.tag == BLK_OP_INFO){
+      if(ev.req.rcvid != 0){
         struct ipc_reply_msg rep;
         memset(&rep, 0, sizeof(rep));
         uint64 vol_base = 0, vol_size = 0;
-        int vrc = resolve_volume(req.badge, &vol_base, &vol_size);
+        int vrc = resolve_volume(ev.req.badge, &vol_base, &vol_size);
         if(vrc != EIPC_OK){
           rep.status = vrc;
         } else {
@@ -1074,15 +1076,15 @@ main(int argc, char *argv[])
           rep.data[0] = vol_size;
           rep.data[1] = BLK_BSIZE;
           rep.data[2] = BLK_MAX_IO_BLOCKS;
-          rep.data[3] = req.badge;
+          rep.data[3] = ev.req.badge;
         }
-        ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+        ipc_loop_reply(&srv_loop, ev.req.rcvid, &rep);
       }
-    } else if(req.tag == BLK_OP_READ || req.tag == BLK_OP_WRITE){
-      if(req.rcvid != 0)
-        handle_io_req(&req);
-    } else if(req.rcvid != 0){
-      reply_status(req.rcvid, EIPC_INVAL);
+    } else if(ev.req.tag == BLK_OP_READ || ev.req.tag == BLK_OP_WRITE){
+      if(ev.req.rcvid != 0)
+        handle_io_req(&ev.req);
+    } else if(ev.req.rcvid != 0){
+      reply_status(ev.req.rcvid, EIPC_INVAL);
     }
   }
 

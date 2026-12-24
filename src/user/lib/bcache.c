@@ -413,7 +413,7 @@ bcache_prefetch(struct bcache *bc, uint64 blockno)
 }
 
 int
-bcache_complete_async(struct bcache *bc, const struct ipc_async_done *done)
+bcache_complete_async(struct bcache *bc, const struct ipc_async_reply *done)
 {
   if(bc == 0 || bc->bufs == 0 || done == 0 || done->cookie == 0)
     return 0;
@@ -494,19 +494,17 @@ bcache_mark_dirty(struct bcache *bc, struct bbuf *b)
 }
 
 static int
-bcache_pipe_reap(int pipe_cap, struct ipc_async_done *done, int max_n)
+bcache_pipe_recv(int pipe_cap, struct ipc_async_reply *done)
 {
-  int n = ipc_areap(pipe_cap, done, max_n);
-  if(n != 0)
-    return n;
   for(;;){
-    struct ipc_request_msg ev;
+    struct ipc_msg ev;
     int rc = ipc_recv(pipe_cap, &ev);
     if(rc != EIPC_OK)
       return rc;
-    n = ipc_areap(pipe_cap, done, max_n);
-    if(n != 0)
-      return n;
+    if(ev.type == IPC_MSG_ASYNC_REPLY){
+      *done = ev.areply;
+      return 0;
+    }
   }
 }
 
@@ -636,7 +634,7 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
   } slots[BCACHE_PIPE_SLOTS];
   memset(slots, 0, sizeof(slots));
 
-  struct ipc_async_done done[BCACHE_PIPE_SLOTS];
+  struct ipc_async_reply done;
   uint next = 0;
   uint inflight = 0;
   int had_err = 0;
@@ -685,26 +683,23 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
     if(inflight == 0)
       break;
 
-    int nr = bcache_pipe_reap(bc->pipe_cap, done, (int)BCACHE_PIPE_SLOTS);
-    if(nr <= 0){
+    if(bcache_pipe_recv(bc->pipe_cap, &done) != 0){
       had_err = 1;
       break;
     }
-    for(int d = 0; d < nr; d++){
-      uint s = (done[d].cookie > 0) ? (uint)(done[d].cookie - 1) : BCACHE_PIPE_SLOTS;
-      if(s >= BCACHE_PIPE_SLOTS || !slots[s].active)
-        continue;
-      uint idx = slots[s].idx;
-      uint run = slots[s].run;
-      uint32 nbytes = slots[s].nbytes;
-      slots[s].active = 0;
-      inflight--;
+    uint s = (done.cookie > 0) ? (uint)(done.cookie - 1) : BCACHE_PIPE_SLOTS;
+    if(s >= BCACHE_PIPE_SLOTS || !slots[s].active)
+      continue;
+    uint idx = slots[s].idx;
+    uint run = slots[s].run;
+    uint32 nbytes = slots[s].nbytes;
+    slots[s].active = 0;
+    inflight--;
 
-      int ok = (done[d].ipc_ret == EIPC_OK && done[d].reply.status == (int)nbytes);
-      bcache_complete_write_run(bc, ext_runs, is_flush, idx, run, ok, 1, flushed_any);
-      if(!ok)
-        had_err = 1;
-    }
+    int ok = (done.ipc_ret == EIPC_OK && done.reply.status == (int)nbytes);
+    bcache_complete_write_run(bc, ext_runs, is_flush, idx, run, ok, 1, flushed_any);
+    if(!ok)
+      had_err = 1;
   }
 
   return had_err ? -1 : 0;

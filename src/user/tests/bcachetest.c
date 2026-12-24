@@ -461,70 +461,71 @@ mock_blk_server(int srv_cap)
   uint64 srv_write_blks = 0;
   uint64 srv_read_rpcs = 0;
   uint64 srv_write_rpcs = 0;
-  struct ipc_request_msg req;
+  struct ipc_msg ev;
   struct ipc_reply_msg rep;
 
   for(;;){
-    int rc = ipc_recv(srv_cap, &req);
+    int rc = ipc_recv(srv_cap, &ev);
     if(rc == EIPC_DEAD)
       break;
-    if(rc != EIPC_OK)
+    if(rc != EIPC_OK || ev.type != IPC_MSG_REQUEST)
       exit(2);
 
+    struct ipc_request_msg *req = &ev.req;
     memset(&rep, 0, sizeof(rep));
-    if(req.badge == 0){
+    if(req->badge == 0){
       rep.status = EIPC_PERM;
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(req->rcvid, &rep) != EIPC_OK)
         exit(7);
       continue;
     }
-    if(req.tag == BLK_OP_READ){
-      uint64 blk = req.data[0];
-      uint64 nblks = req.data[1];
+    if(req->tag == BLK_OP_READ){
+      uint64 blk = req->data[0];
+      uint64 nblks = req->data[1];
       uint64 nbytes = nblks * BLK_BSIZE;
       srv_read_rpcs++;
       srv_read_blks += nblks;
       if(nblks == 0 || nblks > BLK_MAX_IO_BLOCKS ||
          blk >= MOCK_BLOCKS || nblks > MOCK_BLOCKS - blk ||
-         req.grant_len[0] < nbytes ||
-         (req.grant_flags[0] & IPC_GRANT_W) == 0){
+         req->grant_len[0] < nbytes ||
+         (req->grant_flags[0] & IPC_GRANT_W) == 0){
         rep.status = -1;
-      } else if(ipc_grant_write(req.rcvid, 0, 0, g_disk[blk], nbytes) != EIPC_OK){
+      } else if(ipc_grant_write(req->rcvid, 0, 0, g_disk[blk], nbytes) != EIPC_OK){
         rep.status = -1;
       } else {
         rep.status = (int)nbytes;
       }
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(req->rcvid, &rep) != EIPC_OK)
         exit(3);
-    } else if(req.tag == BLK_OP_WRITE){
-      uint64 blk = req.data[0];
-      uint64 nblks = req.data[1];
+    } else if(req->tag == BLK_OP_WRITE){
+      uint64 blk = req->data[0];
+      uint64 nblks = req->data[1];
       uint64 nbytes = nblks * BLK_BSIZE;
       srv_write_rpcs++;
       srv_write_blks += nblks;
       if(nblks == 0 || nblks > BLK_MAX_IO_BLOCKS ||
          blk >= MOCK_BLOCKS || nblks > MOCK_BLOCKS - blk ||
-         req.grant_len[0] < nbytes ||
-         (req.grant_flags[0] & IPC_GRANT_R) == 0){
+         req->grant_len[0] < nbytes ||
+         (req->grant_flags[0] & IPC_GRANT_R) == 0){
         rep.status = -1;
-      } else if(ipc_grant_read(req.rcvid, 0, g_disk[blk], 0, nbytes) != EIPC_OK){
+      } else if(ipc_grant_read(req->rcvid, 0, g_disk[blk], 0, nbytes) != EIPC_OK){
         rep.status = -1;
       } else {
         rep.status = (int)nbytes;
       }
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(req->rcvid, &rep) != EIPC_OK)
         exit(4);
-    } else if(req.tag == BLK_OP_INFO){
+    } else if(req->tag == BLK_OP_INFO){
       rep.status = 0;
       rep.data[0] = srv_read_blks;
       rep.data[1] = srv_write_blks;
       rep.data[2] = srv_read_rpcs;
       rep.data[3] = srv_write_rpcs;
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(req->rcvid, &rep) != EIPC_OK)
         exit(5);
     } else {
       rep.status = -1;
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(req->rcvid, &rep) != EIPC_OK)
         exit(6);
     }
   }
@@ -576,18 +577,20 @@ test_ipc_backend(void)
   }
 
   ipc_close(boot_cli);
-  struct ipc_request_msg hreq;
+  struct ipc_msg hev;
   struct ipc_reply_msg hrep;
-  memset(&hreq, 0, sizeof(hreq));
+  memset(&hev, 0, sizeof(hev));
   memset(&hrep, 0, sizeof(hrep));
-  if(ipc_recv(boot_srv, &hreq) != EIPC_OK || hreq.rcvid == 0)
+  if(ipc_recv(boot_srv, &hev) != EIPC_OK ||
+     hev.type != IPC_MSG_REQUEST ||
+     hev.req.rcvid == 0)
     fail("boot_srv handshake recv failed");
-  int granted_srv = ipc_grant_cap(hreq.rcvid, ep, CAP_R, 0);
+  int granted_srv = ipc_grant_cap(hev.req.rcvid, ep, CAP_R, 0);
   ipc_close(ep);
   if(granted_srv < 0)
     fail("ipc_grant_cap CAP_R failed");
   hrep.status = granted_srv;
-  if(ipc_reply(hreq.rcvid, &hrep) != EIPC_OK)
+  if(ipc_reply(hev.req.rcvid, &hrep) != EIPC_OK)
     fail("boot_srv handshake reply failed");
   ipc_close(boot_srv);
 
@@ -852,16 +855,16 @@ mock_async_blk_server(int srv_cap)
   int hold_target = 0;
 
   for(;;){
-    struct ipc_request_msg req;
-    int rc = ipc_recv(srv_cap, &req);
+    struct ipc_msg ev;
+    int rc = ipc_recv(srv_cap, &ev);
     if(rc == EIPC_DEAD)
       break;
-    if(rc != EIPC_OK)
+    if(rc != EIPC_OK || ev.type != IPC_MSG_REQUEST)
       exit(2);
 
-    if(req.tag == BLK_OP_INFO){
+    if(ev.req.tag == BLK_OP_INFO){
       // data[0] configures how many concurrent requests to batch before replying
-      hold_target = (int)req.data[0];
+      hold_target = (int)ev.req.data[0];
       if(hold_target < 1)
         hold_target = 1;
       if(hold_target > 8)
@@ -869,12 +872,12 @@ mock_async_blk_server(int srv_cap)
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = 0;
-      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      if(ipc_reply(ev.req.rcvid, &rep) != EIPC_OK)
         exit(3);
       continue;
     }
 
-    held[nheld++] = req;
+    held[nheld++] = ev.req;
     if(nheld < hold_target)
       continue;
 
@@ -966,17 +969,17 @@ test_async_pipeline_and_try_read(void)
     mock_async_blk_server(hrep.status);
   }
   ipc_close(boot_cli);
-  struct ipc_request_msg hreq;
+  struct ipc_msg hev;
   struct ipc_reply_msg hrep;
-  if(ipc_recv(boot_srv, &hreq) != EIPC_OK)
+  if(ipc_recv(boot_srv, &hev) != EIPC_OK || hev.type != IPC_MSG_REQUEST)
     fail("async boot recv failed");
-  int granted = ipc_grant_cap(hreq.rcvid, ep, CAP_R, 0);
+  int granted = ipc_grant_cap(hev.req.rcvid, ep, CAP_R, 0);
   ipc_close(ep);
   if(granted < 0)
     fail("async grant_cap failed");
   memset(&hrep, 0, sizeof(hrep));
   hrep.status = granted;
-  if(ipc_reply(hreq.rcvid, &hrep) != EIPC_OK)
+  if(ipc_reply(hev.req.rcvid, &hrep) != EIPC_OK)
     fail("async boot reply failed");
   ipc_close(boot_srv);
 
@@ -1042,24 +1045,16 @@ test_async_pipeline_and_try_read(void)
     fail("cached hit failed while async reads inflight");
   bcache_relse(&bc, hit5);
 
-  // Reap all 4 out-of-order async read completions.
-  int done_cnt = 0;
-  while(done_cnt < 4){
-    struct ipc_request_msg ev;
-    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.tag != IPC_TAG_NOTIFY)
-      fail("async read recv notify failed");
-    struct ipc_async_done done[4];
-    int n = ipc_areap(ev_cap, done, 4);
-    if(n <= 0)
-      fail("async read areap <= 0");
-    for(int k = 0; k < n; k++){
-      if(bcache_complete_async(&bc, &done[k]) != 1)
-        fail("bcache_complete_async expected success");
-    }
-    done_cnt += n;
+  // Receive all 4 out-of-order first-class IPC_MSG_ASYNC_REPLY completions.
+  for(int done_cnt = 0; done_cnt < 4; done_cnt++){
+    struct ipc_msg ev;
+    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC_REPLY)
+      fail("async read recv reply failed");
+    if(bcache_complete_async(&bc, &ev.areply) != 1)
+      fail("bcache_complete_async expected success");
   }
   if(bcache_inflight_count(&bc) != 0)
-    fail("inflight_reads != 0 after reaping 4 completions");
+    fail("inflight_reads != 0 after receiving 4 completions");
 
   // All 4 blocks must now hit cache with the payloads persisted in step 1!
   for(int i = 0; i < 4; i++){
@@ -1075,13 +1070,10 @@ test_async_pipeline_and_try_read(void)
   if(bcache_try_read(&bc, MOCK_BLOCKS + 3, &st) != 0 || st != 1)
     fail("try_read bad block did not submit async read");
   {
-    struct ipc_request_msg ev;
-    if(ipc_recv(ev_cap, &ev) != EIPC_OK)
-      fail("recv bad block notify failed");
-    struct ipc_async_done done;
-    if(ipc_areap(ev_cap, &done, 1) != 1)
-      fail("areap bad block failed");
-    if(bcache_complete_async(&bc, &done) != -1)
+    struct ipc_msg ev;
+    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC_REPLY)
+      fail("recv bad block reply failed");
+    if(bcache_complete_async(&bc, &ev.areply) != -1)
       fail("bad block completion did not return -1");
   }
   // During wakeup pass, try_read on bad block must immediately return error (-1), not retry!

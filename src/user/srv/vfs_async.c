@@ -446,7 +446,7 @@ vfs_async_start_fsck(const struct ipc_request_msg *req,
 // Common IPC / mount-death / abort check for vnode I/O completions.
 // Returns 0 to continue processing done->reply, or -1 if already finalized.
 static int
-async_check_io_reply(struct vfs_async_req *r, const struct ipc_async_done *done,
+async_check_io_reply(struct vfs_async_req *r, const struct ipc_async_reply *done,
                      int partial_ok, int abort_early)
 {
   if(done->ipc_ret == EIPC_DEAD ||
@@ -465,7 +465,7 @@ async_check_io_reply(struct vfs_async_req *r, const struct ipc_async_done *done,
 }
 
 static void
-on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *done)
+on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_reply *done)
 {
   if(async_check_io_reply(r, done, 1, 1) < 0)
     return;
@@ -517,7 +517,7 @@ on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *don
 }
 
 static void
-on_write_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *done)
+on_write_done(struct vfs_async_req *r, int slot, const struct ipc_async_reply *done)
 {
   if(async_check_io_reply(r, done, 1, 0) < 0)
     return;
@@ -560,7 +560,7 @@ on_write_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *do
 }
 
 static void
-on_fstat_done(struct vfs_async_req *r, const struct ipc_async_done *done)
+on_fstat_done(struct vfs_async_req *r, const struct ipc_async_reply *done)
 {
   if(async_check_io_reply(r, done, 0, 1) < 0)
     return;
@@ -583,56 +583,53 @@ on_fstat_done(struct vfs_async_req *r, const struct ipc_async_done *done)
 }
 
 void
-vfs_async_pump_completions(void)
+vfs_async_complete_one(const struct ipc_async_reply *done)
 {
-  struct ipc_async_done done[VFS_MAX_ASYNC];
-  int n;
-  while((n = ipc_areap(vfs_recv_cap, done, VFS_MAX_ASYNC)) > 0){
-    for(int i = 0; i < n; i++){
-      uint slot = (uint)(done[i].cookie & 0xffULL);
-      if(slot >= VFS_MAX_ASYNC)
-        continue;
-      struct vfs_async_req *r = &async_reqs[slot];
-      if(r->kind == VFS_ASYNC_NONE || r->cookie != done[i].cookie)
-        continue;
+  if(done == 0)
+    return;
 
-      switch(r->kind){
-      case VFS_ASYNC_READ:
-      case VFS_ASYNC_EXEC_READ:
-      case VFS_ASYNC_GETDENTS:
-        on_read_done(r, (int)slot, &done[i]);
-        break;
-      case VFS_ASYNC_WRITE:
-        on_write_done(r, (int)slot, &done[i]);
-        break;
-      case VFS_ASYNC_FSTAT:
-        on_fstat_done(r, &done[i]);
-        break;
-      case VFS_ASYNC_MOUNT: {
-        int rc = vfs_mount_finish(r->mnt, done[i].ipc_ret, &done[i].reply, r->aborted);
-        async_release(r, 1, rc);
-        break;
-      }
-      case VFS_ASYNC_UMOUNT: {
-        int ok = (done[i].ipc_ret == EIPC_DEAD) ||
-                 (done[i].ipc_ret == EIPC_OK &&
-                  (done[i].reply.status == 0 || done[i].reply.status == FS_ERR_UNMOUNTED));
-        memset(r->mnt, 0, sizeof(*r->mnt));
-        async_release(r, 1, ok ? 0 : -1);
-        break;
-      }
-      case VFS_ASYNC_FSCK: {
-        if(r->fstype > FS_NONE && r->fstype < FS_MAX)
-          fsck_busy[r->fstype] = 0;
-        int st = (done[i].ipc_ret == EIPC_OK && done[i].reply.status >= 0)
-                 ? done[i].reply.status : -1;
-        async_release(r, 1, st);
-        break;
-      }
-      default:
-        break;
-      }
-    }
+  uint slot = (uint)(done->cookie & 0xffULL);
+  if(slot >= VFS_MAX_ASYNC)
+    return;
+  struct vfs_async_req *r = &async_reqs[slot];
+  if(r->kind == VFS_ASYNC_NONE || r->cookie != done->cookie)
+    return;
+
+  switch(r->kind){
+  case VFS_ASYNC_READ:
+  case VFS_ASYNC_EXEC_READ:
+  case VFS_ASYNC_GETDENTS:
+    on_read_done(r, (int)slot, done);
+    break;
+  case VFS_ASYNC_WRITE:
+    on_write_done(r, (int)slot, done);
+    break;
+  case VFS_ASYNC_FSTAT:
+    on_fstat_done(r, done);
+    break;
+  case VFS_ASYNC_MOUNT: {
+    int rc = vfs_mount_finish(r->mnt, done->ipc_ret, &done->reply, r->aborted);
+    async_release(r, 1, rc);
+    break;
+  }
+  case VFS_ASYNC_UMOUNT: {
+    int ok = (done->ipc_ret == EIPC_DEAD) ||
+             (done->ipc_ret == EIPC_OK &&
+              (done->reply.status == 0 || done->reply.status == FS_ERR_UNMOUNTED));
+    memset(r->mnt, 0, sizeof(*r->mnt));
+    async_release(r, 1, ok ? 0 : -1);
+    break;
+  }
+  case VFS_ASYNC_FSCK: {
+    if(r->fstype > FS_NONE && r->fstype < FS_MAX)
+      fsck_busy[r->fstype] = 0;
+    int st = (done->ipc_ret == EIPC_OK && done->reply.status >= 0)
+             ? done->reply.status : -1;
+    async_release(r, 1, st);
+    break;
+  }
+  default:
+    break;
   }
 }
 

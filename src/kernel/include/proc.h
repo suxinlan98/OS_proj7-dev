@@ -197,7 +197,7 @@ struct proc {
   // Microkernel IPC state
   int topo_tier;                      // Write-once process dependency topology tier (0 = untiered)
   struct ipc_cap ipc_caps[NOIPC];     // Endpoint capability table
-  struct ipc_request_msg ipc_buf;             // Kernel staging request/notify message slot
+  struct ipc_msg ipc_buf;             // Kernel staging incoming/outgoing message envelope
   struct ipc_reply_msg ipc_reply_buf; // Kernel staging reply message slot
   int ipc_ret;                        // Wakeup status code (0 or EIPC_*)
   int ipc_need_reply;                 // 1 if blocked via ipc_call

@@ -739,35 +739,38 @@ main(void)
     exit(1);
 
   ipc_loop_init(&vfs_srv_loop, vfs_recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&vfs_srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if((req.notify & IPC_NOTIFY_ASYNC) || vfs_async_active_count() > 0)
-        vfs_async_pump_completions();
-      if(req.notify & VFS_NOTIFY_ROOT_DOWN)
+  struct ipc_msg ev;
+  while(ipc_loop_next(&vfs_srv_loop, &ev) == EIPC_OK){
+    if(ev.type == IPC_MSG_NOTIFY){
+      if(ev.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);
-      if(req.notify & VFS_NOTIFY_EXT2_DOWN)
+      if(ev.notify & VFS_NOTIFY_EXT2_DOWN)
         vfs_notify_fs_down(FS_EXT2);
-      if(req.notify & VFS_NOTIFY_FAT32_DOWN)
+      if(ev.notify & VFS_NOTIFY_FAT32_DOWN)
         vfs_notify_fs_down(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_ROOT_RESTART)
+      if(ev.notify & VFS_NOTIFY_ROOT_RESTART)
         (void)vfs_remount_root();
-      if(req.notify & VFS_NOTIFY_EXT2_RESTART)
+      if(ev.notify & VFS_NOTIFY_EXT2_RESTART)
         (void)vfs_recover_mount(FS_EXT2);
-      if(req.notify & VFS_NOTIFY_FAT32_RESTART)
+      if(ev.notify & VFS_NOTIFY_FAT32_RESTART)
         (void)vfs_recover_mount(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_CONSOLE_RX)
+      if(ev.notify & VFS_NOTIFY_CONSOLE_RX)
         pump_console_waiters();
-      if(req.notify & VFS_NOTIFY_CONSOLE_TX)
+      if(ev.notify & VFS_NOTIFY_CONSOLE_TX)
         pump_console_write_waiters();
       vfs_async_pump_pending();
       continue;
     }
+    if(ev.type == IPC_MSG_ASYNC_REPLY){
+      vfs_async_complete_one(&ev.areply);
+      vfs_async_pump_pending();
+      continue;
+    }
 
-    if(req.rcvid == 0)
+    if(ev.type != IPC_MSG_REQUEST || ev.req.rcvid == 0)
       continue;
 
-    vfs_dispatch_request(&req);
+    vfs_dispatch_request(&ev.req);
   }
 
   proc_hook_unregister();

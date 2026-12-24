@@ -110,10 +110,10 @@ struct bbuf *bcache_try_read(struct bcache *bc, uint64 blockno, int *status_out)
 // resident/B_READING, event_cap < 0, or pipeline full).
 void bcache_prefetch(struct bcache *bc, uint64 blockno);
 
-// Process one reaped ipc_async_done record from event_cap.
+// Process one IPC_MSG_ASYNC_REPLY payload delivered on event_cap.
 // Returns 1 on valid completion, -1 on I/O error (marked B_ERROR until
 // bcache_clear_errors()), or 0 if cookie does not belong to this bcache.
-int bcache_complete_async(struct bcache *bc, const struct ipc_async_done *done);
+int bcache_complete_async(struct bcache *bc, const struct ipc_async_reply *done);
 
 // Release temporary B_ERROR buffers after waking parked waiters.
 void bcache_clear_errors(struct bcache *bc);

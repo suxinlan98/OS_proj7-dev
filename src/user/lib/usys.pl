@@ -71,6 +71,5 @@ entry("ipc_cap_set_name");
 entry("ipc_cap_get_name");
 entry("ipc_cap_find");
 entry("ipc_acall");
-entry("ipc_areap");
 entry("proc_set_tier");
 entry("proc_get_tier");
