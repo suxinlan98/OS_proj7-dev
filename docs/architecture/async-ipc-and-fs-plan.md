@@ -165,11 +165,11 @@
 
 上述三项任务已全部在 `feat/async-ipc-and-fs` 上分步原子实现并通过双架构全量回归：
 
-1. **任务 1：内核 `AsyncCall` 原语（[ipc.h](../../src/kernel/include/ipc.h)、[ipc.c](../../src/kernel/ipc/ipc.c)、[ipctest.c](../../src/user/tests/ipctest.c)）**
-   - 采用方案 A（`SYS_ipc_acall = 61` + `SYS_ipc_areap = 62` + `IPC_NOTIFY_ASYNC = (1ULL << 63)` + 56 B `struct ipc_async_done`），静态槽池 `NIPC_ASYNC = 128`、单进程上限 `NIPC_ASYNC_PER_PROC = 16`；
+1. **任务 1：内核 `AsyncCall` 原语与具名接收信封 `struct ipc_msg`（[ipc.h](../../src/kernel/include/ipc.h)、[ipc.c](../../src/kernel/ipc/ipc.c)、[ipctest.c](../../src/user/tests/ipctest.c)）**
+   - 在架构复审中进一步简化并正交化消息 ABI：仅保留 `SYS_ipc_acall = 61` 单一新系统调用（移除二次拉取的 `SYS_ipc_areap`、`IPC_NOTIFY_ASYNC` 与 `IPC_TAG_NOTIFY` 高位保留魔数）；发送/应答端各自使用独立入参（88 B `struct ipc_request_msg`、`tag` 64 位全值域无保留位；40 B `struct ipc_reply_msg`；`ipc_notify` 位图），接收端（`ipc_recv` / `ipc_reply_recv`）统一由内核封装为 96 B 具名三分支信封 `struct ipc_msg`（内核独占盖章 `type = IPC_MSG_REQUEST | IPC_MSG_NOTIFY | IPC_MSG_ASYNC_REPLY`，对应 `msg.req` / `msg.notify` / `msg.areply`），按 `NOTIFY > ASYNC_REPLY > REQUEST` 优先级投递（接收方阻塞在 `BLOCKED_RECV` 时当场直投 `IPC_MSG_ASYNC_REPLY` 并即刻释放静态槽位，静态池 `NIPC_ASYNC = 128`、单进程上限 `NIPC_ASYNC_PER_PROC = 16`）；
    - 统一 8 位低位 `rcvid` 编码（`bit 0` 区分同步/异步，`bits 1..7` 统一承载 `0..127` 索引，高位保留 56 位 `ipc_reply_gen`），`ep->sendq` 使用轻量 `ipc_sq_node` 统一维护同步与异步请求严格 FIFO；
    - 确立严格单端点锁序 `ep->lock -> async_lock -> p->lock`（绝不同时持有两把 `ep->lock`），引入 `ASYNC_COMPLETING` / `ASYNC_DETACHING` 两阶段交接彻底消除锁反转与丢失唤醒；
-   - `ep_has_potential_producers_locked()` 纳入 `async_inflight_refs` 与 `compq_head`，使纯 `CAP_R` 私有回复端点可直接等待 `ipc_acall` 而不误报 `EIPC_DEAD`；`ipc_areap()` 在部分收割后自动重装 `IPC_NOTIFY_ASYNC`、排空后清除该位防止空转；`ipc_close(reply_cap)` 与 `ipc_proc_clear_image()` 同步取消并排空绑定槽位与 `grant_in_use`，即刻归还配额。
+   - `ep_has_potential_producers_locked()` 纳入 `async_inflight_refs` 与 `compq_head`，使纯 `CAP_R` 私有回复端点可直接等待 `ipc_acall` 而不误报 `EIPC_DEAD`，排空后立即返回 `EIPC_DEAD`；`ipc_close(reply_cap)` 与 `ipc_proc_clear_image()` 同步取消并排空绑定槽位与 `grant_in_use`，即刻归还配额。
 2. **任务 2：`*fsd`（`bcache` + `xv6fs_log` + `fs_server`）异步化（[bcache.c](../../src/user/lib/bcache.c)、[xv6fs_log.c](../../src/user/srv/xv6fs_log.c)、[fs_server.c](../../src/user/srv/fs_server.c)、[bcachetest.c](../../src/user/tests/bcachetest.c)）**
    - 为 `bcache` 提供双通道异步挂载 `bcache_attach_async(bc, event_cap, pipe_cap)`：专用 `pipe_cap` 支撑 `bcache_flush()` / `bcache_write_contig()` / `bcache_write_runs()` 及 `xv6fs_log.c` `write_log()` / `install_trans()` 阶段内最多 `BCACHE_PIPE_SLOTS = 8` 批并发写流水线（严格保持 WAL 四阶段屏障）；`event_cap`（即 `fs_srv->recv_cap`）支撑 `bcache_try_read()` / `bcache_prefetch()` 非阻塞冷读、同块去重与临时 `B_ERROR` 错误传播（避免错误重试死循环）；
    - `fs_server` 增加 `FS_ERR_AGAIN` 挂起表 `waiters[32]` 与 `deferred[32]` FIFO 写屏障队列，使三大后端（`xv6fsd` / `ext2d` / `fat32d`）的并发 `FS_OP_READ`（及 `xv6fsd` `FS_OP_LOOKUP`）异步推进且缓存命中 / `FS_OP_STAT` / `FS_OP_PING` 可插队响应，写/变更/卸载操作则无丢失有序等待活跃读批完成后原子执行。

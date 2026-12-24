@@ -157,7 +157,7 @@ export const SERVICE_CATALOG: Record<ServiceId, ServiceMetadata> = {
         highlightEnd: 248,
         anchor: 'async_acall_simple(',
         spanLines: 58,
-        note: '通过单线程 AsyncCall (ipc_acall/ipc_areap) 解耦后端读写、挂载与 fsck，避免慢 I/O 阻塞主循环',
+        note: '通过单线程 AsyncCall (ipc_acall + IPC_MSG_ASYNC_REPLY) 解耦后端读写、挂载与 fsck，避免慢 I/O 阻塞主循环',
       },
       {
         label: 'vfs_abi.h · 统一 VFS 协议',
@@ -436,7 +436,7 @@ export const KERNEL_SOURCES = (arch: Arch): SourceLink[] => [
     highlightEnd: 2558,
     anchor: 'sys_ipc_acall(void)',
     spanLines: 46,
-    note: '提供 ipc_acall / ipc_areap 非阻塞请求与收割原语，支撑单线程服务异步并发管线',
+    note: '提供 ipc_acall 非阻塞调用原语与内核封装的一等 IPC_MSG_ASYNC_REPLY 完成信封，支撑单线程服务异步并发管线',
   },
   {
     label: `hal.c (${ARCH_PROFILES[arch].shortLabel}) · 硬件 DMA 静默`,
