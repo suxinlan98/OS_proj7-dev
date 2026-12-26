@@ -18,6 +18,7 @@ import {
   type FsckResult,
   type KillResult,
   type PulseEvent,
+  type PulseHop,
   type PulseKind,
   type ServiceId,
   type ServiceState,
@@ -177,12 +178,16 @@ export class QemuSession extends EventEmitter {
   private shPid: number | null = null;
   private shPrevPid: number | null = null;
   private shRecoveryMs: number | null = null;
+  private shRestartCount = 0;
   private shVerified = false;
   private ready = false;
   private bootMs: number | null = null;
   private bootedAt = Date.now();
   private suppressTerminal = false;
   private hasDirtyUserStdin = false;
+  private userLineBuf = '';
+  private streamLineRem = '';
+  private activeLineListener: ((line: string, nowMs: number) => void) | null = null;
   private busy = false;
   private busyLabel: string | null = null;
   private queue: Promise<void> = Promise.resolve();
@@ -213,6 +218,7 @@ export class QemuSession extends EventEmitter {
       shPid: this.shPid,
       shPrevPid: this.shPrevPid,
       shRecoveryMs: this.shRecoveryMs,
+      shRestartCount: this.shRestartCount,
       shVerified: this.shVerified,
       services: structuredClone(this.services),
       volumes: structuredClone(this.volumes),
@@ -264,15 +270,44 @@ export class QemuSession extends EventEmitter {
     this.emit('snapshot', this.getSnapshot());
   }
 
-  emitPulse(edges: string[], kind: PulseKind, label?: string): void {
+  emitPulse(
+    edges: string[],
+    kind: PulseKind,
+    label?: string,
+    extra?: { command?: string; hops?: PulseHop[] }
+  ): void {
     const pulse: PulseEvent = {
       id: `p-${++this.pulseSeq}`,
       edges,
       kind,
       label,
+      ...(extra?.command ? { command: extra.command } : {}),
+      ...(extra?.hops && extra.hops.length > 0 ? { hops: extra.hops } : {}),
       ts: Date.now(),
     };
     this.emit('pulse', pulse);
+  }
+
+  private emitCommandRelay(command: string): void {
+    const pulses = inferCommandPulses(command);
+    if (pulses.length === 0) return;
+    if (pulses.length === 1) {
+      const p = pulses[0];
+      this.emitPulse(p.edges, p.kind, p.label, {
+        command: p.command,
+        hops: p.hops,
+      });
+      return;
+    }
+    // Merge multi-volume commands (e.g. `cat /mnt/a > /fat/b`) into one unbroken
+    // sequential relay chain so the second volume does not preempt the first.
+    const mergedEdges = Array.from(new Set(pulses.flatMap((p) => p.edges)));
+    const mergedHops = pulses.flatMap((p) => p.hops);
+    const mergedLabel = pulses.map((p) => p.label).filter(Boolean).join(' → ');
+    this.emitPulse(mergedEdges, pulses[0].kind, mergedLabel, {
+      command: pulses[0].command,
+      hops: mergedHops,
+    });
   }
 
   private emitRecoveryStep(
@@ -447,6 +482,9 @@ export class QemuSession extends EventEmitter {
       }
 
       case 'sh_started': {
+        if (this.ready) {
+          this.shRestartCount += 1;
+        }
         this.emit('service_event', {
           event: 'sh_started',
           service: 'sh',
@@ -556,6 +594,7 @@ export class QemuSession extends EventEmitter {
     this.shPid = null;
     this.shPrevPid = null;
     this.shRecoveryMs = null;
+    this.shRestartCount = 0;
     this.shVerified = false;
     this.ready = false;
     this.bootMs = null;
@@ -565,6 +604,9 @@ export class QemuSession extends EventEmitter {
     this.queue = Promise.resolve();
     this.suppressTerminal = false;
     this.hasDirtyUserStdin = false;
+    this.userLineBuf = '';
+    this.streamLineRem = '';
+    this.activeLineListener = null;
     this.pendingKillStart.clear();
 
     this.emit('terminal_reset', { arch, reason });
@@ -596,7 +638,18 @@ export class QemuSession extends EventEmitter {
       if (myGen !== this.generation) return;
       const text = this.decoder.write(buf);
       if (!text) return;
+      const nowMs = performance.now();
       this.rawLog += text;
+      if (this.activeLineListener) {
+        const combined = (this.streamLineRem + text)
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n');
+        const lines = combined.split('\n');
+        this.streamLineRem = lines.pop() ?? '';
+        for (const ln of lines) {
+          this.activeLineListener(ln, nowMs);
+        }
+      }
       const events = this.parser.feed(text);
       for (const ev of events) {
         this.handleTelemetryEvent(ev);
@@ -727,6 +780,9 @@ export class QemuSession extends EventEmitter {
     this.generation += 1;
     this.ready = false;
     this.hasDirtyUserStdin = false;
+    this.userLineBuf = '';
+    this.streamLineRem = '';
+    this.activeLineListener = null;
     this.decoder = new StringDecoder('utf8');
     this.rejectAllWaiters('Session stopped');
 
@@ -814,6 +870,7 @@ export class QemuSession extends EventEmitter {
   }
 
   private async clearDirtyStdinLine(): Promise<void> {
+    this.userLineBuf = '';
     if (!this.hasDirtyUserStdin) return;
     this.hasDirtyUserStdin = false;
     const stdin = this.proc?.stdin;
@@ -868,6 +925,7 @@ export class QemuSession extends EventEmitter {
       syncProcsAfter?: boolean;
       resetNonRootMountsAfter?: boolean;
       preserveTrailingNewline?: boolean;
+      onLine?: (line: string, nowMs: number) => void;
     }
   ): Promise<ExecCommandResult> {
     const cleanCmd = command.replace(/[\r\n\x01]+/g, ' ').trim();
@@ -876,18 +934,27 @@ export class QemuSession extends EventEmitter {
     }
     return this.enqueue(opts?.label ?? cleanCmd, async () => {
       await this.clearDirtyStdinLine();
-      const pulses = inferCommandPulses(cleanCmd);
-      for (const p of pulses) {
-        this.emitPulse(p.edges, p.kind, p.label);
-      }
+      this.emitCommandRelay(cleanCmd);
       const t0 = performance.now();
       const startOff = this.rawLog.length;
-      await this.writeChunked(cleanCmd + '\n');
-      const raw = await this.waitForPromptSince(
-        startOff,
-        opts?.timeoutMs ?? 20000,
-        opts?.quietMs ?? 90
-      );
+      if (opts?.onLine) {
+        this.streamLineRem = '';
+        this.activeLineListener = opts.onLine;
+      }
+      let raw: string;
+      try {
+        await this.writeChunked(cleanCmd + '\n');
+        raw = await this.waitForPromptSince(
+          startOff,
+          opts?.timeoutMs ?? 20000,
+          opts?.quietMs ?? 90
+        );
+      } finally {
+        if (opts?.onLine) {
+          this.activeLineListener = null;
+          this.streamLineRem = '';
+        }
+      }
       const wallMs = Math.round(performance.now() - t0);
 
       if (opts?.resetNonRootMountsAfter) {
@@ -923,10 +990,7 @@ export class QemuSession extends EventEmitter {
 
     return this.enqueue(`写入 ${pathStr}`, async () => {
       await this.clearDirtyStdinLine();
-      const pulses = inferCommandPulses(`cat > ${pathStr}`);
-      for (const p of pulses) {
-        this.emitPulse(p.edges, p.kind, p.label);
-      }
+      this.emitCommandRelay(`cat > ${pathStr}`);
       const t0 = performance.now();
       const startOff = this.rawLog.length;
       const cmd = `cat > ${pathStr}`;
@@ -1644,13 +1708,36 @@ export class QemuSession extends EventEmitter {
     // invoke QEMU's monitor escape sequence (\x01 x).
     const safe = data.replace(/\x01/g, '');
     if (!safe) return;
+
+    let submittedCmd: string | null = null;
+    for (const ch of safe) {
+      if (ch === '\r' || ch === '\n') {
+        const cmd = this.userLineBuf.trim();
+        this.userLineBuf = '';
+        if (cmd) submittedCmd = cmd;
+      } else if (ch === '\x15' || ch === '\x04' || ch === '\x03') {
+        this.userLineBuf = '';
+      } else if (ch === '\x7f' || ch === '\x08') {
+        this.userLineBuf = this.userLineBuf.slice(0, -1);
+      } else if (ch >= ' ') {
+        if (this.userLineBuf.length < 480) {
+          this.userLineBuf += ch;
+        }
+      }
+    }
+
     if (/[\r\n\x15\x04]$/.test(safe)) {
       this.hasDirtyUserStdin = false;
     } else {
       this.hasDirtyUserStdin = true;
     }
     this.proc.stdin.write(safe);
-    this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'CAP_N RX ↑');
+
+    if (submittedCmd) {
+      this.emitCommandRelay(submittedCmd);
+    } else {
+      this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'CAP_N RX ↑');
+    }
   }
 
   sendCtrlP(): void {

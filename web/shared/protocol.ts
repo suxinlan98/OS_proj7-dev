@@ -58,11 +58,25 @@ export interface VolumeState {
 
 export type PulseKind = 'sync' | 'notify' | 'dead' | 'dma' | 'init';
 
+export interface PulseHop {
+  edge: string;
+  direction: 'down' | 'up';
+  /** When true, animate packet from SVG path end back toward path start. */
+  reversePath?: boolean;
+  kind: PulseKind;
+  fromNode: SelectableNodeId;
+  toNode: SelectableNodeId;
+  protocol: string;
+  isolation: string;
+}
+
 export interface PulseEvent {
   id: string;
   edges: string[];
   kind: PulseKind;
   label?: string;
+  command?: string;
+  hops?: PulseHop[];
   ts: number;
 }
 
@@ -76,6 +90,7 @@ export interface SessionSnapshot {
   shPid: number | null;
   shPrevPid: number | null;
   shRecoveryMs: number | null;
+  shRestartCount: number;
   shVerified: boolean;
   services: Record<ServiceId, ServiceState>;
   volumes: Record<VolumeId, VolumeState>;
@@ -153,6 +168,45 @@ export interface InvariantResult {
   passed: boolean;
   wallMs: number;
   summary: string;
+  raw: string;
+  at: number;
+}
+
+export type IpcLabCaseId = 'badge' | 'topo' | 'grant' | 'async' | 'bench';
+
+export interface IpcLabActor {
+  role: string;
+  pid: number;
+  tier?: number;
+}
+
+export interface IpcLabCheck {
+  id: string;
+  op: string;
+  rc: number;
+  expect: number;
+  ok: boolean;
+  detail: string;
+}
+
+export interface IpcLabMetric {
+  key: string;
+  label: string;
+  ticks: number;
+  wallMs: number;
+  count?: number;
+  extra?: Record<string, string>;
+}
+
+export interface IpcLabCaseResult {
+  id: IpcLabCaseId;
+  arch: Arch;
+  passed: boolean;
+  ticks: number;
+  wallMs: number;
+  actors: IpcLabActor[];
+  checks: IpcLabCheck[];
+  metrics: IpcLabMetric[];
   raw: string;
   at: number;
 }

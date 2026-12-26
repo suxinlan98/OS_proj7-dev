@@ -17,6 +17,8 @@ import type {
   ClientWsMessage,
   InvariantResult,
   InvariantTestId,
+  IpcLabCaseId,
+  IpcLabCaseResult,
   ServerWsMessage,
   ServiceId,
   VolumeId,
@@ -25,9 +27,13 @@ import { FsBridge } from './fs-bridge.js';
 import { QemuSession } from './qemu-session.js';
 import { readRepoSource, SourceAccessError } from './source-reader.js';
 import {
+  createIpcDemoLineTimings,
+  isIpcLabCaseId,
   isServiceId,
   parseInvariantOutput,
+  parseIpcDemoOutput,
   parseVfsBenchOutput,
+  recordIpcDemoTimingLine,
 } from './telemetry-parser.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -309,6 +315,38 @@ export function createConsoleServer(opts?: {
     };
   }
 
+  async function runIpcLab(target: IpcLabCaseId | 'all'): Promise<IpcLabCaseResult[]> {
+    const snap = session.getSnapshot();
+    const required: ServiceId[] = ['xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
+    const fusedList = required.filter((s) => snap.services[s].status === 'fused');
+    if (fusedList.length > 0) {
+      throw new Error(
+        `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 IPC 实机实验`
+      );
+    }
+
+    const cmd = target === 'all' ? 'ipcdemo all' : `ipcdemo ${target}`;
+    const timings = createIpcDemoLineTimings();
+    const res = await session.execCommand(cmd, {
+      label: `实机运行 ${cmd}`,
+      timeoutMs: 35000,
+      quietMs: 100,
+      onLine: (line, nowMs) => recordIpcDemoTimingLine(timings, line, nowMs),
+    });
+
+    if (/exec ipcdemo failed/.test(res.body)) {
+      throw new Error(
+        `磁盘镜像中缺少 /ipcdemo，请运行 make -C src ARCH=${session.getArch()} fs.img 重新构建镜像`
+      );
+    }
+
+    const parsed = parseIpcDemoOutput(res.body, session.getArch(), timings, res.wallMs);
+    if (parsed.length === 0) {
+      throw new Error(`ipcdemo 输出解析失败: ${res.body.trim().slice(0, 140)}`);
+    }
+    return parsed;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -513,6 +551,18 @@ export function createConsoleServer(opts?: {
           }
           const result = await runInvariant(body.test);
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
+        }
+
+        if (method === 'POST' && pathname === '/api/ipc-lab/run') {
+          const body = await readJsonBody<{ target?: string }>(req);
+          const target = body.target ?? 'all';
+          if (target !== 'all' && !isIpcLabCaseId(target)) {
+            return sendJson(res, 400, {
+              error: 'target must be one of all, badge, topo, grant, async, bench',
+            });
+          }
+          const results = await runIpcLab(target);
+          return sendJson(res, 200, { results, snapshot: session.getSnapshot() });
         }
 
         if (method === 'GET' && pathname === '/api/source') {

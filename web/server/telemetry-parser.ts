@@ -2,8 +2,15 @@
 // Zero-polling, event-driven parser for live xv6 QEMU UART serial output.
 
 import type {
+  Arch,
   FsEntry,
   InvariantTestId,
+  IpcLabActor,
+  IpcLabCaseId,
+  IpcLabCaseResult,
+  IpcLabCheck,
+  IpcLabMetric,
+  PulseHop,
   PulseKind,
   ServiceId,
   VolumeId,
@@ -341,10 +348,176 @@ export function parseInvariantOutput(
   }
 }
 
-export function inferCommandPulses(
-  command: string
-): Array<{ edges: string[]; kind: PulseKind; label?: string }> {
-  const pulses: Array<{ edges: string[]; kind: PulseKind; label?: string }> = [];
+export interface InferredCommandPulse {
+  edges: string[];
+  kind: PulseKind;
+  label?: string;
+  command: string;
+  hops: PulseHop[];
+}
+
+function makeFsRelayHops(
+  vol: 'xv6' | 'ext2' | 'fat32'
+): PulseHop[] {
+  const fsNode = vol === 'xv6' ? 'xv6fsd' : vol === 'ext2' ? 'ext2d' : 'fat32d';
+  const vfsToFs = vol === 'xv6' ? 'vfsd-xv6fsd' : vol === 'ext2' ? 'vfsd-ext2d' : 'vfsd-fat32d';
+  const fsToBlk = vol === 'xv6' ? 'xv6fsd-virtio' : vol === 'ext2' ? 'ext2d-virtio' : 'fat32d-virtio';
+  const badge = vol === 'xv6' ? 'Badge: XV6 (1)' : vol === 'ext2' ? 'Badge: EXT2 (2)' : 'Badge: FAT32 (3)';
+  const fsNote = vol === 'xv6' ? '根卷 WAL + 128b bcache' : vol === 'ext2' ? '/mnt 独立地址空间' : '/fat LFN 独立缓存';
+
+  return [
+    {
+      edge: 'sh-vfsd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'sh',
+      toNode: 'vfsd',
+      protocol: 'vfs_abi · ipc_call_grant',
+      isolation: '仅持 CAP_VFSD · Tier 0→110',
+    },
+    {
+      edge: vfsToFs,
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'vfsd',
+      toNode: fsNode,
+      protocol: 'fs_abi · AsyncCall (ipc_acall)',
+      isolation: `单调 Epoch Badge · ${fsNote}`,
+    },
+    {
+      edge: fsToBlk,
+      direction: 'down',
+      kind: 'sync',
+      fromNode: fsNode,
+      toNode: 'virtio_diskd',
+      protocol: 'blk_abi · BLK_OP_READ/WRITE',
+      isolation: `内核盖戳 ${badge} · 分区强裁剪`,
+    },
+    {
+      edge: 'virtio-kernel',
+      direction: 'down',
+      kind: 'dma',
+      fromNode: 'virtio_diskd',
+      toNode: 'kernel',
+      protocol: 'dvmmap / pmem · VirtIO DMA',
+      isolation: '专属 DEV_ID_BLK0 · HAL DMA 静默门禁',
+    },
+    {
+      edge: 'virtio-kernel',
+      direction: 'up',
+      reversePath: true,
+      kind: 'notify',
+      fromNode: 'kernel',
+      toNode: 'virtio_diskd',
+      protocol: 'IRQ → CAP_N 异步完成通知',
+      isolation: '默认拒绝 IRQ 路由 · 仅唤醒 blk_irq',
+    },
+    {
+      edge: fsToBlk,
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'virtio_diskd',
+      toNode: fsNode,
+      protocol: 'ipc_reply · 零拷贝回写',
+      isolation: '调用期 Grant 回复即自动撤销',
+    },
+    {
+      edge: vfsToFs,
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: fsNode,
+      toNode: 'vfsd',
+      protocol: 'ipc_areap · AsyncCall 完成收割',
+      isolation: '非阻塞收割 · 零阻塞事件循环',
+    },
+    {
+      edge: 'sh-vfsd',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'vfsd',
+      toNode: 'sh',
+      protocol: 'ipc_reply · POSIX 系统调用返回',
+      isolation: '用户态应用零硬件接触',
+    },
+  ];
+}
+
+function makeConsoleRelayHops(): PulseHop[] {
+  return [
+    {
+      edge: 'sh-vfsd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'sh',
+      toNode: 'vfsd',
+      protocol: 'vfs_abi · VFS_OP_WRITE',
+      isolation: '仅持 CAP_VFSD · Tier 0→110',
+    },
+    {
+      edge: 'vfsd-consoled',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'vfsd',
+      toNode: 'consoled',
+      protocol: 'console_abi · CONSOLE_OP_WRITE',
+      isolation: '零 MMIO/IRQ 行规程 · Tier 110→120',
+    },
+    {
+      edge: 'consoled-uartd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'consoled',
+      toNode: 'uartd',
+      protocol: 'uart_abi · UART_OP_WRITE',
+      isolation: '4K TX 环形缓冲 · Tier 120→130',
+    },
+    {
+      edge: 'uartd-kernel',
+      direction: 'down',
+      kind: 'dma',
+      fromNode: 'uartd',
+      toNode: 'kernel',
+      protocol: 'dvmmap · 16550A MMIO',
+      isolation: '独占 DEV_ID_UART0 · UART0_IRQ',
+    },
+    {
+      edge: 'uartd-consoled',
+      direction: 'up',
+      reversePath: false,
+      kind: 'notify',
+      fromNode: 'uartd',
+      toNode: 'consoled',
+      protocol: 'CAP_N · UART_TX/RX 异步上报',
+      isolation: '非阻塞通知（免 EIPC_TOPO 死锁）',
+    },
+    {
+      edge: 'consoled-vfsd',
+      direction: 'up',
+      reversePath: false,
+      kind: 'notify',
+      fromNode: 'consoled',
+      toNode: 'vfsd',
+      protocol: 'CAP_N · CONSOLE_TX/RX 唤醒',
+      isolation: '仅持 CAP_N · 严禁同步回呼上层',
+    },
+    {
+      edge: 'sh-vfsd',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'vfsd',
+      toNode: 'sh',
+      protocol: 'ipc_reply · 终端输出返回',
+      isolation: '用户态隔离闭环完成',
+    },
+  ];
+}
+
+export function inferCommandPulses(command: string): InferredCommandPulse[] {
+  const pulses: InferredCommandPulse[] = [];
   const lower = command.trim();
   if (!lower) return pulses;
 
@@ -359,6 +532,8 @@ export function inferCommandPulses(
       lower.startsWith('cat') ||
       lower.startsWith('mkdir') ||
       lower.startsWith('rm') ||
+      lower.startsWith('ipcdemo') ||
+      lower.startsWith('ipctest') ||
       lower.includes('vfsbench /'));
 
   if (touchesExt2) {
@@ -366,6 +541,8 @@ export function inferCommandPulses(
       edges: ['sh-vfsd', 'vfsd-ext2d', 'ext2d-virtio', 'virtio-kernel'],
       kind: 'sync',
       label: 'ext2 I/O',
+      command: lower,
+      hops: makeFsRelayHops('ext2'),
     });
   }
   if (touchesFat) {
@@ -373,6 +550,8 @@ export function inferCommandPulses(
       edges: ['sh-vfsd', 'vfsd-fat32d', 'fat32d-virtio', 'virtio-kernel'],
       kind: 'sync',
       label: 'FAT32 I/O',
+      command: lower,
+      hops: makeFsRelayHops('fat32'),
     });
   }
   if (touchesRoot) {
@@ -380,6 +559,8 @@ export function inferCommandPulses(
       edges: ['sh-vfsd', 'vfsd-xv6fsd', 'xv6fsd-virtio', 'virtio-kernel'],
       kind: 'sync',
       label: 'xv6fs I/O',
+      command: lower,
+      hops: makeFsRelayHops('xv6'),
     });
   }
   if (pulses.length === 0) {
@@ -387,7 +568,231 @@ export function inferCommandPulses(
       edges: ['sh-vfsd', 'vfsd-consoled', 'consoled-uartd'],
       kind: 'sync',
       label: 'vfs_abi',
+      command: lower,
+      hops: makeConsoleRelayHops(),
     });
   }
   return pulses;
+}
+
+const IPC_LAB_CASE_SET = new Set<string>(['badge', 'topo', 'grant', 'async', 'bench']);
+
+export function isIpcLabCaseId(v: string): v is IpcLabCaseId {
+  return IPC_LAB_CASE_SET.has(v);
+}
+
+function parseKvFields(rest: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const tok of rest.trim().split(/\s+/)) {
+    const eq = tok.indexOf('=');
+    if (eq > 0) {
+      out[tok.slice(0, eq)] = tok.slice(eq + 1);
+    }
+  }
+  return out;
+}
+
+export interface IpcDemoLineTimings {
+  caseStartMs: Map<IpcLabCaseId, number>;
+  caseEndMs: Map<IpcLabCaseId, number>;
+  phaseMs: Map<string, number>;
+}
+
+export function createIpcDemoLineTimings(): IpcDemoLineTimings {
+  return {
+    caseStartMs: new Map(),
+    caseEndMs: new Map(),
+    phaseMs: new Map(),
+  };
+}
+
+export function recordIpcDemoTimingLine(
+  timings: IpcDemoLineTimings,
+  rawLine: string,
+  nowMs: number
+): void {
+  const line = rawLine.trim();
+  if (!line.startsWith('[ipcdemo] ')) return;
+  const body = line.slice('[ipcdemo] '.length);
+  const sp = body.indexOf(' ');
+  if (sp < 0) return;
+  const tag = body.slice(0, sp);
+  const kv = parseKvFields(body.slice(sp + 1));
+  const cid = kv.case;
+  if (!cid || !isIpcLabCaseId(cid)) return;
+
+  if (tag === 'BEGIN') {
+    timings.caseStartMs.set(cid, nowMs);
+  } else if (tag === 'END') {
+    timings.caseEndMs.set(cid, nowMs);
+  } else if (tag === 'PHASE' && kv.name) {
+    timings.phaseMs.set(`${cid}:${kv.name}`, nowMs);
+  }
+}
+
+export function parseIpcDemoOutput(
+  rawBody: string,
+  arch: Arch,
+  timings?: IpcDemoLineTimings,
+  totalWallMs?: number
+): IpcLabCaseResult[] {
+  const builders = new Map<
+    IpcLabCaseId,
+    {
+      actors: IpcLabActor[];
+      checks: IpcLabCheck[];
+      metrics: IpcLabMetric[];
+      rawLines: string[];
+      ended: boolean;
+      ok: boolean;
+      ticks: number;
+    }
+  >();
+  const order: IpcLabCaseId[] = [];
+
+  const ensure = (id: IpcLabCaseId) => {
+    let b = builders.get(id);
+    if (!b) {
+      b = {
+        actors: [],
+        checks: [],
+        metrics: [],
+        rawLines: [],
+        ended: false,
+        ok: false,
+        ticks: 0,
+      };
+      builders.set(id, b);
+      order.push(id);
+    }
+    return b;
+  };
+
+  for (const rawLine of rawBody.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('[ipcdemo] ')) continue;
+    const body = line.slice('[ipcdemo] '.length);
+    const sp = body.indexOf(' ');
+    if (sp < 0) continue;
+    const tag = body.slice(0, sp);
+    const kv = parseKvFields(body.slice(sp + 1));
+    const cid = kv.case;
+    if (!cid || !isIpcLabCaseId(cid)) continue;
+
+    const b = ensure(cid);
+    b.rawLines.push(line);
+
+    if (tag === 'ACTOR') {
+      const pid = Number(kv.pid);
+      const tier = kv.tier !== undefined ? Number(kv.tier) : undefined;
+      if (kv.role && Number.isFinite(pid)) {
+        b.actors.push({
+          role: kv.role,
+          pid,
+          ...(tier !== undefined && Number.isFinite(tier) ? { tier } : {}),
+        });
+      }
+    } else if (tag === 'CHECK') {
+      b.checks.push({
+        id: kv.id ?? 'check',
+        op: kv.op ?? '',
+        rc: Number(kv.rc ?? 0),
+        expect: Number(kv.expect ?? 0),
+        ok: kv.ok === '1',
+        detail: kv.detail ?? '',
+      });
+    } else if (tag === 'PHASE') {
+      const pname = kv.name ?? '';
+      if (cid === 'async' && pname === 'sync_end') {
+        const t0 = timings?.phaseMs.get('async:sync_start');
+        const t1 = timings?.phaseMs.get('async:sync_end');
+        const wallMs =
+          t0 !== undefined && t1 !== undefined ? Math.max(1, Math.round(t1 - t0)) : 0;
+        b.metrics.push({
+          key: 'sync_serial',
+          label: '同步串行 ipc_call',
+          ticks: Number(kv.ticks ?? 0),
+          wallMs,
+          count: Number(kv.count ?? 6),
+        });
+      } else if (cid === 'async' && pname === 'async_end') {
+        const t0 = timings?.phaseMs.get('async:async_start');
+        const t1 = timings?.phaseMs.get('async:async_end');
+        const wallMs =
+          t0 !== undefined && t1 !== undefined ? Math.max(1, Math.round(t1 - t0)) : 0;
+        b.metrics.push({
+          key: 'async_pipeline',
+          label: '并发管线 ipc_acall/areap',
+          ticks: Number(kv.ticks ?? 0),
+          wallMs,
+          count: Number(kv.count ?? 6),
+          extra: {
+            ...(kv.peak ? { peak: kv.peak } : {}),
+            ...(kv.order ? { order: kv.order } : {}),
+          },
+        });
+      } else if (cid === 'bench' && pname === 'ipc_end') {
+        const t0 = timings?.phaseMs.get('bench:ipc_start');
+        const t1 = timings?.phaseMs.get('bench:ipc_end');
+        const wallMs =
+          t0 !== undefined && t1 !== undefined ? Math.max(1, Math.round(t1 - t0)) : 0;
+        b.metrics.push({
+          key: 'ipc_direct',
+          label: '内核直连 ipc_call + reply_recv',
+          ticks: Number(kv.ticks ?? 0),
+          wallMs,
+          count: Number(kv.count ?? 2000),
+          extra: {
+            ...(kv.req ? { req: kv.req } : {}),
+            ...(kv.resp ? { resp: kv.resp } : {}),
+          },
+        });
+      } else if (cid === 'bench' && pname === 'pipe_end') {
+        const t0 = timings?.phaseMs.get('bench:pipe_start');
+        const t1 = timings?.phaseMs.get('bench:pipe_end');
+        const wallMs =
+          t0 !== undefined && t1 !== undefined ? Math.max(1, Math.round(t1 - t0)) : 0;
+        b.metrics.push({
+          key: 'vfs_pipe',
+          label: '用户态 POSIX pipe (经 vfsd)',
+          ticks: Number(kv.ticks ?? 0),
+          wallMs,
+          count: Number(kv.count ?? 2000),
+          extra: {
+            ...(kv.req ? { req: kv.req } : {}),
+            ...(kv.resp ? { resp: kv.resp } : {}),
+          },
+        });
+      }
+    } else if (tag === 'END') {
+      b.ended = true;
+      b.ok = kv.ok === '1';
+      b.ticks = Number(kv.ticks ?? 0);
+    }
+  }
+
+  const now = Date.now();
+  return order.map((id) => {
+    const b = builders.get(id)!;
+    const t0 = timings?.caseStartMs.get(id);
+    const t1 = timings?.caseEndMs.get(id);
+    let wallMs =
+      t0 !== undefined && t1 !== undefined ? Math.max(1, Math.round(t1 - t0)) : 0;
+    if (wallMs === 0 && order.length === 1 && totalWallMs !== undefined) {
+      wallMs = Math.max(1, Math.round(totalWallMs));
+    }
+    const passed = b.ended && b.ok && b.checks.length > 0 && b.checks.every((c) => c.ok);
+    return {
+      id,
+      arch,
+      passed,
+      ticks: b.ticks,
+      wallMs,
+      actors: b.actors,
+      checks: b.checks,
+      metrics: b.metrics,
+      raw: b.rawLines.join('\n'),
+      at: now,
+    };
+  });
 }
