@@ -2,6 +2,8 @@
 #include "param.h"
 #include "memlayout.h"
 #include "riscv.h"
+#include "vm.h"
+#include "elf.h"
 #include "spinlock.h"
 #include "proc.h"
 #include "irq.h"
@@ -95,7 +97,7 @@ pm_grant_pid(int pid)
   }
   for(struct proc *p = proc; p < &proc[NPROC]; p++){
     acquire(&p->lock);
-    if(p->state == FROZEN && p->pid == pid &&
+    if(proc_is_prestart(p->state) && p->pid == pid &&
        p->frozen_owner == initproc &&
        (p->flags & PFLAG_SERVICE) != 0 && !p->killed){
       __atomic_store_n(&pm_owner_pid, pid, __ATOMIC_RELEASE);
@@ -291,10 +293,7 @@ found:
   p->flags = flags;
   p->frozen_owner = 0;
   p->dead_next = 0;
-  p->exit_queued = 0;
   p->reaped_by_pm = 0;
-  p->exec_wip = 0;
-  p->exec_committed = 0;
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
   p->xstate = 0;
   p->chan = 0;
@@ -360,10 +359,7 @@ freeproc(struct proc *p)
   p->flags = 0;
   p->frozen_owner = 0;
   p->dead_next = 0;
-  p->exit_queued = 0;
   p->reaped_by_pm = 0;
-  p->exec_wip = 0;
-  p->exec_committed = 0;
   p->name[0] = 0;
   p->chan = 0;
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
@@ -424,16 +420,122 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmfree(pagetable, sz);
 }
 
-// Set up first user process.
+extern const uchar _init_elf_start[];
+extern const uchar _init_elf_end[];
+
+// Load the single embedded root supervisor ELF (PID 1 / init) directly into
+// initproc's user page table at kernel boot. All other core services and user
+// programs are loaded entirely in user space by init and procd.
+static void
+load_root_init(struct proc *p)
+{
+  uint64 img_sz = (uint64)(_init_elf_end - _init_elf_start);
+  struct elfhdr elf;
+  if(img_sz < sizeof(elf))
+    panic("userinit: short init image");
+  memmove(&elf, _init_elf_start, sizeof(elf));
+  if(elf.magic != ELF_MAGIC || elf.phentsize != sizeof(struct proghdr) || elf.phnum == 0)
+    panic("userinit: bad init ELF");
+
+  int has_load = 0, entry_ok = 0;
+  uint64 sz = 0;
+  for(int i = 0; i < elf.phnum; i++){
+    uint64 poff = elf.phoff + (uint64)i * sizeof(struct proghdr);
+    if(poff > img_sz || sizeof(struct proghdr) > img_sz - poff)
+      panic("userinit: truncated phdr");
+    struct proghdr ph;
+    memmove(&ph, _init_elf_start + poff, sizeof(ph));
+    if(ph.type != ELF_PROG_LOAD)
+      continue;
+    if(ph.memsz < ph.filesz || (ph.vaddr % PGSIZE) != 0 || ph.vaddr < PGROUNDUP(sz))
+      panic("userinit: bad segment layout");
+    if(ph.vaddr + ph.memsz < ph.vaddr || ph.vaddr + ph.memsz > DEV_DMA_BASE)
+      panic("userinit: segment overflow");
+    if(ph.off > img_sz || ph.filesz > img_sz - ph.off)
+      panic("userinit: segment truncated");
+
+    if(ph.memsz > 0){
+      uint64 perm = (ph.flags & ELF_PROG_FLAG_EXEC) ? PTE_X : PTE_NX;
+      if(ph.flags & ELF_PROG_FLAG_WRITE)
+        perm |= PTE_W;
+      if(uvmalloc(p->pagetable, ph.vaddr, ph.vaddr + ph.memsz, perm) == 0)
+        panic("userinit: uvmalloc");
+      for(uint64 off = 0; off < ph.filesz; ){
+        uint64 va = ph.vaddr + off;
+        uint64 pa = walkaddr(p->pagetable, va);
+        if(pa == 0)
+          panic("userinit: walkaddr");
+        uint64 n = PGSIZE - (va & (PGSIZE - 1));
+        if(n > ph.filesz - off)
+          n = ph.filesz - off;
+        memmove((void *)VM_PA2KVA(pa + (va & (PGSIZE - 1))),
+                _init_elf_start + ph.off + off, n);
+        off += n;
+      }
+      sz = ph.vaddr + ph.memsz;
+    }
+    has_load = 1;
+    if((ph.flags & ELF_PROG_FLAG_EXEC) &&
+       elf.entry >= ph.vaddr && elf.entry < ph.vaddr + ph.memsz)
+      entry_ok = 1;
+  }
+  if(!has_load || !entry_ok)
+    panic("userinit: invalid entry");
+
+  uint64 stack_va = PGROUNDUP(sz);
+  uint64 stack_bytes = (uint64)(USERSTACK + 1) * PGSIZE;
+  if(stack_va + stack_bytes > DEV_DMA_BASE ||
+     uvmalloc(p->pagetable, stack_va, stack_va + stack_bytes, PTE_W | PTE_NX) == 0)
+    panic("userinit: stack alloc");
+  uvmclear(p->pagetable, stack_va);
+  p->sz = stack_va + stack_bytes;
+
+  uint64 sp = p->sz;
+  sp -= 5;
+  uint64 arg0_va = sp;
+  if(copyout(p->pagetable, sp, "init", 5) < 0)
+    panic("userinit: arg0");
+
+  uint64 uenv[1] = { 0 };
+  sp -= sizeof(uenv);
+  sp &= ~15ULL;
+  uint64 envp_sp = sp;
+  if(copyout(p->pagetable, sp, (char *)uenv, sizeof(uenv)) < 0)
+    panic("userinit: envp");
+
+  uint64 ustack[2] = { arg0_va, 0 };
+  sp -= sizeof(ustack);
+  sp &= ~15ULL;
+  uint64 argv_sp = sp;
+  if(copyout(p->pagetable, sp, (char *)ustack, sizeof(ustack)) < 0)
+    panic("userinit: argv");
+
+#ifdef ARCH_LOONGARCH
+  p->trapframe->era = elf.entry;
+#else
+  p->trapframe->epc = elf.entry;
+#endif
+  p->trapframe->sp = sp;
+  p->trapframe->a0 = 1;
+  p->trapframe->a1 = argv_sp;
+  p->trapframe->a2 = envp_sp;
+  safestrcpy(p->name, "init", sizeof(p->name));
+}
+
+// Set up first user process (root supervisor PID 1).
 void
 userinit(void)
 {
-  struct proc *p;
+  struct proc *p = allocproc(0);
+  if(p == 0)
+    panic("userinit: allocproc");
+  release(&p->lock);
 
-  p = allocproc(0);
+  load_root_init(p);
+
+  acquire(&p->lock);
   initproc = p;
   p->state = RUNNABLE;
-
   release(&p->lock);
 }
 
@@ -503,7 +605,7 @@ kfork_frozen(uint64 rcvid, int flags)
   if(rcvid != 0){
     lock_proc_pair(self, src);
     if(src->state != BLOCKED_REPLY || src->ipc_replier != self ||
-       src->ipc_caller_gen != gen || src->exec_wip || src->killed){
+       src->ipc_caller_gen != gen || src->killed){
       unlock_proc_pair(self, src);
       acquire(&np->lock);
       freeproc(np);
@@ -574,7 +676,7 @@ kfork_frozen(uint64 rcvid, int flags)
   return pid;
 }
 
-// Locate a FROZEN task owned by `owner` matching `pid`.
+// Locate a pre-start (CREATED or FROZEN) task owned by `owner` matching `pid`.
 struct proc*
 proc_find_frozen_owned(struct proc *owner, int pid)
 {
@@ -582,10 +684,10 @@ proc_find_frozen_owned(struct proc *owner, int pid)
     return 0;
 
   for(struct proc *p = proc; p < &proc[NPROC]; p++){
-    if(READ_ONCE(p->state) != FROZEN)
+    if(!proc_is_prestart(READ_ONCE(p->state)))
       continue;
     acquire(&p->lock);
-    if(p->state == FROZEN && p->pid == pid &&
+    if(proc_is_prestart(p->state) && p->pid == pid &&
        p->frozen_owner == owner && !p->killed){
       release(&p->lock);
       return p;
@@ -595,9 +697,35 @@ proc_find_frozen_owned(struct proc *owner, int pid)
   return 0;
 }
 
-// Transition an exclusively owned task (`FROZEN` task owned by self, or
-// `exec_wip` `BLOCKED_REPLY` task served by self) to RUNNABLE, optionally
-// committing initial ELF entry registers from `ucommit` (required for `exec_wip`).
+// Create an empty cold CREATED task owned by self (initproc or procd) with
+// sz == 0 and an empty capability table. Must be populated via proc_vm_alloc /
+// proc_vm_write and started via proc_resume(pid, &commit).
+int
+kproc_create(int flags)
+{
+  struct proc *self = myproc();
+  if(!pm_authorized(self))
+    return -1;
+  if((flags & ~FORK_SVC) != 0)
+    return -1;
+  if((flags & FORK_SVC) != 0 && self != initproc)
+    return -1;
+
+  int proc_flags = (flags & FORK_SVC) ? PFLAG_SERVICE : 0;
+  struct proc *np = allocproc(proc_flags);
+  if(np == 0)
+    return -1;
+
+  int pid = np->pid;
+  np->frozen_owner = self;
+  np->state = CREATED;
+  release(&np->lock);
+  return pid;
+}
+
+// Transition an exclusively owned task (`CREATED`, `FROZEN`, or `EXEC_WIP`)
+// to RUNNABLE, committing initial ELF entry registers from `ucommit` (required
+// for `CREATED` and `EXEC_WIP`; optional for cloned `FROZEN`).
 int
 kproc_resume(int pid, uint64 ucommit)
 {
@@ -618,7 +746,7 @@ kproc_resume(int pid, uint64 ucommit)
     if(p == self)
       continue;
     enum procstate st = READ_ONCE(p->state);
-    if(st != FROZEN && st != BLOCKED_REPLY)
+    if(!proc_is_prestart(st) && st != EXEC_WIP)
       continue;
 
     lock_proc_pair(self, p);
@@ -626,8 +754,9 @@ kproc_resume(int pid, uint64 ucommit)
       unlock_proc_pair(self, p);
       continue;
     }
-    if(p->state == FROZEN && p->frozen_owner == self){
-      if(p->killed){
+    if((proc_is_prestart(p->state) || p->state == EXEC_WIP) &&
+       p->frozen_owner == self){
+      if(p->killed || (p->state != FROZEN && ucommit == 0)){
         unlock_proc_pair(self, p);
         return -1;
       }
@@ -644,31 +773,6 @@ kproc_resume(int pid, uint64 ucommit)
         safestrcpy(p->name, cm.name, sizeof(p->name));
       }
       p->frozen_owner = 0;
-      p->state = RUNNABLE;
-      unlock_proc_pair(self, p);
-      wakeup_one_idle_cpu();
-      return 0;
-    }
-    if(p->state == BLOCKED_REPLY && p->ipc_replier == self && p->exec_wip){
-      if(ucommit == 0 || p->killed){
-        unlock_proc_pair(self, p);
-        return -1;
-      }
-#ifdef ARCH_LOONGARCH
-      p->trapframe->era = cm.entry;
-#else
-      p->trapframe->epc = cm.entry;
-#endif
-      p->trapframe->sp = cm.sp;
-      p->trapframe->a0 = cm.argc;
-      p->trapframe->a1 = cm.argv_sp;
-      p->trapframe->a2 = cm.envp_sp;
-      safestrcpy(p->name, cm.name, sizeof(p->name));
-      p->exec_wip = 0;
-      p->exec_committed = 1;
-      p->ipc_replier = 0;
-      p->ipc_caller_gen = 0;
-      p->ipc_ret = EIPC_OK;
       p->state = RUNNABLE;
       unlock_proc_pair(self, p);
       wakeup_one_idle_cpu();
@@ -716,10 +820,10 @@ kproc_set_tier(int pid, int tier)
     return -1;
 
   for(struct proc *p = proc; p < &proc[NPROC]; p++){
-    if(READ_ONCE(p->state) != FROZEN)
+    if(!proc_is_prestart(READ_ONCE(p->state)))
       continue;
     acquire(&p->lock);
-    if(p->state == FROZEN && p->pid == pid &&
+    if(proc_is_prestart(p->state) && p->pid == pid &&
        p->frozen_owner == self && !p->killed){
       int cur = __atomic_load_n(&p->topo_tier, __ATOMIC_RELAXED);
       if(cur != PROC_TIER_FREE){
@@ -794,7 +898,6 @@ kproc_reap(uint64 uout, int max_n)
         dead_tail = 0;
       d->dead_next = 0;
       acquire(&d->lock);
-      d->exit_queued = 0;
       d->reaped_by_pm = 1;
       release(&d->lock);
     }
@@ -819,9 +922,9 @@ kproc_reap(uint64 uout, int max_n)
 }
 
 // Abort an exclusively owned in-progress task assembly/load:
-// - FROZEN task owned by self: silent pre-birth rollback to UNUSED (no ZOMBIE).
-// - exec_wip BLOCKED_REPLY task served by self: fatal post-point_of_no_return
-//   termination (marks killed and wakes task to unwind into kexit(-1)).
+// - CREATED / FROZEN task owned by self: silent pre-birth rollback to UNUSED.
+// - EXEC_WIP task owned by self: fatal post-point_of_no_return termination
+//   (marks killed and wakes task via forkret into kexit(-1)).
 int
 kproc_abort(int pid)
 {
@@ -833,7 +936,7 @@ kproc_abort(int pid)
     if(p == self)
       continue;
     enum procstate st = READ_ONCE(p->state);
-    if(st != FROZEN && st != BLOCKED_REPLY)
+    if(!proc_is_prestart(st) && st != EXEC_WIP)
       continue;
 
     lock_proc_pair(self, p);
@@ -841,7 +944,7 @@ kproc_abort(int pid)
       unlock_proc_pair(self, p);
       continue;
     }
-    if(p->state == FROZEN && p->frozen_owner == self){
+    if(proc_is_prestart(p->state) && p->frozen_owner == self){
       p->state = USED;
       p->frozen_owner = 0;
       unlock_proc_pair(self, p);
@@ -855,12 +958,9 @@ kproc_abort(int pid)
       release(&p->lock);
       return 0;
     }
-    if(p->state == BLOCKED_REPLY && p->ipc_replier == self && p->exec_wip){
+    if(p->state == EXEC_WIP && p->frozen_owner == self){
       __atomic_store_n(&p->killed, 1, __ATOMIC_RELEASE);
-      p->exec_wip = 0;
-      p->ipc_replier = 0;
-      p->ipc_caller_gen = 0;
-      p->ipc_ret = EIPC_INTR;
+      p->frozen_owner = 0;
       p->state = RUNNABLE;
       unlock_proc_pair(self, p);
       wakeup_one_idle_cpu();
@@ -919,13 +1019,13 @@ resolve_owned_load_target(struct proc *self, int pid, struct proc **target_out)
     if(p == self)
       continue;
     enum procstate st = READ_ONCE(p->state);
-    if(st != FROZEN && st != BLOCKED_REPLY)
+    if(st != CREATED && st != EXEC_WIP)
       continue;
 
     lock_proc_pair(self, p);
     int ok = (p->pid == pid && !p->killed &&
-              ((p->state == FROZEN && p->frozen_owner == self) ||
-               (p->state == BLOCKED_REPLY && p->ipc_replier == self && p->exec_wip)));
+              p->frozen_owner == self &&
+              (p->state == CREATED || p->state == EXEC_WIP));
     unlock_proc_pair(self, p);
     if(ok){
       *target_out = p;
@@ -951,13 +1051,23 @@ kproc_vm_reset(uint64 rcvid)
   int ok = (target->state == BLOCKED_REPLY &&
             target->ipc_replier == self &&
             target->ipc_caller_gen == gen &&
-            !target->exec_wip &&
             !target->killed &&
             target->ipc_grant_in_use == 0);
   if(ok){
+    target->ipc_replier = 0;
+    target->ipc_caller_gen = 0;
+    target->ipc_need_reply = 0;
+    target->ipc_wait_ep = 0;
+    target->ipc_ret = EIPC_OK;
     target->ipc_ngrants = 0;
     memset(target->ipc_grants, 0, sizeof(target->ipc_grants));
-    target->exec_wip = 1;
+    memset(target->trapframe, 0, sizeof(*target->trapframe));
+    trapframe_init_kernel(target);
+    memset(&target->context, 0, sizeof(target->context));
+    target->context.ra = (uint64)forkret;
+    target->context.sp = target->kstack + PGSIZE;
+    target->frozen_owner = self;
+    target->state = EXEC_WIP;
   }
   unlock_proc_pair(self, target);
   if(!ok)
@@ -1072,7 +1182,6 @@ kexit(int status)
   acquire(&p->lock);
   p->xstate = status;
   p->dead_next = 0;
-  p->exit_queued = 1;
   if(dead_tail != 0)
     dead_tail->dead_next = p;
   else
@@ -1241,20 +1350,9 @@ forkret(void)
 #else
   extern void usertrapret(struct proc *);
 #endif
-  static int first = 1;
   struct proc *p = myproc();
 
   release(&p->lock);
-
-  if (__atomic_load_n(&first, __ATOMIC_ACQUIRE)) {
-    __atomic_store_n(&first, 0, __ATOMIC_RELEASE);
-
-    // Bootstrap PID 1 directly from the in-memory initramfs archive.
-    p->trapframe->a0 = kexec_boot("/boot/init", (char *[]){ "/init", 0 });
-    if (p->trapframe->a0 == -1) {
-      panic("exec");
-    }
-  }
 
   if(killed(p))
     kexit(-1);
@@ -1359,7 +1457,7 @@ kkill(int pid)
   for(p = proc; p < &proc[NPROC]; p++){
     acquire(&p->lock);
     if(p->state != UNUSED && p->state != USED &&
-       p->state != FROZEN && p->pid == pid){
+       !proc_is_prestart(p->state) && p->pid == pid){
       if(p == initproc || is_pm_owner(p)){
         release(&p->lock);
         return -1;
@@ -1430,7 +1528,9 @@ procdump(void)
   static char *states[] = {
   [UNUSED]        "unused",
   [USED]          "used",
+  [CREATED]       "creat ",
   [FROZEN]        "frozen",
+  [EXEC_WIP]      "execw ",
   [SLEEPING]      "sleep ",
   [RUNNABLE]      "runble",
   [RUNNING]       "run   ",
