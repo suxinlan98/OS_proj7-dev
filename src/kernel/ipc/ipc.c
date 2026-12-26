@@ -1265,7 +1265,7 @@ ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
 
   memset(kgrants, 0, sizeof(struct ipc_grant) * NIPC_GRANTS);
   if(ngrants > 0){
-    if(copyin(self->pagetable, (char *)kgrants, ugrants,
+    if(copyin(self, self->pagetable, (char *)kgrants, ugrants,
               (uint64)ngrants * sizeof(struct ipc_grant)) < 0)
       return EIPC_INVAL;
     for(int i = 0; i < ngrants; i++){
@@ -1283,7 +1283,7 @@ ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
     }
   }
 
-  if(copyin(self->pagetable, (char *)kreq, ureq, sizeof(*kreq)) < 0)
+  if(copyin(self, self->pagetable, (char *)kreq, ureq, sizeof(*kreq)) < 0)
     return EIPC_INVAL;
   if(kreq->tag == IPC_TAG_NOTIFY)
     return EIPC_INVAL;
@@ -1377,7 +1377,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
     release(&self->lock);
 
     if(ret == EIPC_OK && uresp_addr != 0){
-      if(copyout(self->pagetable, uresp_addr,
+      if(copyout(self, self->pagetable, uresp_addr,
                  (char *)&self->ipc_reply_buf,
                  sizeof(self->ipc_reply_buf)) < 0)
         return EIPC_INVAL;
@@ -1410,7 +1410,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
   release(&self->lock);
 
   if(is_call && ret == EIPC_OK && uresp_addr != 0){
-    if(copyout(self->pagetable, uresp_addr,
+    if(copyout(self, self->pagetable, uresp_addr,
                (char *)&self->ipc_reply_buf,
                sizeof(self->ipc_reply_buf)) < 0)
       return EIPC_INVAL;
@@ -1456,7 +1456,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     if(handoff_peer != 0)
       wakeup_one_idle_cpu();
 
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0)
       return EIPC_INVAL;
     return EIPC_OK;
@@ -1482,7 +1482,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
       if(handoff_peer != 0)
         wakeup_one_idle_cpu();
 
-      if(copyout(self->pagetable, umsg_addr,
+      if(copyout(self, self->pagetable, umsg_addr,
                  (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
         cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
         return EIPC_INVAL;
@@ -1504,7 +1504,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
       release(&ep->lock);
       wakeup_n_idle_cpus(handoff_peer != 0 ? 2 : 1);
 
-      if(copyout(self->pagetable, umsg_addr,
+      if(copyout(self, self->pagetable, umsg_addr,
                  (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0)
         return EIPC_INVAL;
       return EIPC_OK;
@@ -1522,7 +1522,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     if(handoff_peer != 0)
       wakeup_one_idle_cpu();
 
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
       cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
       return EIPC_INVAL;
@@ -1563,7 +1563,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
 
   if(ret == EIPC_OK){
     uint64 rcvid = self->ipc_buf.rcvid;
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
       if(rcvid != 0)
         cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
@@ -1601,7 +1601,7 @@ do_ipc_reply_inner(struct proc *self, uint64 rcvid, uint64 ureply_addr,
     return rc;
 
   struct ipc_reply_msg kreply;
-  if(copyin(self->pagetable, (char *)&kreply, ureply_addr, sizeof(kreply)) < 0)
+  if(copyin(self, self->pagetable, (char *)&kreply, ureply_addr, sizeof(kreply)) < 0)
     return EIPC_INVAL;
 
   if(is_async){
@@ -1815,7 +1815,7 @@ sys_ipc_cap_set_name(void)
 
   char kname[NCAPNAME];
   memset(kname, 0, sizeof(kname));
-  if(copyinstr(p->pagetable, kname, uname, sizeof(kname)) < 0)
+  if(copyinstr(p, p->pagetable, kname, uname, sizeof(kname)) < 0)
     return EIPC_INVAL;
 
   if(kname[0] == '\0'){
@@ -1851,7 +1851,7 @@ sys_ipc_cap_get_name(void)
   int n = strlen(p->ipc_caps[cap].name);
   if(len <= n)
     return EIPC_NOSPACE;
-  if(copyout(p->pagetable, ubuf, p->ipc_caps[cap].name, (uint64)(n + 1)) < 0)
+  if(copyout(p, p->pagetable, ubuf, p->ipc_caps[cap].name, (uint64)(n + 1)) < 0)
     return EIPC_INVAL;
   return (uint64)n;
 }
@@ -1868,7 +1868,7 @@ sys_ipc_cap_find(void)
 
   struct proc *p = myproc();
   char kname[NCAPNAME];
-  if(copyinstr(p->pagetable, kname, uname, sizeof(kname)) < 0)
+  if(copyinstr(p, p->pagetable, kname, uname, sizeof(kname)) < 0)
     return EIPC_INVAL;
   if(kname[0] == '\0')
     return EIPC_INVAL;
@@ -2108,7 +2108,7 @@ do_ipc_cap_grant(struct proc *self, uint64 src_rcvid, int pid, int src_cap,
   char kname[NCAPNAME];
   memset(kname, 0, sizeof(kname));
   if(uname != 0){
-    if(copyinstr(self->pagetable, kname, uname, sizeof(kname)) < 0)
+    if(copyinstr(self, self->pagetable, kname, uname, sizeof(kname)) < 0)
       return EIPC_INVAL;
   }
 
@@ -2483,7 +2483,7 @@ sys_ipc_areap(void)
     kdone.reply = s->reply_buf;
     release(&reply_ep->lock);
 
-    if(copyout(self->pagetable, uout + (uint64)reaped * sizeof(kdone),
+    if(copyout(self, self->pagetable, uout + (uint64)reaped * sizeof(kdone),
                (char *)&kdone, sizeof(kdone)) < 0){
       if(reaped == 0)
         return EIPC_INVAL;

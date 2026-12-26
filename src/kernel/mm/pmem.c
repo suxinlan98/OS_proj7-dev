@@ -118,7 +118,7 @@ pmem_cleanup(struct proc *p, pagetable_t pt)
   for(int i = 0; i < NPMEM; i++){
     if(p->pmem_maps[i].valid){
       if(pt != 0)
-        uvmunmap(pt, p->pmem_maps[i].va, p->pmem_maps[i].npages, do_free);
+        uvmunmap(p, pt, p->pmem_maps[i].va, p->pmem_maps[i].npages, do_free);
       memset(&p->pmem_maps[i], 0, sizeof(p->pmem_maps[i]));
     }
   }
@@ -239,7 +239,7 @@ sys_pmem_alloc(void)
     memset(mem, 0, PGSIZE);
 
     uint64 bus_pa = hal_kva_to_bus_pa(mem);
-    if(uvmmap_dma_page(p->pagetable, va_base + i * PGSIZE, bus_pa) < 0){
+    if(uvmmap_dma_page(p, p->pagetable, va_base + i * PGSIZE, bus_pa) < 0){
       kfree(mem);
       goto fail_locked;
     }
@@ -252,9 +252,9 @@ sys_pmem_alloc(void)
   p->pmem_maps[slot].valid = 1;
   release(&p->mm_lock);
 
-  if(copyout(p->pagetable, pas_out, (char *)bus_pas, pas_bytes) < 0){
+  if(copyout(p, p->pagetable, pas_out, (char *)bus_pas, pas_bytes) < 0){
     acquire(&p->mm_lock);
-    uvmunmap(p->pagetable, va_base, npages, 1);
+    uvmunmap(p, p->pagetable, va_base, npages, 1);
     memset(&p->pmem_maps[slot], 0, sizeof(p->pmem_maps[slot]));
     release(&p->mm_lock);
     return (uint64)-1;
@@ -263,7 +263,7 @@ sys_pmem_alloc(void)
 
 fail_locked:
   if(mapped > 0)
-    uvmunmap(p->pagetable, va_base, mapped, 1);
+    uvmunmap(p, p->pagetable, va_base, mapped, 1);
   release(&p->mm_lock);
   return (uint64)-1;
 }
@@ -306,7 +306,7 @@ sys_pmem_free(void)
   acquire(&p->mm_lock);
   if(other_valid != 0)
     pmem_quarantine_record(p, p->pagetable, pm->va, pm->npages);
-  uvmunmap(p->pagetable, pm->va, pm->npages, do_free);
+  uvmunmap(p, p->pagetable, pm->va, pm->npages, do_free);
   memset(pm, 0, sizeof(*pm));
   release(&p->mm_lock);
 

@@ -38,7 +38,7 @@ devmap_cleanup(struct proc *p, pagetable_t pt)
   for(int i = 0; i < NDEVMAP; i++){
     if(p->devmaps[i].valid){
       if(pt != 0)
-        uvmunmap(pt, p->devmaps[i].va, p->devmaps[i].npages, 0);
+        uvmunmap(p, pt, p->devmaps[i].va, p->devmaps[i].npages, 0);
       memset(&p->devmaps[i], 0, sizeof(p->devmaps[i]));
     }
   }
@@ -200,7 +200,7 @@ sys_dvmmap(void)
     return (uint64)-1;
   }
 
-  if(uvmmap_dev(p->pagetable, va_base, pa_base, map_sz) < 0){
+  if(uvmmap_dev(p, p->pagetable, va_base, pa_base, map_sz) < 0){
     release(&p->mm_lock);
     return (uint64)-1;
   }
@@ -241,7 +241,7 @@ sys_dvmunmap(void)
     if(dm->va == va_base && dm->npages == npages &&
        ((off == dm->off && size == dm->size) ||
         (off == 0 && size == dm->npages * PGSIZE))){
-      uvmunmap(p->pagetable, dm->va, dm->npages, 0);
+      uvmunmap(p, p->pagetable, dm->va, dm->npages, 0);
       memset(dm, 0, sizeof(*dm));
       release(&p->mm_lock);
       return 0;
@@ -271,7 +271,7 @@ sys_devinfo(void)
   if(hal_dev_info(dev_id, &info) < 0)
     return (uint64)-1;
 
-  if(copyout(p->pagetable, out_va, (char *)&info, sizeof(info)) < 0)
+  if(copyout(p, p->pagetable, out_va, (char *)&info, sizeof(info)) < 0)
     return (uint64)-1;
   return 0;
 }

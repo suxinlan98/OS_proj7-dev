@@ -45,16 +45,13 @@ uvm_invalidate_proc_slot(struct proc *p)
 }
 
 void
-uvm_notify_exec_map(pagetable_t pagetable)
+uvm_notify_exec_map(struct proc *p)
 {
-  push_off();
-  struct proc *cur = cpus[cpuid()].proc;
-  if(cur != 0 && cur->pagetable == pagetable){
-    int slot = (int)(cur - proc);
-    if(slot >= 0 && slot < NPROC)
-      __atomic_store_n(&icache_synced_cpus[slot], 0U, __ATOMIC_RELEASE);
-  }
-  pop_off();
+  if(p == 0)
+    return;
+  int slot = p->slot;
+  if(slot >= 0 && slot < NPROC)
+    __atomic_store_n(&icache_synced_cpus[slot], 0U, __ATOMIC_RELEASE);
 }
 
 uint32
@@ -253,9 +250,10 @@ uvm_skip_unmapped(pagetable_t pagetable, uint64 va)
 }
 
 // Remove npages of mappings starting from page-aligned va (L0 leaf-batched).
-// Optionally free the underlying physical RAM pages.
+// Optionally free the underlying physical RAM pages. Pass p == 0 only for
+// unattached bootstrap/teardown page tables.
 void
-uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
+uvmunmap(struct proc *p, pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
@@ -282,24 +280,18 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     }
   }
 
-  if(unmapped > 0){
-    push_off();
-    struct proc *cur = cpus[cpuid()].proc;
-    int is_cur = (cur != 0 && cur->pagetable == pagetable);
-    pop_off();
-    if(is_cur){
-      if(unmapped == 1)
-        uvm_tlb_invalidate_page_proc(cur, last_va);
-      else
-        uvm_tlb_invalidate_all_proc(cur);
-    }
+  if(unmapped > 0 && p != 0){
+    if(unmapped == 1)
+      uvm_tlb_invalidate_page_proc(p, last_va);
+    else
+      uvm_tlb_invalidate_all_proc(p);
   }
 }
 
 // Allocate PTEs and physical memory to grow a process from oldsz to newsz
 // using L0 512-entry leaf batching. Returns new size or 0 on error.
 uint64
-uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
+uvmalloc(struct proc *p, pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
 {
   if(newsz > DEV_DMA_BASE)
     return 0;
@@ -312,7 +304,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
   for(uint64 a = start_a; a < newsz; ){
     pte_t *l0 = uvm_walk_l0(pagetable, a, 1);
     if(l0 == 0){
-      uvmdealloc(pagetable, a, start_a);
+      uvmdealloc(p, pagetable, a, start_a);
       return 0;
     }
     for(uint idx = PX(0, a); idx < 512 && a < newsz; idx++, a += PGSIZE){
@@ -320,7 +312,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
         panic("uvmalloc: remap");
       char *mem = (char *)kalloc();
       if(mem == 0){
-        uvmdealloc(pagetable, a, start_a);
+        uvmdealloc(p, pagetable, a, start_a);
         return 0;
       }
       memset(mem, 0, PGSIZE);
@@ -328,28 +320,24 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, uint64 xperm)
     }
   }
 
-  if(start_a < newsz){
+  if(start_a < newsz && p != 0){
     if(VM_PTE_IS_EXEC(perm))
-      uvm_notify_exec_map(pagetable);
-    push_off();
-    struct proc *cur = cpus[cpuid()].proc;
-    if(cur != 0 && cur->pagetable == pagetable)
-      hal_tlb_notify_alloc(cur, start_a, newsz);
-    pop_off();
+      uvm_notify_exec_map(p);
+    hal_tlb_notify_alloc(p, start_a, newsz);
   }
   return newsz;
 }
 
 // Deallocate user pages to bring process size from oldsz down to newsz.
 uint64
-uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
+uvmdealloc(struct proc *p, pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 {
   if(newsz >= oldsz)
     return oldsz;
 
   if(PGROUNDUP(newsz) < PGROUNDUP(oldsz)){
     uint64 npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
-    uvmunmap(pagetable, PGROUNDUP(newsz), npages, 1);
+    uvmunmap(p, pagetable, PGROUNDUP(newsz), npages, 1);
   }
 
   return newsz;
@@ -360,15 +348,19 @@ void
 uvmfree(pagetable_t pagetable, uint64 sz)
 {
   if(sz > 0)
-    uvmunmap(pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
+    uvmunmap(0, pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
   freewalk(pagetable);
 }
 
 // Share a parent's user mappings into a child page table using COW
-// with L0 512-entry leaf batching.
+// with L0 512-entry leaf batching. Caller must hold src->mm_lock.
 int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+uvmcopy(struct proc *src, pagetable_t new_pt, uint64 sz)
 {
+  if(src == 0 || src->pagetable == 0)
+    return -1;
+
+  pagetable_t old = src->pagetable;
   uint64 i = 0;
   int flushed = 0;
 
@@ -384,7 +376,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       if((pte & PTE_V) == 0)
         continue;
       if(new_l0 == 0){
-        new_l0 = uvm_walk_l0(new, i, 1);
+        new_l0 = uvm_walk_l0(new_pt, i, 1);
         if(new_l0 == 0)
           goto err;
       }
@@ -401,24 +393,14 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kref_inc((void *)VM_PA2KVA(pa));
     }
   }
-  if(flushed){
-    struct proc *cur = myproc();
-    if(cur != 0 && cur->pagetable == old)
-      uvm_tlb_invalidate_all_proc(cur);
-    else
-      hal_tlb_flush_all();
-  }
+  if(flushed)
+    uvm_tlb_invalidate_all_proc(src);
   return 0;
 
  err:
-  if(flushed){
-    struct proc *cur = myproc();
-    if(cur != 0 && cur->pagetable == old)
-      uvm_tlb_invalidate_all_proc(cur);
-    else
-      hal_tlb_flush_all();
-  }
-  uvmunmap(new, 0, i / PGSIZE, 1);
+  if(flushed)
+    uvm_tlb_invalidate_all_proc(src);
+  uvmunmap(0, new_pt, 0, i / PGSIZE, 1);
   return -1;
 }
 
@@ -476,7 +458,7 @@ cow_alloc_locked(struct proc *p, pagetable_t pagetable, uint64 va)
     *pte = (*pte | VM_PTE_WRITE_BITS) & ~PTE_COW;
     if(p != 0){
       if(is_exec)
-        __atomic_store_n(&icache_synced_cpus[p->slot], 0U, __ATOMIC_RELEASE);
+        uvm_notify_exec_map(p);
       uvm_tlb_invalidate_page_proc(p, va);
     } else {
       hal_tlb_flush_va(va);
@@ -493,7 +475,7 @@ cow_alloc_locked(struct proc *p, pagetable_t pagetable, uint64 va)
   *pte = PA2PTE(mem) | flags;
   if(p != 0){
     if(is_exec)
-      __atomic_store_n(&icache_synced_cpus[p->slot], 0U, __ATOMIC_RELEASE);
+      uvm_notify_exec_map(p);
     uvm_tlb_invalidate_page_proc(p, va);
   } else {
     hal_tlb_flush_va(va);
@@ -513,26 +495,16 @@ cow_alloc_proc(struct proc *p, uint64 va)
   return r;
 }
 
-uint64
-cow_alloc(pagetable_t pagetable, uint64 va)
-{
-  struct proc *cur = myproc();
-  if(cur != 0 && cur->pagetable == pagetable)
-    return cow_alloc_proc(cur, va);
-  return cow_alloc_locked(0, pagetable, va);
-}
-
-// Mark a PTE invalid for user access (used by exec for the stack guard page).
+// Mark a PTE invalid for user access.
 void
-uvmclear(pagetable_t pagetable, uint64 va)
+uvmclear(struct proc *p, pagetable_t pagetable, uint64 va)
 {
   pte_t *pte = walk(pagetable, va, 0);
   if(pte == 0)
     panic("uvmclear");
   *pte &= ~PTE_U;
-  struct proc *cur = myproc();
-  if(cur != 0 && cur->pagetable == pagetable)
-    uvm_tlb_invalidate_page_proc(cur, va);
+  if(p != 0)
+    uvm_tlb_invalidate_page_proc(p, va);
 }
 
 // Allocate and map a zeroed page for a lazy sbrk() address.
@@ -569,15 +541,6 @@ vmfault_proc(struct proc *p, uint64 va, int read)
   uint64 r = vmfault_proc_locked(p, va, read);
   release(&p->mm_lock);
   return r;
-}
-
-uint64
-vmfault(pagetable_t pagetable, uint64 va, int read)
-{
-  struct proc *p = myproc();
-  if(p == 0 || p->pagetable != pagetable)
-    return 0;
-  return vmfault_proc(p, va, read);
 }
 
 // Resolve user virtual address va in pagetable to its direct-mapped kernel VA,
@@ -617,13 +580,11 @@ uvm_resolve_kva_locked(struct proc *owner, pagetable_t pagetable,
   return (char *)VM_PA2KVA(PTE2PA(*pte) + (va - va0));
 }
 
-// Copy from kernel to user. Returns 0 on success, -1 on error.
+// Copy from kernel to user. Caller must NOT already hold owner->mm_lock.
+// Returns 0 on success, -1 on error.
 int
-copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
+copyout(struct proc *owner, pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
-  struct proc *cur = myproc();
-  struct proc *owner = (cur != 0 && cur->pagetable == pagetable) ? cur : 0;
-
   while(len > 0){
     uint64 va0 = PGROUNDDOWN(dstva);
     if(va0 >= DEV_MMIO_BASE)
@@ -651,13 +612,11 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   return 0;
 }
 
-// Copy from user to kernel. Returns 0 on success, -1 on error.
+// Copy from user to kernel. Caller must NOT already hold owner->mm_lock.
+// Returns 0 on success, -1 on error.
 int
-copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
+copyin(struct proc *owner, pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
-  struct proc *cur = myproc();
-  struct proc *owner = (cur != 0 && cur->pagetable == pagetable) ? cur : 0;
-
   while(len > 0){
     uint64 va0 = PGROUNDDOWN(srcva);
     if(va0 >= DEV_MMIO_BASE)
@@ -686,12 +645,10 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 }
 
 // Copy a null-terminated string from user to kernel.
-// Returns 0 on success, -1 on error.
+// Caller must NOT already hold owner->mm_lock. Returns 0 on success, -1 on error.
 int
-copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
+copyinstr(struct proc *owner, pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
-  struct proc *cur = myproc();
-  struct proc *owner = (cur != 0 && cur->pagetable == pagetable) ? cur : 0;
   int got_null = 0;
 
   while(got_null == 0 && max > 0){
@@ -797,7 +754,7 @@ uvm_reset_user(struct proc *p)
   devmap_cleanup(p, pt);
   if(pt != 0){
     if(oldsz > 0)
-      uvmunmap(pt, 0, PGROUNDUP(oldsz) / PGSIZE, 1);
+      uvmunmap(p, pt, 0, PGROUNDUP(oldsz) / PGSIZE, 1);
     uint top_lim = PX(VM_PT_TOP_LEVEL, DEV_DMA_BASE);
     for(uint i = 0; i < top_lim; i++){
       pte_t pte = pt[i];
@@ -867,28 +824,26 @@ uvm_write_exec(struct proc *dst_p, uint64 dst_va,
     src_va += n;
   }
 
-  __atomic_store_n(&icache_synced_cpus[dst_p->slot], 0U, __ATOMIC_RELEASE);
+  uvm_notify_exec_map(dst_p);
   return 0;
 }
 
 int
-uvmmap_dev(pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
+uvmmap_dev(struct proc *p, pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
 {
   if((va % PGSIZE) != 0 || (pa % PGSIZE) != 0 || (size % PGSIZE) != 0 || size == 0)
     return -1;
   if(va < DEV_MMIO_BASE || va + size < va || va + size > DEV_MMIO_TOP)
     return -1;
 
-  struct proc *cur = myproc();
-  int is_cur = (cur != 0 && cur->pagetable == pagetable);
   for(uint64 off = 0; off < size; off += PGSIZE){
     if(mappages(pagetable, va + off, PGSIZE, pa + off, VM_DEV_PERM) != 0){
       if(off > 0)
-        uvmunmap(pagetable, va, off / PGSIZE, 0);
+        uvmunmap(p, pagetable, va, off / PGSIZE, 0);
       return -1;
     }
-    if(is_cur)
-      hal_tlb_notify_map(cur, va + off);
+    if(p != 0)
+      hal_tlb_notify_map(p, va + off);
   }
   return 0;
 }
@@ -896,7 +851,7 @@ uvmmap_dev(pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
 // Map one pinned physical RAM page for user-space DMA in [DEV_DMA_BASE, DEV_DMA_TOP).
 // Coherent cached normal memory, user R/W, non-executable, non-COW.
 int
-uvmmap_dma_page(pagetable_t pagetable, uint64 va, uint64 pa)
+uvmmap_dma_page(struct proc *p, pagetable_t pagetable, uint64 va, uint64 pa)
 {
   if((va % PGSIZE) != 0 || (pa % PGSIZE) != 0)
     return -1;
@@ -907,8 +862,7 @@ uvmmap_dma_page(pagetable_t pagetable, uint64 va, uint64 pa)
 
   if(mappages(pagetable, va, PGSIZE, pa, VM_DMA_PERM) != 0)
     return -1;
-  struct proc *cur = myproc();
-  if(cur != 0 && cur->pagetable == pagetable)
-    hal_tlb_notify_map(cur, va);
+  if(p != 0)
+    hal_tlb_notify_map(p, va);
   return 0;
 }
