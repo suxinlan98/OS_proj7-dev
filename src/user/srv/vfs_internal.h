@@ -279,7 +279,6 @@ int           vfs_fsck_validate(char *fstype_str, int dev, enum fs_type *type_ou
 void          vfs_dispatch_request(const struct ipc_request_msg *req);
 
 // vfs_async.c: Non-blocking AsyncCall backend I/O, mount/umount, and fsck engine
-int           vfs_async_active_count(void);
 int           vfs_async_fsck_busy(enum fs_type fstype);
 int           vfs_async_aborted_vf_refs(int vf_idx);
 int           vfs_async_mount_busy_live(const struct mount *mnt);
