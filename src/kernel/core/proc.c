@@ -288,6 +288,8 @@ found:
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
   p->exit_code = 0;
   p->chan = 0;
+  p->sz = 0;
+  p->heap_base = 0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -347,6 +349,7 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;
+  p->heap_base = 0;
   p->mm_gen = 0;
   __atomic_store_n(&p->pid, 0, __ATOMIC_RELEASE);
   p->frozen_owner = 0;
@@ -472,11 +475,12 @@ load_root_init(struct proc *p)
 
   uint64 stack_va = PGROUNDUP(sz);
   uint64 stack_bytes = (uint64)(USERSTACK + 1) * PGSIZE;
-  if(stack_va + stack_bytes > DEV_DMA_BASE ||
-     uvmalloc(p, p->pagetable, stack_va, stack_va + stack_bytes, PTE_W | PTE_NX) == 0)
+  if(stack_va + stack_bytes < stack_va || stack_va + stack_bytes > DEV_DMA_BASE ||
+     uvmalloc(p, p->pagetable, stack_va + PGSIZE, stack_va + stack_bytes,
+              PTE_W | PTE_NX) == 0)
     panic("userinit: stack alloc");
-  uvmclear(p, p->pagetable, stack_va);
   p->sz = stack_va + stack_bytes;
+  p->heap_base = p->sz;
 
   uint64 sp = p->sz;
   sp -= 5;
@@ -550,8 +554,11 @@ growproc(int n)
     }
   } else if(n < 0){
     uint64 dec = (uint64)(-(long)n);
-    if(dec <= sz)
-      sz = uvmdealloc(p, p->pagetable, sz, sz - dec);
+    if(dec > sz || sz - dec < p->heap_base){
+      release(&p->mm_lock);
+      return -1;
+    }
+    sz = uvmdealloc(p, p->pagetable, sz, sz - dec);
   }
   p->sz = sz;
   release(&p->mm_lock);
@@ -632,6 +639,7 @@ kfork_frozen(uint64 rcvid, int flags)
     return -1;
   }
   np->sz = src->sz;
+  np->heap_base = src->heap_base;
   release(&src->mm_lock);
 
   ipc_proc_fork(src, np, copy_caps);
@@ -753,6 +761,8 @@ kproc_resume(int pid, uint64 ucommit)
     p->trapframe->a1 = cm.argv_sp;
     p->trapframe->a2 = cm.envp_sp;
   }
+  if(p->state == CREATED || p->state == EXEC_WIP)
+    p->heap_base = p->sz;
   p->frozen_owner = 0;
   p->state = RUNNABLE;
   unlock_proc_pair(self, p);
@@ -1075,16 +1085,12 @@ kproc_vm_alloc(int pid, uint64 va, uint64 memsz, uint32 vm_flags)
     return -1;
   }
   uint64 end_va = va + memsz;
-  if(uvmalloc(target, target->pagetable, va, end_va, xperm) == 0){
+  uint64 alloc_va = (vm_flags & PROC_VM_MAP_GUARD) ? (va + PGSIZE) : va;
+  if(uvmalloc(target, target->pagetable, alloc_va, end_va, xperm) == 0){
     release(&target->mm_lock);
     return -1;
   }
-  if(vm_flags & PROC_VM_MAP_GUARD){
-    uvmclear(target, target->pagetable, va);
-    target->sz = PGROUNDUP(end_va);
-  } else {
-    target->sz = end_va;
-  }
+  target->sz = (vm_flags & PROC_VM_MAP_GUARD) ? PGROUNDUP(end_va) : end_va;
   release(&target->mm_lock);
   return 0;
 }
@@ -1135,6 +1141,7 @@ kexit(int status)
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;
+  p->heap_base = 0;
   p->mm_gen = 0;
   release(&p->mm_lock);
   releaseproc_mem(tf, pt, sz);

@@ -806,6 +806,60 @@ test_privilege_isolation(void)
   printf("OK\n");
 }
 
+static void
+test_heap_base_and_stack_guard(void)
+{
+  printf("[6b] heap_base sbrk floor & unmapped stack guard page... ");
+
+  char *hb = sbrk(0);
+  volatile uint64 stack_word = 0x55aa1234deadbeefULL;
+
+  // 1. Negative sbrk below initial sbrk(0) (heap_base) must fail with SBRK_ERROR
+  //    without unmapping the live stack or mutating p->sz.
+  if(sbrk(-4096) != SBRK_ERROR || sbrklazy(-4096) != SBRK_ERROR ||
+     sbrk(-1) != SBRK_ERROR || sbrk(0) != hb)
+    fail("negative sbrk below heap_base was not rejected");
+  if(stack_word != 0x55aa1234deadbeefULL)
+    fail("live stack corrupted after rejected negative sbrk");
+
+  char *g = sbrk(4096);
+  if(g != hb || sbrk(0) != hb + 4096)
+    fail("sbrk(+4096) from heap_base failed");
+  g[0] = 0x7e;
+  if(sbrk(-8192) != SBRK_ERROR || sbrk(0) != hb + 4096 || g[0] != 0x7e)
+    fail("overshoot sbrk(-8192) across heap_base did not fail atomically");
+  if(sbrk(-4096) != hb + 4096 || sbrk(0) != hb || sbrk(-1) != SBRK_ERROR)
+    fail("sbrk(-4096) back to exact heap_base failed");
+
+  // 2. Unmapped stack guard page [hb - (USERSTACK + 1)*4096, hb - USERSTACK*4096)
+  //    has PTE_V == 0 below heap_base: grant copy and direct writes must fail/fault
+  //    rather than lazy-allocating a writable zero page.
+  char *guard_va = hb - (uint64)(USERSTACK + 1) * 4096;
+
+  int pfd[2];
+  if(pipe(pfd) != 0)
+    fail("pipe for guard copy check failed");
+  if(write(pfd[1], "G", 1) != 1)
+    fail("pipe write for guard copy check failed");
+  if(read(pfd[0], guard_va, 1) >= 0)
+    fail("read() into unmapped stack guard page unexpectedly succeeded");
+  close(pfd[0]);
+  close(pfd[1]);
+
+  int gpid = fork();
+  if(gpid < 0)
+    fail("fork for stack guard write check failed");
+  if(gpid == 0){
+    *(volatile char *)guard_va = 0x42;
+    exit(0);
+  }
+  int gst = 0;
+  if(wait(&gst) != gpid || gst != -1)
+    fail("store to unmapped stack guard page did not fault/kill child");
+
+  printf("OK\n");
+}
+
 static uchar fd_async_wbuf[20480];
 static uchar fd_async_rbuf[20480];
 
@@ -1028,6 +1082,7 @@ main(void)
   test_pipe_eof_crash_and_streaming();
   test_unlinkopen_crash_and_badptr();
   test_privilege_isolation();
+  test_heap_base_and_stack_guard();
   test_async_vfs_concurrency();
   printf("ALL FDTESTS PASSED [TOKEN:FD_CENTRAL_VFSD_OK_9481]\n");
   exit(0);

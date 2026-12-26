@@ -42,13 +42,14 @@ sys_sbrk(void)
       return -1;
     }
   } else {
+    uint64 inc = (uint64)n;
     acquire(&p->mm_lock);
     addr = p->sz;
-    if(addr + n < addr || addr + n > DEV_DMA_BASE){
+    if(addr + inc < addr || addr + inc < p->heap_base || addr + inc > DEV_DMA_BASE){
       release(&p->mm_lock);
       return -1;
     }
-    p->sz = addr + n;
+    p->sz = addr + inc;
     release(&p->mm_lock);
   }
   return addr;

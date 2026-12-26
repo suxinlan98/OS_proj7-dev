@@ -507,7 +507,7 @@ uvmclear(struct proc *p, pagetable_t pagetable, uint64 va)
     uvm_tlb_invalidate_page_proc(p, va);
 }
 
-// Allocate and map a zeroed page for a lazy sbrk() address.
+// Allocate and map a zeroed page for a lazy sbrk() address in [heap_base, sz).
 // Caller must hold p->mm_lock.
 static uint64
 vmfault_proc_locked(struct proc *p, uint64 va, int read)
@@ -515,7 +515,8 @@ vmfault_proc_locked(struct proc *p, uint64 va, int read)
   char *mem;
 
   (void)read;
-  if(p == 0 || p->pagetable == 0 || va >= DEV_MMIO_BASE || va >= p->sz)
+  if(p == 0 || p->pagetable == 0 ||
+     va < p->heap_base || va >= DEV_MMIO_BASE || va >= p->sz)
     return 0;
   va = PGROUNDDOWN(va);
   if(ismapped(p->pagetable, va))
@@ -765,6 +766,7 @@ uvm_reset_user(struct proc *p)
     }
   }
   p->sz = 0;
+  p->heap_base = 0;
   p->mm_gen = uvm_alloc_mm_gen();
   uvm_invalidate_proc_slot(p);
   release(&p->mm_lock);
