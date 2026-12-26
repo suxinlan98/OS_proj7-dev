@@ -9,7 +9,7 @@ print "#include \"kernel/include/syscall.h\"\n";
 sub entry {
     my $prefix = "sys_";
     my $name = shift;
-    if ($name eq "sbrk") {
+    if ($name eq "sbrk" || $name eq "ipc_recv" || $name eq "ipc_reply_recv") {
 	print ".global $prefix$name\n";
 	print "$prefix$name:\n";
     } else {

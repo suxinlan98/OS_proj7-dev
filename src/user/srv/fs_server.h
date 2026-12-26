@@ -21,7 +21,6 @@
 // Internal non-blocking return code from read/lookup callbacks (never sent on wire).
 #define FS_ERR_AGAIN     (-24)
 #define FS_MAX_WAITERS   32
-#define FS_MAX_DEFERRED  32
 
 // Pack one backend-neutral directory record into dst (caller guarantees at least
 // FS_DIRENT_RECLEN(namelen) bytes of space). Returns the 8-byte aligned reclen.
@@ -113,9 +112,8 @@ struct fs_server {
   struct ipc_loop     loop;
   struct fs_waiter    waiters[FS_MAX_WAITERS];
   int                 nwaiters;
-  struct ipc_request_msg deferred[FS_MAX_DEFERRED];
-  uint                def_head;
-  uint                def_cnt;
+  struct ipc_request_msg barrier_req;
+  int                 has_barrier_req;
   // Kept inside server struct (static BSS) rather than on the user stack.
   char                name_buf[FS_MAXNAME + 1];
 };

@@ -3284,6 +3284,321 @@ test_dynamic_ep_and_async_pools(void)
          total_test_eps, DYN_TOTAL_ACALLS, srv_sum);
 }
 
+// 18. Test IPC_RECV_EVENTS_ONLY receive filter:
+//   - Invalid flag bits rejected with EIPC_INVAL (preserving L-03 reply_recv atomicity)
+//   - Both pre-queued & newly arriving ipc_send / ipc_call / ipc_acall requests stay
+//     queued in ep->sendq without waking an EVENTS_ONLY waiter
+//   - IPC_TAG_NOTIFY and IPC_TAG_ASYNC immediately wake an EVENTS_ONLY waiter
+//   - Subsequent normal ipc_recv drains all queued sendq requests in exact FIFO order
+//   - EIPC_DEAD returned / woken when zero event producers remain even while CAP_W exists
+static void
+test_ipc_recv_events_only(void)
+{
+  printf("[18/18] testing IPC_RECV_EVENTS_ONLY filter & sendq preservation... ");
+
+  int ep_raw = ipc_ep_create();
+  ASSERT_EQ(ep_raw >= 0, 1, "events_only ep create");
+  int rcap = ipc_cap_mint(ep_raw, CAP_R, 0);
+  int wcap = ipc_cap_mint(ep_raw, CAP_W, 0xE701ULL);
+  int ncap = ipc_cap_mint(ep_raw, CAP_N, 0);
+  ASSERT_EQ(rcap >= 0 && wcap >= 0 && ncap >= 0, 1, "events_only mint r/w/n");
+  ASSERT_EQ(ipc_close(ep_raw), EIPC_OK, "events_only close factory");
+
+  // Part A: Invalid flags rejected with EIPC_INVAL (and never spend reply_recv rcvid).
+  struct ipc_request_msg msg;
+  memset(&msg, 0, sizeof(msg));
+  ASSERT_EQ(ipc_recv_flags(rcap, &msg, 0x2U), EIPC_INVAL, "recv bad flag 0x2 rejected");
+  ASSERT_EQ(ipc_recv_flags(rcap, &msg, ~0U), EIPC_INVAL, "recv bad flag ~0U rejected");
+
+  int c0 = fork();
+  ASSERT_EQ(c0 >= 0, 1, "events_only bad-flag caller fork");
+  if(c0 == 0){
+    ipc_close(ncap);
+    struct ipc_request_msg req;
+    struct ipc_reply_msg rep;
+    memset(&req, 0, sizeof(req));
+    memset(&rep, 0, sizeof(rep));
+    req.tag = 0x51;
+    if(ipc_call(wcap, &req, &rep) != EIPC_OK || rep.status != 0x4321)
+      exit(1);
+    ipc_close(wcap);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_recv(rcap, &msg), EIPC_OK, "recv c0 call");
+  ASSERT_EQ(msg.tag, 0x51, "c0 call tag");
+  struct ipc_reply_msg bad_rep, good_rep;
+  memset(&bad_rep, 0, sizeof(bad_rep));
+  memset(&good_rep, 0, sizeof(good_rep));
+  bad_rep.status = 0xBAD;
+  ASSERT_EQ(ipc_reply_recv_flags(rcap, msg.rcvid, &bad_rep, &msg, 0x4U), EIPC_INVAL,
+            "reply_recv bad flag fails before spending rcvid");
+  good_rep.status = 0x4321;
+  ASSERT_EQ(ipc_reply(msg.rcvid, &good_rep), EIPC_OK, "c0 rcvid still alive after bad flags");
+  int st = -1;
+  ASSERT_EQ(wait(&st), c0, "reap c0");
+  ASSERT_EQ(st, 0, "c0 got good_rep");
+
+  // Part B: Pre-queue [0x101 sync send, 0x102 async acall] in sendq, park in
+  // IPC_RECV_EVENTS_ONLY, then arrive [0x103 sync call, 0x104 async acall] while
+  // parked, wake via IPC_TAG_NOTIFY and IPC_TAG_ASYNC, then drain sendq FIFO!
+  int down_ep = ipc_ep_create();
+  ASSERT_EQ(down_ep >= 0, 1, "down_ep create");
+  int down_w = ipc_cap_mint(down_ep, CAP_W, 0);
+  struct cap_grant_spec dspec = { down_ep, CAP_R, 0 };
+  int down_r = -1;
+  int down_pid = fork_with_caps(&dspec, 1, &down_r);
+  if(down_pid == 0){
+    struct ipc_request_msg dreq;
+    ASSERT_EQ(ipc_recv(down_r, &dreq), EIPC_OK, "down_srv recv");
+    pause(2);
+    struct ipc_reply_msg drep;
+    memset(&drep, 0, sizeof(drep));
+    drep.status = 314;
+    drep.data[0] = dreq.data[0] + 900;
+    ASSERT_EQ(ipc_reply(dreq.rcvid, &drep), EIPC_OK, "down_srv reply");
+    ipc_close(down_r);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_close(down_ep), EIPC_OK, "close down_ep factory");
+
+  int gate_ep = ipc_ep_create();
+  int gate_r = ipc_cap_mint(gate_ep, CAP_R, 0);
+  int gate_n = ipc_cap_mint(gate_ep, CAP_N, 0);
+  ASSERT_EQ(ipc_close(gate_ep), EIPC_OK, "close gate_ep factory");
+
+  // Sender 1: pre-queues sync ipc_send (0x101) into ep->sendq.
+  int p1 = fork();
+  ASSERT_EQ(p1 >= 0, 1, "events_only p1 fork");
+  if(p1 == 0){
+    ipc_close(ncap);
+    ipc_close(down_w);
+    ipc_close(gate_n);
+    struct ipc_request_msg m1;
+    memset(&m1, 0, sizeof(m1));
+    m1.tag = 0x101;
+    m1.data[0] = 11;
+    if(ipc_send(wcap, &m1) != EIPC_OK)
+      exit(1);
+    ipc_close(wcap);
+    exit(0);
+  }
+  pause(2);
+
+  // Sender 2: pre-queues async ipc_acall (0x102), signals gate_n, then while
+  // parent is parked in IPC_RECV_EVENTS_ONLY submits ipc_acall (0x103), spawns
+  // sync ipc_call (0x104) + sync ipc_send (0x105) arrivals, and finally wakes
+  // parent via ipc_notify(ncap, 0xBEEF01ULL)!
+  int p2 = fork();
+  ASSERT_EQ(p2 >= 0, 1, "events_only p2 fork");
+  if(p2 == 0){
+    ipc_close(down_w);
+    int rep_ep = ipc_ep_create();
+    if(rep_ep < 0)
+      exit(10);
+    int rep_r = ipc_cap_mint(rep_ep, CAP_R, 0);
+    ipc_close(rep_ep);
+    if(rep_r < 0)
+      exit(11);
+
+    struct ipc_request_msg a1;
+    memset(&a1, 0, sizeof(a1));
+    a1.tag = 0x102;
+    a1.data[0] = 22;
+    if(ipc_acall(wcap, rep_r, 0xA102ULL, &a1, 0, 0) != EIPC_OK)
+      exit(12);
+    if(ipc_notify(gate_n, 1ULL) != EIPC_OK)
+      exit(13);
+    ipc_close(gate_n);
+
+    // Give parent time to enter BLOCKED_RECV with IPC_RECV_EVENTS_ONLY.
+    pause(2);
+
+    struct ipc_request_msg a2;
+    memset(&a2, 0, sizeof(a2));
+    a2.tag = 0x103;
+    a2.data[0] = 33;
+    if(ipc_acall(wcap, rep_r, 0xA103ULL, &a2, 0, 0) != EIPC_OK)
+      exit(14);
+
+    int p3 = fork();
+    if(p3 < 0)
+      exit(15);
+    if(p3 == 0){
+      ipc_close(ncap);
+      struct ipc_request_msg cmsg;
+      struct ipc_reply_msg crep;
+      memset(&cmsg, 0, sizeof(cmsg));
+      memset(&crep, 0, sizeof(crep));
+      cmsg.tag = 0x104;
+      cmsg.data[0] = 44;
+      if(ipc_call(wcap, &cmsg, &crep) != EIPC_OK || crep.status != 404)
+        exit(21);
+      ipc_close(wcap);
+      exit(0);
+    }
+
+    int p4 = fork();
+    if(p4 < 0)
+      exit(16);
+    if(p4 == 0){
+      ipc_close(ncap);
+      struct ipc_request_msg smsg;
+      memset(&smsg, 0, sizeof(smsg));
+      smsg.tag = 0x105;
+      smsg.data[0] = 55;
+      if(ipc_send(wcap, &smsg) != EIPC_OK)
+        exit(31);
+      ipc_close(wcap);
+      exit(0);
+    }
+
+    // Ensure p3 (ipc_call) and p4 (ipc_send) hit do_ipc_send while parent is
+    // parked in IPC_RECV_EVENTS_ONLY, then fire IPC_TAG_NOTIFY to wake parent!
+    pause(2);
+    if(ipc_notify(ncap, 0xBEEF01ULL) != EIPC_OK)
+      exit(17);
+    ipc_close(ncap);
+    ipc_close(wcap);
+
+    // Reap both async completions once parent drains sendq.
+    int got = 0;
+    while(got < 2){
+      struct ipc_async_done done[2];
+      int n = acall_recv_reap(rep_r, done, 2);
+      for(int k = 0; k < n; k++){
+        if(done[k].ipc_ret != EIPC_OK)
+          exit(18);
+        if(done[k].cookie == 0xA102ULL && done[k].reply.status != 202)
+          exit(19);
+        if(done[k].cookie == 0xA103ULL && done[k].reply.status != 303)
+          exit(20);
+      }
+      got += n;
+    }
+    ipc_close(rep_r);
+
+    int sub_st = -1;
+    if(wait(&sub_st) < 0 || sub_st != 0)
+      exit(22);
+    if(wait(&sub_st) < 0 || sub_st != 0)
+      exit(23);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_close(gate_n), EIPC_OK, "parent close gate_n");
+
+  struct ipc_request_msg gmsg;
+  ASSERT_EQ(ipc_recv(gate_r, &gmsg), EIPC_OK, "wait pre-queue ready");
+  ASSERT_EQ(ipc_close(gate_r), EIPC_OK, "close gate_r");
+
+  // Park in IPC_RECV_EVENTS_ONLY with [0x101, 0x102] already in sendq:
+  // must ignore sendq and sleep until 0xBEEF01ULL notification arrives!
+  struct ipc_request_msg ev;
+  memset(&ev, 0, sizeof(ev));
+  ASSERT_EQ(ipc_recv_flags(rcap, &ev, IPC_RECV_EVENTS_ONLY), EIPC_OK,
+            "EVENTS_ONLY wakes on IPC_TAG_NOTIFY");
+  ASSERT_EQ(ev.tag, IPC_TAG_NOTIFY, "EVENTS_ONLY delivered IPC_TAG_NOTIFY");
+  ASSERT_EQ(ev.notify, 0xBEEF01ULL, "EVENTS_ONLY notify payload");
+
+  // Submit downstream acall with rcap as reply_cap while 5 items remain in sendq,
+  // and wake via IPC_TAG_ASYNC under IPC_RECV_EVENTS_ONLY!
+  struct ipc_request_msg dreq;
+  memset(&dreq, 0, sizeof(dreq));
+  dreq.tag = 0xD0;
+  dreq.data[0] = 77;
+  ASSERT_EQ(ipc_acall(down_w, rcap, 0x7788ULL, &dreq, 0, 0), EIPC_OK,
+            "submit downstream acall onto rcap");
+  memset(&ev, 0, sizeof(ev));
+  ASSERT_EQ(ipc_recv_flags(rcap, &ev, IPC_RECV_EVENTS_ONLY), EIPC_OK,
+            "EVENTS_ONLY wakes on IPC_TAG_ASYNC");
+  ASSERT_EQ(ev.tag, IPC_TAG_ASYNC, "EVENTS_ONLY delivered IPC_TAG_ASYNC");
+  struct ipc_async_done ddone;
+  ASSERT_EQ(ipc_areap(rcap, &ddone, 1), 1, "reap downstream completion");
+  ASSERT_EQ(ddone.cookie, 0x7788ULL, "downstream cookie");
+  ASSERT_EQ(ddone.ipc_ret, EIPC_OK, "downstream ipc_ret");
+  ASSERT_EQ(ddone.reply.status, 314, "downstream reply status");
+  ASSERT_EQ(ddone.reply.data[0], 977ULL, "downstream reply data");
+  ASSERT_EQ(ipc_close(down_w), EIPC_OK, "close down_w");
+  ASSERT_EQ(wait(&st), down_pid, "reap down_srv");
+  ASSERT_EQ(st, 0, "down_srv clean exit");
+
+  // Drain all 5 preserved sendq messages via normal ipc_recv (flags = 0).
+  int seen_mask = 0;
+  uint64 tag_sum = 0;
+  for(int i = 0; i < 5; i++){
+    memset(&msg, 0, sizeof(msg));
+    ASSERT_EQ(ipc_recv(rcap, &msg), EIPC_OK, "normal recv drains preserved sendq");
+    ASSERT_EQ(msg.badge, 0xE701ULL, "preserved sendq badge");
+    if(i == 0)
+      ASSERT_EQ(msg.tag, 0x101ULL, "FIFO head 0x101 preserved");
+    if(i == 1)
+      ASSERT_EQ(msg.tag, 0x102ULL, "FIFO second 0x102 preserved");
+    if(i == 2)
+      ASSERT_EQ(msg.tag, 0x103ULL, "FIFO third 0x103 preserved");
+    int idx = (int)(msg.tag - 0x101ULL);
+    ASSERT_EQ(idx >= 0 && idx < 5 && (seen_mask & (1 << idx)) == 0, 1,
+              "unique sendq item");
+    seen_mask |= (1 << idx);
+    tag_sum += msg.tag * msg.data[0];
+
+    if(msg.rcvid != 0){
+      struct ipc_reply_msg srep;
+      memset(&srep, 0, sizeof(srep));
+      srep.status = (idx + 1) * 101;
+      ASSERT_EQ(ipc_reply(msg.rcvid, &srep), EIPC_OK, "reply preserved caller");
+    }
+  }
+  ASSERT_EQ(seen_mask, 0x1f, "all 5 sendq messages drained");
+  ASSERT_EQ(tag_sum, 42845ULL, "all 5 sendq payloads intact");
+  int w1 = wait(&st);
+  int st2 = -1;
+  int w2 = wait(&st2);
+  ASSERT_EQ((w1 == p1 && w2 == p2) || (w1 == p2 && w2 == p1), 1,
+            "reap p1 and p2 in either SMP order");
+  ASSERT_EQ(st == 0 && st2 == 0, 1, "p1 and p2 clean exit");
+
+  // Part C: Zero-event-producer EIPC_DEAD while CAP_W remains open!
+  // 1) Child holds sole CAP_N briefly then closes it while parent sleeps in
+  //    IPC_RECV_EVENTS_ONLY (and parent still holds wcap!).
+  int nchild = fork();
+  ASSERT_EQ(nchild >= 0, 1, "events_only nchild fork");
+  if(nchild == 0){
+    ipc_close(wcap);
+    pause(2);
+    ipc_close(ncap);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_close(ncap), EIPC_OK, "parent close ncap leaving sole ncap in nchild");
+  ASSERT_EQ(ipc_recv_flags(rcap, &ev, IPC_RECV_EVENTS_ONLY), EIPC_DEAD,
+            "EVENTS_ONLY wakes EIPC_DEAD when last CAP_N closes");
+  ASSERT_EQ(wait(&st), nchild, "reap nchild");
+  ASSERT_EQ(st, 0, "nchild clean exit");
+
+  // 2) Immediate EIPC_DEAD on EVENTS_ONLY while wcap is still open, yet normal
+  //    ipc_send + ipc_recv on wcap/rcap still succeeds!
+  ASSERT_EQ(ipc_recv_flags(rcap, &ev, IPC_RECV_EVENTS_ONLY), EIPC_DEAD,
+            "EVENTS_ONLY immediate EIPC_DEAD with only CAP_W open");
+  int wchild = fork();
+  ASSERT_EQ(wchild >= 0, 1, "events_only surviving CAP_W sender");
+  if(wchild == 0){
+    struct ipc_request_msg wm;
+    memset(&wm, 0, sizeof(wm));
+    wm.tag = 0x909ULL;
+    if(ipc_send(wcap, &wm) != EIPC_OK)
+      exit(1);
+    ipc_close(wcap);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_close(wcap), EIPC_OK, "parent close wcap");
+  ASSERT_EQ(ipc_recv(rcap, &msg), EIPC_OK, "normal recv still works on surviving CAP_W");
+  ASSERT_EQ(msg.tag, 0x909ULL, "normal recv tag after EVENTS_ONLY EIPC_DEAD");
+  ASSERT_EQ(ipc_recv(rcap, &msg), EIPC_DEAD, "final normal EOF after last CAP_W closes");
+  ASSERT_EQ(wait(&st), wchild, "reap wchild");
+  ASSERT_EQ(st, 0, "wchild clean exit");
+  ASSERT_EQ(ipc_close(rcap), EIPC_OK, "close rcap");
+
+  printf("OK (sum=%lu)\n", tag_sum);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3311,6 +3626,7 @@ main(int argc, char *argv[])
   test_audit_p1_regressions();
   test_async_call_primitive();
   test_dynamic_ep_and_async_pools();
+  test_ipc_recv_events_only();
   printf("=== ALL IPC TESTS PASSED! ===\n");
   exit(0);
 }

@@ -96,6 +96,7 @@ struct ipc_endpoint {
   uint64 receiver_epoch;            // Monotonic receiver incarnation ID (0 when no CAP_R exists)
   struct proc *receiver;            // Sole process holding CAP_R (0 when none)
   struct proc *recv_waiter;         // Single BLOCKED_RECV waiter (0 if not blocked in recv)
+  int recv_events_only;             // Non-zero when recv_waiter filters for events only
   int refcnt;                       // Total capability slots referencing this endpoint
   int cap_refs[NCAP_RIGHTS];        // Per-right capability slot counts indexed by CAP_BIT_*
   int ksources_refs;                // Kernel input sources attached to current receiver_epoch
@@ -299,6 +300,7 @@ take_recv_waiter_locked(struct ipc_endpoint *ep)
 {
   struct proc *r = ep->recv_waiter;
   ep->recv_waiter = 0;
+  ep->recv_events_only = 0;
   return r;
 }
 
@@ -398,6 +400,19 @@ ep_has_potential_producers_locked(const struct ipc_endpoint *ep)
 {
   return ep->cap_refs[CAP_BIT_W] > 0 ||
          ep->cap_refs[CAP_BIT_N] > 0 ||
+         ep->cap_refs[CAP_BIT_GRANT_W] > 0 ||
+         ep->ksources_refs > 0 ||
+         ep->async_inflight_refs > 0 ||
+         ep->compq_head != 0;
+}
+
+// Return non-zero if any current or future event source (CAP_N, CAP_GRANT_W,
+// epoch-attached kernel source, or in-flight/completed AsyncCall) can wake an
+// IPC_RECV_EVENTS_ONLY receiver on ep. Caller must hold ep->lock.
+static int
+ep_has_potential_events_locked(const struct ipc_endpoint *ep)
+{
+  return ep->cap_refs[CAP_BIT_N] > 0 ||
          ep->cap_refs[CAP_BIT_GRANT_W] > 0 ||
          ep->ksources_refs > 0 ||
          ep->async_inflight_refs > 0 ||
@@ -886,8 +901,10 @@ ep_wake_dead_queues(struct ipc_endpoint *ep, struct ipc_async_slot **dead_async_
       }
     }
   }
-  if(!ep_has_potential_producers_locked(ep) &&
-     ep->async_pending == 0 && ep->notify_pending == 0){
+  int no_sources = ep->recv_events_only
+                     ? !ep_has_potential_events_locked(ep)
+                     : !ep_has_potential_producers_locked(ep);
+  if(no_sources && ep->async_pending == 0 && ep->notify_pending == 0){
     struct proc *r = take_recv_waiter_locked(ep);
     if(r != 0){
       acquire(&r->lock);
@@ -1110,8 +1127,10 @@ ipc_close_slot(struct proc *p, int cap)
   if(rights & CAP_R){
     if(ep->receiver != p)
       panic("ipc_close_slot: CAP_R owner mismatch");
-    if(ep->recv_waiter == p)
+    if(ep->recv_waiter == p){
       ep->recv_waiter = 0;
+      ep->recv_events_only = 0;
+    }
     dead_epoch = ep->receiver_epoch;
     ep->receiver = 0;
     ep->receiver_epoch = 0;
@@ -1437,8 +1456,10 @@ ipc_proc_kill(struct proc *p, int pid)
          (p->state == BLOCKED_SEND || p->state == BLOCKED_RECV)){
         if(p->state == BLOCKED_SEND)
           sendq_remove(ep, p);
-        else if(ep->recv_waiter == p)
+        else if(ep->recv_waiter == p){
           ep->recv_waiter = 0;
+          ep->recv_events_only = 0;
+        }
         p->ipc_wait_ep = 0;
         p->ipc_ret = EIPC_INTR;
         p->state = RUNNABLE;
@@ -1572,9 +1593,10 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
   }
 
   // Fast path for one-way ipc_send (does not consume a server reply slot).
+  // Do not pop an IPC_RECV_EVENTS_ONLY waiter: enqueue onto ep->sendq instead.
   if(!is_call){
-    struct proc *srv = take_recv_waiter_locked(ep);
-    if(srv != 0){
+    if(ep->recv_waiter != 0 && !ep->recv_events_only){
+      struct proc *srv = take_recv_waiter_locked(ep);
       srv->ipc_buf = self->ipc_buf;
       acquire(&srv->lock);
       srv->ipc_wait_ep = 0;
@@ -1585,7 +1607,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
       wakeup_one_idle_cpu();
       return EIPC_OK;
     }
-  } else if(ep->recv_waiter != 0){
+  } else if(ep->recv_waiter != 0 && !ep->recv_events_only){
     // Fast path for ipc_call / ipc_call_grant: hand off directly to waiting receiver.
     struct proc *srv = ep->recv_waiter;
     lock_two_procs(self, srv);
@@ -1595,6 +1617,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
       return EIPC_INTR;
     }
     ep->recv_waiter = 0;
+    ep->recv_events_only = 0;
 
     uint64 rcvid = bind_reply_caller_locked(srv, self);
     self->ipc_ngrants = ngrants;
@@ -1667,15 +1690,16 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
 // IPI, and otherwise wakeup_one_idle_cpu() wakes an idle hart for handoff_peer.
 static int
 do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
-                  uint64 umsg_addr, struct proc *handoff_peer)
+                  uint64 umsg_addr, uint32 flags, struct proc *handoff_peer)
 {
-  if(umsg_addr == 0){
+  if(umsg_addr == 0 || (flags & ~IPC_RECV_EVENTS_ONLY) != 0){
     if(handoff_peer != 0){
       pop_off();
       wakeup_one_idle_cpu();
     }
     return EIPC_INVAL;
   }
+  int events_only = (flags & IPC_RECV_EVENTS_ONLY) != 0;
 
   acquire(&ep->lock);
   if(handoff_peer != 0)
@@ -1719,9 +1743,10 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     return EIPC_OK;
   }
 
-  // Priority 3: Dequeue the next live FIFO sender (sync proc or AsyncCall slot) from ep->sendq.
+  // Priority 3: Dequeue the next live FIFO sender (sync proc or AsyncCall slot)
+  // from ep->sendq, unless IPC_RECV_EVENTS_ONLY is filtering for events only.
   struct ipc_sq_node *node;
-  while((node = sendq_pop(ep)) != 0){
+  while(!events_only && (node = sendq_pop(ep)) != 0){
     if(node->is_async){
       struct ipc_async_slot *slot = (struct ipc_async_slot *)node->obj;
       acquire(&async_lock);
@@ -1787,9 +1812,12 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     return EIPC_OK;
   }
 
-  // Priority 4: If no active senders/notifiers, CAP_GRANT_W producer
-  // authorities, or kernel sources exist at all, return EOF/DEAD immediately.
-  if(!ep_has_potential_producers_locked(ep)){
+  // Priority 4: If no active producers (or no event sources under
+  // IPC_RECV_EVENTS_ONLY) exist at all, return EOF/DEAD immediately.
+  int has_sources = events_only
+                      ? ep_has_potential_events_locked(ep)
+                      : ep_has_potential_producers_locked(ep);
+  if(!has_sources){
     release(&ep->lock);
     if(handoff_peer != 0)
       wakeup_one_idle_cpu();
@@ -1810,6 +1838,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
   self->ipc_ret = EIPC_OK;
   self->state = BLOCKED_RECV;
   ep->recv_waiter = self;
+  ep->recv_events_only = events_only;
 
   release(&ep->lock);
   if(handoff_peer != 0)
@@ -1831,9 +1860,10 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
 }
 
 static int
-do_ipc_recv(struct proc *self, struct ipc_endpoint *ep, uint64 umsg_addr)
+do_ipc_recv(struct proc *self, struct ipc_endpoint *ep,
+            uint64 umsg_addr, uint32 flags)
 {
-  return do_ipc_recv_inner(self, ep, umsg_addr, 0);
+  return do_ipc_recv_inner(self, ep, umsg_addr, flags, 0);
 }
 
 // Core reply implementation.
@@ -1978,6 +2008,7 @@ ep_alloc(struct proc *self, uint32 init_rights)
   ep->receiver_epoch = 0;
   ep->receiver = 0;
   ep->recv_waiter = 0;
+  ep->recv_events_only = 0;
   ep->refcnt = 0;
   memset(ep->cap_refs, 0, sizeof(ep->cap_refs));
   ep->ksources_refs = 0;
@@ -2208,12 +2239,14 @@ sys_ipc_send(void)
 uint64
 sys_ipc_recv(void)
 {
-  int cap;
+  int cap, flags_int;
   uint64 umsg;
   argint(0, &cap);
   argaddr(1, &umsg);
+  argint(2, &flags_int);
 
-  if(umsg == 0)
+  uint32 flags = (uint32)flags_int;
+  if(umsg == 0 || (flags & ~IPC_RECV_EVENTS_ONLY) != 0)
     return EIPC_INVAL;
 
   struct proc *p = myproc();
@@ -2222,7 +2255,7 @@ sys_ipc_recv(void)
   if(rc < 0)
     return rc;
 
-  return do_ipc_recv(p, ep, umsg);
+  return do_ipc_recv(p, ep, umsg, flags);
 }
 
 uint64
@@ -2560,14 +2593,16 @@ sys_ipc_reply(void)
 uint64
 sys_ipc_reply_recv(void)
 {
-  int recv_cap;
+  int recv_cap, flags_int;
   uint64 rcvid, ureply, unext_req;
   argint(0, &recv_cap);
   argaddr(1, &rcvid);
   argaddr(2, &ureply);
   argaddr(3, &unext_req);
+  argint(4, &flags_int);
 
-  if(unext_req == 0)
+  uint32 flags = (uint32)flags_int;
+  if(unext_req == 0 || (flags & ~IPC_RECV_EVENTS_ONLY) != 0)
     return EIPC_INVAL;
 
   struct proc *self = myproc();
@@ -2588,7 +2623,7 @@ sys_ipc_reply_recv(void)
   }
 
   // Step 2: Immediately block/receive next incoming message on recv_cap.
-  return do_ipc_recv_inner(self, ep, unext_req, handoff_peer);
+  return do_ipc_recv_inner(self, ep, unext_req, flags, handoff_peer);
 }
 
 uint64
@@ -2821,7 +2856,8 @@ sys_ipc_acall(void)
     return err;
   }
 
-  struct proc *srv = take_recv_waiter_locked(target_ep);
+  struct proc *srv = (!target_ep->recv_events_only)
+                       ? take_recv_waiter_locked(target_ep) : 0;
   if(srv != 0){
     acquire(&async_lock);
     acquire(&srv->lock);
