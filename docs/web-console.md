@@ -53,7 +53,7 @@
 - **顶部静态体量摘要**：对照宏内核基线（`c4efc2f`）展示纯内核源码 `-23.6%`（`10,884 → 8,311 LOC`）、RV64 `.text -15.4%`（`44.0 KiB`）、LA64 `.text -15.0%`（`68.0 KiB`）与 `FS/驱动 0 残留 (8/8 门禁)`。
 - **中部双架构量化对比与实机测速**：展示 `xv6fs`、`ext2`、`FAT32` 与 `usertests -q` 的双架构加速比（`2.3×–5.5×`，见 [benchmark.md](benchmark.md)），并配备 **`当前实机运行 vfsbench`** 按钮——在 `MOD.B` 真实执行 `vfsbench` 并将本次实测 ticks 与壁钟耗时以博朗橙叠加标记在对比条上。
 - **底部微内核核心不变量一键验真（4 项真实测试芯片）**：点击后在 `MOD.B` 实机执行并实时解析 `PASS/FAIL`：
-  1. **`ipctest`**（14 项能力授权、单接收者代次与 `EIPC_TOPO` 死锁截断验证）
+  1. **`ipctest`**（17 项能力授权、命名表、`EIPC_TOPO` 死锁截断与 `AsyncCall` 非阻塞调用验证）
   2. **`svcrecovertest`**（全 7 服务 15 次崩溃重启与挂载/缓存洁净态幂等回归）
   3. **`fscktest`**（`ext2` / `FAT32` 脏位挂载自愈、已挂载拒绝与孤儿回收验证）
   4. **`dvmmaptest + pmemtest`**（普通用户进程非法 MMIO / 固定 DMA 页权限拒绝验证）
@@ -111,7 +111,7 @@
 
 ```text
 web/
-├── package.json                # Vite + React + TypeScript + xterm.js + ws + node-pty
+├── package.json                # Vite + React + TypeScript + xterm.js + ws
 ├── public/audio/               # 7 段离线中文讲解音频（cue_01..07.mp3）与 narration.json
 ├── server/
 │   ├── index.ts                # HTTP 静态托管 + WebSocket PTY 桥接 + 只读源码/基准 API
@@ -135,7 +135,7 @@ web/
 
 ### 2. 直接源自 `ours/src/` 的 5 项底层防坑约束
 1. **零轮询、零刷屏的真实 PID 追踪**：`Ctrl-P` 会直接触发内核 `procdump()` 打印到唯一串口，若定时轮询会严重污染 `MOD.B` 终端。因此仅在冷启动首个 `$ ` 就绪时捕获一次初始 8 进程 PID 表，此后**100% 事件驱动**解析 `init.c` 的确定性输出（`init: restarted <svc> (pid <N>)`、`init: <svc> crash loop detected, endpoint closed`、`init: starting sh`）实时更新 PID、重启计数与宿主机恢复毫秒耗时；`MOD.B` 底部仍保留 `Ctrl-P` 键帽供评委随时手动核对内核进程快照。
-2. **UART 128 B FIFO 与 `sh` `MAXPATH=128` 分块流控**：实测 `uartd` / `sh.c` 输入缓冲与行长为 `128 B`（`MAXPATH`）。`qemu-session.ts` 统一使用单飞命令队列，程序化下发指令按 `≤ 32 B / 10 ms` 分块流控并等待 `$ ` 提示符回执，严防并发下发或长命令溢出丢字节；`kill vfsd` 后明确等待 `init: restarted vfsd` → `init: starting sh` → 新 `$ ` 完整闭环再释放队列。
+2. **UART 缓冲与 `sh` `MAXPATH=512` 分块流控**：`uartd`（`RX_BUF_SZ = 1024 B`）、`consoled`（`INPUT_BUF_SIZE = 512 B`）与 `sh.c`（`MAXPATH = 512`）受限于串口 FIFO 与行缓冲容量。`qemu-session.ts` 统一使用单飞命令队列，程序化下发指令按 `24 B / 12 ms` 分块流控并等待精确 `$ ` 提示符回执，严防并发下发或长命令溢出丢字节；`kill vfsd` 后明确等待 `init: restarted vfsd` → `init: starting sh` → 新 `$ ` 完整闭环再释放队列。
 3. **严格适配 xv6 `sh.c` 真实词法与安全写文件**：`src/user/bin/sh.c` 仅支持 `symbols = "<|>&;()"` 与 `MAXARGS = 10`，**不支持 `&&`、`>>` 及引号去壳**（`echo "abc"` 会将双引号一并写入文件）。因此：
    - 命令拼接严格使用 `;` 或逐条顺序执行，绝不使用 `&&` 或外壳引号；
    - `fs-bridge.ts` 对文件名与路径白名单校验（`^[A-Za-z0-9._/-]+$`）杜绝命令注入；
