@@ -209,7 +209,7 @@ static int
 wait_restart_quiet(int old_pid)
 {
   for(int i = 0; i < VFSFULLWRITE_WAIT_ITERS; i++){
-    int pid = findpid("vfsd");
+    int pid = findsrvpid("vfsd");
     if(pid > 0 && pid != old_pid)
       return pid;
     pause(1);
@@ -393,7 +393,7 @@ run_round(int round)
   init_round_ctx(&rc, round);
   unlink(rc.file_path);
 
-  rc.old_pid = findpid("vfsd");
+  rc.old_pid = findsrvpid("vfsd");
   if(rc.old_pid <= 0)
     fail_live(&rc, "failed to find current vfsd");
 
@@ -435,7 +435,7 @@ run_round(int round)
   if(close(barrier_fd) < 0)
     fail_live(&rc, "VFS barrier close failed");
 
-  if(findpid("vfsd") != rc.old_pid)
+  if(findsrvpid("vfsd") != rc.old_pid)
     fail_live(&rc, "vfsd changed before kill");
 
   if(kill(rc.old_pid) < 0)

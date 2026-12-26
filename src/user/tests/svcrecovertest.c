@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 // Idempotent fault-injection and service crash-recovery verification suite.
-// Discovers live service PIDs dynamically via findpid() (no hardcoded PIDs),
+// Discovers live service PIDs dynamically via findsrvpid() (no hardcoded PIDs),
 // verifies that killing resident services (ext2d, fat32d, consoled, uartd,
 // virtio_diskd, xv6fsd, timerd) never crashes the kernel, vfsd, or unrelated
 // services, confirms init restarts each crashed service with a new PID, and
@@ -122,9 +122,9 @@ verify_stale_dir_fd(int fd, const char *msg)
 }
 
 static int
-must_findpid(const char *name)
+must_findsrvpid(const char *name)
 {
-  int pid = findpid(name);
+  int pid = findsrvpid(name);
   if(pid <= 0)
     fail("findpid failed");
   return pid;
@@ -134,7 +134,7 @@ static int
 wait_restart(const char *name, int old_pid)
 {
   for(int i = 0; i < 100; i++){
-    int pid = findpid(name);
+    int pid = findsrvpid(name);
     if(pid > 0 && pid != old_pid)
       return pid;
     pause(1);
@@ -229,7 +229,7 @@ test_ext2d_recovery(void)
   if(getdents(stale_dir_fd, dbuf, sizeof(dbuf)) <= 0)
     fail("pre-crash ext2 getdents failed");
 
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("kill ext2d failed");
 
@@ -323,7 +323,7 @@ test_fat32d_active_mount_recovery(void)
     fail("pre-crash fat32 getdents failed");
 
   // Crash fat32d while /fat is actively mounted.
-  int old_pid = must_findpid("fat32d");
+  int old_pid = must_findsrvpid("fat32d");
   if(kill(old_pid) < 0)
     fail("kill fat32d failed");
 
@@ -374,7 +374,7 @@ static int
 test_consoled_recovery(void)
 {
   printf("[3/9] testing consoled crash & restart... ");
-  int old_pid = must_findpid("consoled");
+  int old_pid = must_findsrvpid("consoled");
   if(kill(old_pid) < 0)
     fail("kill consoled failed");
   int new_pid = wait_restart("consoled", old_pid);
@@ -390,7 +390,7 @@ static int
 test_uartd_recovery(void)
 {
   printf("[4/9] testing uartd crash, IRQ release & restart... ");
-  int old_pid = must_findpid("uartd");
+  int old_pid = must_findsrvpid("uartd");
   if(kill(old_pid) < 0)
     fail("kill uartd failed");
   int new_pid = wait_restart("uartd", old_pid);
@@ -408,7 +408,7 @@ test_virtio_diskd_recovery(void)
   printf("[5/9] testing virtio_diskd crash, DMA quiesce & restart... ");
   if(mkdir("/mnt") < 0)
     fail("mkdir /mnt for virtio_diskd test failed");
-  int old_pid = must_findpid("virtio_diskd");
+  int old_pid = must_findsrvpid("virtio_diskd");
   if(kill(old_pid) < 0)
     fail("kill virtio_diskd failed");
   int new_pid = wait_restart("virtio_diskd", old_pid);
@@ -522,7 +522,7 @@ test_xv6fsd_recovery(void)
   if(ext2_fd < 0)
     fail("open ext2 file before xv6fsd crash failed");
 
-  int old_pid = must_findpid("xv6fsd");
+  int old_pid = must_findsrvpid("xv6fsd");
   if(kill(old_pid) < 0)
     fail("kill xv6fsd failed");
 
@@ -675,7 +675,7 @@ test_timerd_recovery(void)
   if(ipc_acall(tcap, rep_r, 0x71E0ULL, &areq, 0, 0) != EIPC_OK)
     fail("timerd pre-crash ipc_acall failed");
 
-  int old_pid = must_findpid("timerd");
+  int old_pid = must_findsrvpid("timerd");
   if(kill(old_pid) < 0)
     fail("kill timerd failed");
 
@@ -683,7 +683,7 @@ test_timerd_recovery(void)
   uint t0 = (uint)uptime();
   int new_pid = -1;
   while((uint)uptime() - t0 < 50U){
-    int pid = findpid("timerd");
+    int pid = findsrvpid("timerd");
     if(pid > 0 && pid != old_pid){
       new_pid = pid;
       break;
@@ -791,7 +791,7 @@ test_recovery_failure_rollback(void)
 
   // Ensure the ext2 recovery attempt fails in the staging phase after
   // FS_OP_MOUNT succeeded, and that the failed mount stays dead.
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("failure test: kill ext2d failed");
   (void)wait_restart("ext2d", old_pid);
@@ -828,7 +828,7 @@ test_recovery_failure_rollback(void)
 
   // Retry recovery after resource pressure is released; the same mount must
   // recover cleanly without confused half-initialized state.
-  int old_pid2 = must_findpid("ext2d");
+  int old_pid2 = must_findsrvpid("ext2d");
   if(kill(old_pid2) < 0)
     fail("failure test: second kill ext2d failed");
   int new_pid2 = wait_restart("ext2d", old_pid2);
@@ -957,7 +957,7 @@ test_plan_build_failure_rollback(void)
 
   // First crash must fail inside vfs_skel_plan_build after the first fresh
   // skeleton vnode allocation, and leave the mount dead.
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("plan failure test: kill ext2d failed");
   (void)wait_restart("ext2d", old_pid);
@@ -991,7 +991,7 @@ test_plan_build_failure_rollback(void)
   // Retry recovery with the fat32 mount still active. Success requires all M
   // VFS vnode slots (new root + M-1 fresh skeleton vnodes) and no leaks from
   // the failed staging attempt.
-  int old_pid2 = must_findpid("ext2d");
+  int old_pid2 = must_findsrvpid("ext2d");
   if(kill(old_pid2) < 0)
     fail("plan failure test: second kill ext2d failed");
   int new_pid2 = wait_restart("ext2d", old_pid2);
@@ -1066,12 +1066,12 @@ test_plan_build_failure_rollback(void)
 static int
 kill_ext2d_settled(void)
 {
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("kill ext2d failed");
   int new_pid = wait_restart("ext2d", old_pid);
   pause(2);
-  if(must_findpid("ext2d") != new_pid)
+  if(must_findsrvpid("ext2d") != new_pid)
     fail("restarted ext2d pid flapped before settling");
   return new_pid;
 }
@@ -1094,13 +1094,13 @@ test_delayed_restart_after_umount(void)
     fail("delayed RESTART test: mount ext2 failed");
   write_and_verify("/mnt/e_pre", "EXT2_DELAYED_OK");
 
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("delayed RESTART test: kill ext2d failed");
 
   int gone = 0;
   for(int i = 0; i < 30; i++){
-    if(findpid("ext2d") <= 0){
+    if(findsrvpid("ext2d") <= 0){
       gone = 1;
       break;
     }
@@ -1108,11 +1108,11 @@ test_delayed_restart_after_umount(void)
   }
   if(!gone)
     fail("delayed RESTART test: ext2d did not exit");
-  if(findpid("ext2d") > 0)
+  if(findsrvpid("ext2d") > 0)
     fail("delayed RESTART test: replacement spawned before explicit umount");
   if(umount("/mnt") < 0)
     fail("delayed RESTART test: explicit umount during backoff failed");
-  if(findpid("ext2d") > 0)
+  if(findsrvpid("ext2d") > 0)
     fail("delayed RESTART test: replacement spawned during explicit umount");
 
   int new_pid = wait_restart("ext2d", old_pid);
@@ -1209,8 +1209,8 @@ test_vfs_mount_getdents_and_concurrent_recovery(int *ext2_pid_io, int *blk_pid_i
     fail("[8b] mount ext2 for concurrent crash failed");
   write_and_verify("/mnt/conc_ok", "CONC_BLK_EXT2_OK_88");
 
-  int old_blk = must_findpid("virtio_diskd");
-  int old_ext2 = must_findpid("ext2d");
+  int old_blk = must_findsrvpid("virtio_diskd");
+  int old_ext2 = must_findsrvpid("ext2d");
   if(kill(old_blk) < 0 || kill(old_ext2) < 0)
     fail("[8b] concurrent kill virtio_diskd + ext2d failed");
 
@@ -1251,15 +1251,15 @@ verify_post_recovery_clean_state(int vfsd_pid, int ext2_pid, int fat32_pid,
 {
   printf("[9/9] verifying post-recovery clean state... ");
 
-  if(must_findpid("vfsd") != vfsd_pid)
+  if(must_findsrvpid("vfsd") != vfsd_pid)
     fail("vfsd pid changed unexpectedly across backend/driver crashes");
-  if(must_findpid("ext2d") != ext2_pid ||
-     must_findpid("fat32d") != fat32_pid ||
-     must_findpid("consoled") != consoled_pid ||
-     must_findpid("uartd") != uart_pid ||
-     must_findpid("virtio_diskd") != blk_pid ||
-     must_findpid("xv6fsd") != xv6_pid ||
-     must_findpid("timerd") != timerd_pid)
+  if(must_findsrvpid("ext2d") != ext2_pid ||
+     must_findsrvpid("fat32d") != fat32_pid ||
+     must_findsrvpid("consoled") != consoled_pid ||
+     must_findsrvpid("uartd") != uart_pid ||
+     must_findsrvpid("virtio_diskd") != blk_pid ||
+     must_findsrvpid("xv6fsd") != xv6_pid ||
+     must_findsrvpid("timerd") != timerd_pid)
     fail("restarted service pid flapped after recovery");
 
   const char *stale_paths[] = {
@@ -1301,7 +1301,7 @@ main(int argc, char *argv[])
   (void)argv;
   printf("=== svcrecovertest: start ===\n");
   cleanup_startup_probes();
-  int vfsd_pid = must_findpid("vfsd");
+  int vfsd_pid = must_findsrvpid("vfsd");
   int ext2_pid = test_ext2d_recovery();
   int fat32_pid = test_fat32d_active_mount_recovery();
   int consoled_pid = test_consoled_recovery();

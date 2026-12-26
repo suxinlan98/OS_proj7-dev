@@ -188,7 +188,13 @@ struct proc {
   int pid;                     // Process ID
   struct proc_priv priv;       // Write-once syscall, IRQ, and device privilege masks
   struct proc *frozen_owner;   // Owner (initproc or procd) in CREATED/FROZEN/EXEC_WIP
-  struct proc *dead_next;      // Intrusive link on pm dead_queue (protected by pm_lock)
+  struct proc *supervisor;     // Creator/reaper task (initproc or procd; 0 for initproc)
+  struct proc *dead_next;      // Intrusive link on supervisor's dead_queue (pm_lock)
+  struct ipc_endpoint *pm_ep;  // Per-supervisor exit notification endpoint (pm_lock)
+  uint64 pm_ep_gen;            // Bound receiver_epoch for pm_ep (pm_lock)
+  uint64 pm_notify_bit;        // Notification bitmask for pm_ep (pm_lock)
+  struct proc *dead_head;      // Head of exited children awaiting proc_reap (pm_lock)
+  struct proc *dead_tail;      // Tail of exited children awaiting proc_reap (pm_lock)
 
   // Per-process address-space lock serializing live user pagetable, sz,
   // devmaps[], and pmem_maps[] mutations/faults against cross-process copies.

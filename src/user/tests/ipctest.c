@@ -6,6 +6,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
@@ -59,6 +60,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
     int vcap = vfs_cap();
     int pcap = procd_cap();
     int tcap = timerd_cap();
+    int scap = srvd_cap();
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);
@@ -67,7 +69,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
       out_slots[i] = s;
     }
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == tcap)
+      if(s == vcap || s == pcap || s == tcap || s == scap)
         continue;
       int keep = 0;
       for(int i = 0; i < nspecs; i++){
@@ -2119,9 +2121,11 @@ run_exec_cap_probe(void)
   int vcap = ipc_cap_find(CAP_NAME_VFSD);
   int pcap = ipc_cap_find(CAP_NAME_PROCD);
   int tcap = ipc_cap_find(CAP_NAME_TIMERD);
+  int scap = ipc_cap_find(CAP_NAME_SRVD);
   if(vcap < 0 || vfs_cap() != vcap ||
      pcap < 0 || procd_cap() != pcap ||
-     tcap < 0 || timerd_cap() != tcap)
+     tcap < 0 || timerd_cap() != tcap ||
+     scap < 0 || srvd_cap() != scap)
     return 11;
 
   // Inherited CAP_R/CAP_GRANT_* from parent must still be absent after fork+execve.
@@ -2272,11 +2276,13 @@ test_cap_name_table_and_inheritance(void)
     int vcap = vfs_cap();
     int pcap = procd_cap();
     int tcap = timerd_cap();
+    int scap = srvd_cap();
     int anon_slot = -1;
     int anon_cnt = 0;
     char gname[NCAPNAME];
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == tcap || s == cli_w || s == cli_n)
+      if(s == vcap || s == pcap || s == tcap || s == scap ||
+         s == cli_w || s == cli_n)
         continue;
       if(ipc_cap_get_name(s, gname, sizeof(gname)) >= 0){
         anon_slot = s;
@@ -2952,7 +2958,7 @@ measure_free_pages_and_oom(int check_oom)
       int held[NOIPC];
       int nheld = 0;
       int saw_oom_nospace = 0;
-      for(int i = 0; i < NOIPC - 3; i++){
+      for(int i = 0; i < NOIPC - 4; i++){
         int c = ipc_ep_create();
         if(c == EIPC_NOSPACE){
           saw_oom_nospace = 1;
@@ -2977,7 +2983,7 @@ measure_free_pages_and_oom(int check_oom)
       // Once RAM is restored, dynamic chunk allocation immediately scales past chunk 0.
       int held[NOIPC];
       int nheld = 0;
-      for(int i = 0; i < NOIPC - 3; i++){
+      for(int i = 0; i < NOIPC - 4; i++){
         int c = ipc_ep_create();
         if(c < 0)
           exit(-106);
@@ -3125,7 +3131,7 @@ test_dynamic_ep_and_async_pools(void)
     int pid = fork();
     ASSERT_EQ(pid >= 0, 1, "dyn worker fork");
     if(pid == 0){
-      // Inherited vfs, procd, timerd, bar_w, srv_w (5 slots); 11 slots free!
+      // Inherited vfsd, procd, timerd, srvd, bar_w, srv_w (6 slots); 10 slots free!
       int rep_raw = ipc_ep_create();
       if(rep_raw < 0)
         exit(10);
@@ -3202,6 +3208,10 @@ test_dynamic_ep_and_async_pools(void)
         got += n;
       }
 
+      ipc_close(rep_r);
+      ipc_close(srv_w);
+      ipc_close(bar_w);
+
       // Verify all 9 extra dynamically allocated endpoints are live & functional, then close.
       for(int e = 0; e < DYN_EXTRA_EPS; e++){
         int r = ipc_cap_mint(extra_eps[e], CAP_R, 0);
@@ -3211,9 +3221,6 @@ test_dynamic_ep_and_async_pools(void)
           exit(90 + e);
       }
 
-      ipc_close(rep_r);
-      ipc_close(srv_w);
-      ipc_close(bar_w);
       exit(0);
     }
     wpids[w] = pid;
@@ -3659,9 +3666,9 @@ test_timerd_and_wait_nohang(void)
   int clean_pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, 0, 0);
   ASSERT_EQ(clean_pid >= 0, 1, "FORK_CLEAN_CAPS child for timerd cache reset");
   if(clean_pid == 0){
-    if(timerd_cap() != EIPC_NOENT)
+    if(timerd_cap() != EIPC_NOENT || srvd_cap() != EIPC_NOENT)
       exit(1);
-    if(pause(1) != -1)
+    if(pause(1) != -1 || findsrvpid("init") != -1)
       exit(2);
     exit(0);
   }

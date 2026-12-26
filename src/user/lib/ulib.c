@@ -7,6 +7,7 @@
 #include "include/fs_param.h"
 #include "kernel/include/ipc.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
@@ -20,10 +21,11 @@ char **environ;
 // Invalidated whenever ulib mutates fd 0 via open/close/dup/pipe.
 static int stdin_kind;
 
-// Per-image cached capability slots for vfsd, procd, and timerd (-1 = unresolved).
+// Per-image cached capability slots for vfsd, procd, timerd, and srvd (-1 = unresolved).
 static int cached_vfs_cap = -1;
 static int cached_procd_cap = -1;
 static int cached_timerd_cap = -1;
+static int cached_srvd_cap = -1;
 
 int
 vfs_cap(void)
@@ -59,6 +61,57 @@ timerd_cap(void)
   if(c >= 0)
     cached_timerd_cap = c;
   return c;
+}
+
+int
+srvd_cap(void)
+{
+  int c = cached_srvd_cap;
+  if(c >= 0)
+    return c;
+  c = ipc_cap_find(CAP_NAME_SRVD);
+  if(c >= 0)
+    cached_srvd_cap = c;
+  return c;
+}
+
+static int
+ulib_srv_call(const struct ipc_request_msg *req, struct ipc_reply_msg *resp)
+{
+  int c = srvd_cap();
+  if(c < 0)
+    return EIPC_NOENT;
+  int rc = ipc_call(c, req, resp);
+  if(rc == EIPC_INVAL || rc == EIPC_PERM){
+    int nc = ipc_cap_find(CAP_NAME_SRVD);
+    if(nc < 0){
+      cached_srvd_cap = -1;
+    } else if(nc != c){
+      cached_srvd_cap = nc;
+      rc = ipc_call(nc, req, resp);
+    }
+  }
+  return rc;
+}
+
+static int
+ulib_srv_call_grant(const struct ipc_request_msg *req, struct ipc_reply_msg *resp,
+                    const struct ipc_grant *grants, int ngrants)
+{
+  int c = srvd_cap();
+  if(c < 0)
+    return EIPC_NOENT;
+  int rc = ipc_call_grant(c, req, resp, grants, ngrants);
+  if(rc == EIPC_INVAL || rc == EIPC_PERM){
+    int nc = ipc_cap_find(CAP_NAME_SRVD);
+    if(nc < 0){
+      cached_srvd_cap = -1;
+    } else if(nc != c){
+      cached_srvd_cap = nc;
+      rc = ipc_call_grant(nc, req, resp, grants, ngrants);
+    }
+  }
+  return rc;
 }
 
 static int
@@ -170,6 +223,7 @@ proc_fork_cfg(int flags, int tier, const struct pm_cap_spec *caps, int ncaps)
       cached_vfs_cap = -1;
       cached_procd_cap = -1;
       cached_timerd_cap = -1;
+      cached_srvd_cap = -1;
       stdin_kind = 0;
     }
     return 0;
@@ -238,7 +292,7 @@ kill(int pid)
 }
 
 int
-findpid(const char *name)
+findsrvpid(const char *name)
 {
   if(name == 0)
     return -1;
@@ -248,13 +302,43 @@ findpid(const char *name)
   struct ipc_grant g;
   memset(&req, 0, sizeof(req));
   memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_FINDPID;
+  req.tag = SRV_OP_FINDPID;
 
   g.va = (uint64)name;
   g.len = PM_PROC_NAME_MAX;
   g.flags = IPC_GRANT_R;
 
-  if(ulib_pm_call_grant(&req, &resp, &g, 1) != EIPC_OK)
+  if(ulib_srv_call_grant(&req, &resp, &g, 1) != EIPC_OK)
+    return -1;
+  return resp.status;
+}
+
+int
+srvlist(struct pm_proc_info *out, int max_n)
+{
+  if(max_n < 0 || (max_n > 0 && out == 0))
+    return -1;
+  if((uint64)(uint32)max_n > 0xffffffffULL / sizeof(struct pm_proc_info))
+    return -1;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = SRV_OP_LIST;
+  req.data[0] = (uint64)(uint32)max_n;
+
+  int rc;
+  if(max_n == 0){
+    rc = ulib_srv_call(&req, &resp);
+  } else {
+    struct ipc_grant g;
+    g.va = (uint64)out;
+    g.len = (uint32)max_n * (uint32)sizeof(struct pm_proc_info);
+    g.flags = IPC_GRANT_W;
+    rc = ulib_srv_call_grant(&req, &resp, &g, 1);
+  }
+  if(rc != EIPC_OK)
     return -1;
   return resp.status;
 }

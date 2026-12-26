@@ -17,6 +17,7 @@
 #include "kernel/include/ipc.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -487,8 +488,11 @@ test_privilege_isolation(void)
   int pcap = procd_cap();
   if(pcap < 0 || pcap != ipc_cap_find(CAP_NAME_PROCD))
     fail("failed to resolve CAP_NAME_PROCD");
+  int scap = srvd_cap();
+  if(scap < 0 || scap != ipc_cap_find(CAP_NAME_SRVD))
+    fail("failed to resolve CAP_NAME_SRVD");
 
-  int pm_pid = findpid("procd");
+  int pm_pid = findsrvpid("procd");
   if(pm_pid <= 1)
     fail("failed to resolve live procd PID");
   if(kill(1) != -1 || kill(pm_pid) != -1)
@@ -557,22 +561,23 @@ test_privilege_isolation(void)
   if(ipc_notify(vcap, VFS_NOTIFY_CONSOLE_RX) != EIPC_PERM)
     fail("ordinary process allowed ipc_notify() on CAP_W-only CAP_NAME_VFSD");
 
-  // Spoofed PM_OP_REGISTER_SVC / PM_OP_PUBLISH_SVC without PM_BADGE_INIT must fail.
+  // Verify unknown/removed opcodes on procd and srvd are rejected cleanly.
   memset(&req, 0, sizeof(req));
   memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_REGISTER_SVC;
-  req.data[0] = getpid();
-  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != -1)
-    fail("spoofed PM_OP_REGISTER_SVC was not rejected");
+  req.tag = 99;
+  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != EIPC_INVAL)
+    fail("unknown PM opcode was not rejected with EIPC_INVAL");
+  if(ipc_call(scap, &req, &resp) != EIPC_OK || resp.status != EIPC_INVAL)
+    fail("unknown SRV opcode was not rejected with EIPC_INVAL");
+  if(ipc_notify(scap, 1ULL) != EIPC_PERM)
+    fail("ordinary process allowed ipc_notify() on CAP_W-only CAP_NAME_SRVD");
 
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_PUBLISH_SVC;
-  req.data[0] = getpid();
-  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != -1)
-    fail("spoofed PM_OP_PUBLISH_SVC was not rejected");
-
-  // Verify PM_OP_PROCLIST / proclist() directory query & /ps utility:
+  // Verify SRV_OP_FINDPID / SRV_OP_LIST (init) and PM_OP_PROCLIST (procd) separation:
+  if(findsrvpid(0) != -1 || findsrvpid("") != -1 ||
+     findsrvpid("no_such_svc") != -1 || findsrvpid("fdtest") != -1)
+    fail("findsrvpid() accepted invalid, missing, or user process name");
+  if(srvlist(0, -1) != -1 || srvlist(0, 4) != -1)
+    fail("srvlist() accepted invalid NULL/negative arguments");
   if(proclist(0, -1) != -1 || proclist(0, 4) != -1)
     fail("proclist() accepted invalid NULL/negative arguments");
 
@@ -588,9 +593,12 @@ test_privilege_isolation(void)
   if(ipc_call_grant(pcap, &req, &resp, &bad_g, 1) != EIPC_OK || resp.status != -1)
     fail("PM_OP_PROCLIST accepted undersized grant buffer");
 
-  int total_cnt = proclist(0, 0);
-  if(total_cnt < 11)
-    fail("proclist(0, 0) returned fewer than 11 active system/user tasks");
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = SRV_OP_LIST;
+  req.data[0] = 2;
+  if(ipc_call_grant(scap, &req, &resp, &bad_g, 1) != EIPC_OK || resp.status != -1)
+    fail("SRV_OP_LIST accepted undersized grant buffer");
 
   static const struct {
     const char *name;
@@ -609,8 +617,36 @@ test_privilege_isolation(void)
     { "timerd",       135, 1 },
   };
 
+  int svc_cnt = srvlist(0, 0);
+  if(svc_cnt != 10)
+    fail("srvlist(0, 0) did not return all 10 resident system tasks");
+
+  static struct pm_proc_info slist[NPROC];
+  int nslist = srvlist(slist, NPROC);
+  if(nslist != 10)
+    fail("srvlist(slist, NPROC) did not return 10 entries");
+
+  uint svc_seen_mask = 0;
+  for(int i = 0; i < nslist; i++){
+    if(i > 0 && slist[i - 1].pid >= slist[i].pid)
+      fail("srvlist() output not strictly sorted by ascending PID");
+    if((slist[i].flags & PM_INFO_SVC) == 0 || slist[i].state != PM_STATE_LIVE)
+      fail("srvlist() entry missing PM_INFO_SVC or PM_STATE_LIVE");
+    for(uint s = 0; s < sizeof(expected_svcs) / sizeof(expected_svcs[0]); s++){
+      if(strcmp(slist[i].name, expected_svcs[s].name) == 0){
+        if(slist[i].tier != expected_svcs[s].tier ||
+           slist[i].ppid != expected_svcs[s].ppid ||
+           slist[i].pid != findsrvpid(expected_svcs[s].name))
+          fail("service directory entry in srvlist() mismatch");
+        svc_seen_mask |= (1U << s);
+      }
+    }
+  }
+  if(svc_seen_mask != ((1U << 10) - 1U))
+    fail("srvlist() missing expected resident services");
+
   // Spawn a tiered child that exits into PM_STATE_ZOMBIE before wait(), so
-  // proclist() verifies live services, self, and zombie tier/state tracking.
+  // proclist() verifies pure POSIX user processes (zero service entries!).
   int zchild = proc_fork_cfg(0, 37, 0, 0);
   if(zchild < 0)
     fail("proc_fork_cfg for proclist zombie check failed");
@@ -632,41 +668,31 @@ test_privilege_isolation(void)
       break;
     pause(1);
   }
-  if(nlist < 12)
-    fail("proclist(plist, NPROC) missing expected tasks");
+  if(nlist < 2)
+    fail("proclist(plist, NPROC) missing expected user tasks");
 
   int saw_self = 0, saw_zchild = 0;
-  uint svc_seen_mask = 0;
   for(int i = 0; i < nlist; i++){
     if(i > 0 && plist[i - 1].pid >= plist[i].pid)
       fail("proclist() output not strictly sorted by ascending PID");
+    if((plist[i].flags & PM_INFO_SVC) != 0 || plist[i].pid == 1)
+      fail("proclist() leaked supervisor/service entry into POSIX user table");
 
     if(plist[i].pid == getpid()){
-      if((plist[i].flags & PM_INFO_SVC) != 0 || plist[i].state != PM_STATE_LIVE)
-        fail("self entry in proclist() has wrong role or state");
+      if(plist[i].state != PM_STATE_LIVE)
+        fail("self entry in proclist() has wrong state");
       saw_self = 1;
     }
     if(plist[i].pid == zchild){
-      if((plist[i].flags & PM_INFO_SVC) != 0 ||
-         plist[i].ppid != getpid() ||
+      if(plist[i].ppid != getpid() ||
          plist[i].tier != 37 ||
          plist[i].state != PM_STATE_ZOMBIE)
         fail("zombie child entry in proclist() mismatch");
       saw_zchild = 1;
     }
-    for(uint s = 0; s < sizeof(expected_svcs) / sizeof(expected_svcs[0]); s++){
-      if(strcmp(plist[i].name, expected_svcs[s].name) == 0){
-        if((plist[i].flags & PM_INFO_SVC) == 0 ||
-           plist[i].tier != expected_svcs[s].tier ||
-           plist[i].ppid != expected_svcs[s].ppid ||
-           plist[i].pid != findpid(expected_svcs[s].name))
-          fail("service directory entry in proclist() mismatch");
-        svc_seen_mask |= (1U << s);
-      }
-    }
   }
-  if(!saw_self || !saw_zchild || svc_seen_mask != ((1U << 10) - 1U))
-    fail("proclist() missing self, zombie child, or resident services");
+  if(!saw_self || !saw_zchild)
+    fail("proclist() missing self or zombie child");
 
   int zst = -1;
   if(wait(&zst) != zchild || zst != 0)
@@ -676,6 +702,79 @@ test_privilege_isolation(void)
     if(plist[i].pid == zchild)
       fail("reaped zombie child still present in proclist()");
   }
+
+  // Anti-hijack check: a live POSIX user process exec'ing a binary named "ext2d"
+  // appears in proclist() as a user process, but MUST NEVER hijack findsrvpid("ext2d")!
+  int real_ext2_pid = findsrvpid("ext2d");
+  if(real_ext2_pid <= 1)
+    fail("findsrvpid(ext2d) failed before anti-hijack check");
+  unlink("/ext2d");
+  if(link("/cat", "/ext2d") != 0)
+    fail("link /cat to /ext2d failed");
+  int imp_in[2], imp_out[2];
+  if(pipe(imp_in) != 0 || pipe(imp_out) != 0){
+    unlink("/ext2d");
+    fail("pipe for ext2d anti-hijack check failed");
+  }
+  int imp_pid = fork();
+  if(imp_pid < 0){
+    unlink("/ext2d");
+    fail("fork for ext2d anti-hijack check failed");
+  }
+  if(imp_pid == 0){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    close(0);
+    if(dup(imp_in[0]) != 0)
+      exit(2);
+    close(imp_in[0]);
+    close(1);
+    if(dup(imp_out[1]) != 1)
+      exit(3);
+    close(imp_out[1]);
+    char *imp_argv[] = { "ext2d", 0 };
+    exec("/ext2d", imp_argv);
+    exit(4);
+  }
+  close(imp_in[0]);
+  close(imp_out[1]);
+  char imp_ch = 'Q', imp_echo = 0;
+  if(write(imp_in[1], &imp_ch, 1) != 1 ||
+     read(imp_out[0], &imp_echo, 1) != 1 ||
+     imp_echo != 'Q'){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    wait(0);
+    unlink("/ext2d");
+    fail("impostor /ext2d exec handshake failed");
+  }
+  if(findsrvpid("ext2d") != real_ext2_pid || findsrvpid("ext2d") == imp_pid){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    wait(0);
+    unlink("/ext2d");
+    fail("user process named ext2d hijacked findsrvpid(ext2d)!");
+  }
+  int saw_impostor = 0;
+  nlist = proclist(plist, NPROC);
+  for(int i = 0; i < nlist; i++){
+    if(plist[i].pid == imp_pid &&
+       strcmp(plist[i].name, "ext2d") == 0 &&
+       (plist[i].flags & PM_INFO_SVC) == 0){
+      saw_impostor = 1;
+      break;
+    }
+  }
+  close(imp_in[1]);
+  close(imp_out[0]);
+  int imp_st = -1;
+  if(wait(&imp_st) != imp_pid || imp_st != 0){
+    unlink("/ext2d");
+    fail("impostor /ext2d did not exit cleanly");
+  }
+  unlink("/ext2d");
+  if(!saw_impostor)
+    fail("impostor user process named ext2d missing from proclist()");
 
   int ps_pipe[2];
   if(pipe(ps_pipe) < 0)

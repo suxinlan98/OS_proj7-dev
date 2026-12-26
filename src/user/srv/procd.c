@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 // User-space Process Manager daemon (procd, topology tier 105):
-// Owns the user-space process table, parent-child tree, orphan reparenting,
-// wait()/kill()/findpid(), atomic FROZEN task assembly (fork / proc_fork_cfg),
-// and Linux point_of_no_return streaming ELF64 execution, driving vfsd (tier 110)
-// strictly downward via non-blocking ipc_acall / ipc_areap.
+// Owns the POSIX user-space process table, parent-child tree, orphan reparenting,
+// wait()/wait_nohang()/kill()/proclist(), atomic FROZEN task assembly
+// (fork / proc_fork_cfg), and Linux point_of_no_return streaming ELF64 execution,
+// driving vfsd (tier 110) strictly downward via non-blocking ipc_acall / ipc_areap.
 //
 
 #include "kernel/include/types.h"
@@ -43,7 +43,6 @@ struct pm_proc {
   int            pid;
   int            ppid;
   int            tier;
-  int            is_svc;
   int            aborted_frozen;
   int            exit_vfs_sent;
   int            exit_pending;
@@ -416,12 +415,6 @@ pm_begin_exit(struct pm_proc *pp, int exit_code)
   }
   if(woke_init_zombie)
     pm_try_wake_waiter(1);
-
-  if(pp->is_svc){
-    pp->state = PM_P_ZOMBIE;
-    pm_try_wake_waiter(pp->ppid);
-    return;
-  }
 
   pp->state = PM_P_EXITING_VFS;
   pp->exit_vfs_sent = 0;
@@ -1145,7 +1138,6 @@ handle_fork(const struct ipc_request_msg *req)
   child->pid = cpid;
   child->ppid = parent->pid;
   child->tier = (tier > PROC_TIER_FREE) ? tier : parent->tier;
-  child->is_svc = 0;
   pm_strcopy(child->name, parent->name, PM_PROC_NAME_MAX);
 
   a->rcvid = req->rcvid;
@@ -1320,76 +1312,6 @@ handle_kill(const struct ipc_request_msg *req)
 }
 
 static int
-handle_findpid(const struct ipc_request_msg *req)
-{
-  procd_drain_exits();
-
-  char name[PM_PROC_NAME_MAX];
-  if(extract_cstr_grant(req, 0, name, sizeof(name)) < 0 || name[0] == '\0')
-    return -1;
-
-  for(int i = 0; i < NPROC; i++){
-    if(procs[i].state == PM_P_LIVE &&
-       !procs[i].exit_pending &&
-       procs[i].name[0] != '\0' &&
-       pm_strncmp(procs[i].name, name, PM_PROC_NAME_MAX) == 0)
-      return procs[i].pid;
-  }
-  return -1;
-}
-
-static int
-handle_register_svc(const struct ipc_request_msg *req)
-{
-  if(req->badge != PM_BADGE_INIT)
-    return -1;
-
-  procd_drain_exits();
-
-  int svc_pid = (int)req->data[0];
-  int svc_tier = (int)req->data[1];
-  if(svc_pid <= 1 || svc_pid == pm_self_pid ||
-     svc_tier < PROC_TIER_FREE || svc_tier > PROC_TIER_MAX)
-    return -1;
-
-  struct pm_proc *pp = find_pm_proc(svc_pid);
-  if(pp == 0){
-    pp = alloc_pm_proc(PM_P_LIVE);
-    if(pp == 0)
-      return -1;
-  } else {
-    memset(pp, 0, sizeof(*pp));
-    pp->state = PM_P_LIVE;
-  }
-  pp->pid = svc_pid;
-  pp->ppid = 1;
-  pp->tier = svc_tier;
-  pp->is_svc = 1;
-  pp->name[0] = '\0';
-  return 0;
-}
-
-static int
-handle_publish_svc(const struct ipc_request_msg *req)
-{
-  if(req->badge != PM_BADGE_INIT)
-    return -1;
-
-  procd_drain_exits();
-
-  int svc_pid = (int)req->data[0];
-  char name[PM_PROC_NAME_MAX];
-  if(extract_cstr_grant(req, 0, name, sizeof(name)) < 0 || name[0] == '\0')
-    return -1;
-
-  struct pm_proc *pp = find_pm_proc(svc_pid);
-  if(pp == 0 || pp->state != PM_P_LIVE || !pp->is_svc)
-    return -1;
-  pm_strcopy(pp->name, name, PM_PROC_NAME_MAX);
-  return 0;
-}
-
-static int
 handle_proclist(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   procd_drain_exits();
@@ -1408,7 +1330,7 @@ handle_proclist(const struct ipc_request_msg *req, uint64 *d0_out)
   for(int i = 0; i < NPROC; i++){
     struct pm_proc *c = &procs[i];
     if(c->state == PM_P_UNUSED || c->state == PM_P_FORKING ||
-       c->aborted_frozen || (c->is_svc && c->name[0] == '\0'))
+       c->aborted_frozen || c->pid == 1)
       continue;
 
     uint16 st = PM_STATE_LIVE;
@@ -1425,7 +1347,7 @@ handle_proclist(const struct ipc_request_msg *req, uint64 *d0_out)
     info.ppid = c->ppid;
     info.tier = c->tier;
     info.state = st;
-    info.flags = c->is_svc ? PM_INFO_SVC : 0;
+    info.flags = 0;
     pm_strcopy(info.name, c->name, PM_PROC_NAME_MAX);
 
     int pos = total++;
@@ -1474,15 +1396,6 @@ pm_dispatch_request(const struct ipc_request_msg *req)
   case PM_OP_KILL:
     status = handle_kill(req);
     break;
-  case PM_OP_FINDPID:
-    status = handle_findpid(req);
-    break;
-  case PM_OP_REGISTER_SVC:
-    status = handle_register_svc(req);
-    break;
-  case PM_OP_PUBLISH_SVC:
-    status = handle_publish_svc(req);
-    break;
   case PM_OP_PROCLIST:
     status = handle_proclist(req, &d0);
     break;
@@ -1509,23 +1422,15 @@ main(void)
 
   pm_self_pid = getpid();
 
-  // Seed PID 1 (init) and procd itself as non-killable system anchors.
+  // Seed PID 1 (init) solely as the parent anchor for /sh and reparented user orphans.
   struct pm_proc *init_p = alloc_pm_proc(PM_P_LIVE);
-  struct pm_proc *self_p = alloc_pm_proc(PM_P_LIVE);
-  if(init_p == 0 || self_p == 0)
+  if(init_p == 0)
     exit(1);
 
   init_p->pid = 1;
   init_p->ppid = 0;
   init_p->tier = PROC_TIER_FREE;
-  init_p->is_svc = 1;
   pm_strcopy(init_p->name, "init", PM_PROC_NAME_MAX);
-
-  self_p->pid = pm_self_pid;
-  self_p->ppid = 1;
-  self_p->tier = 105;
-  self_p->is_svc = 1;
-  pm_strcopy(self_p->name, "procd", PM_PROC_NAME_MAX);
 
   procd_drain_exits();
 

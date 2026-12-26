@@ -15,17 +15,17 @@
 
 ## 二、总体分层与当前拓扑
 
-当前系统已完成 **单根监管进程引导（内核仅装载 PID 1 `init`，9 个核心服务 CPIO 归档完全迁入 `init` 用户态冷启动装载）、双架构 COW、能力化纯 IPC（含 `CAP_N` 正交异步通知、`CAP_GRANT_R/W` 分权、随调用内存授权、`FROZEN` 预启动具名能力注入 `ipc_cap_grant`、合并 `ipc_reply_recv` 循环与非阻塞 `ipc_acall` / `ipc_areap`）、统一每进程特权描述符（`struct proc_priv`：64 位 `syscall_mask` 系统调用入口门控 + `irq_mask` + `dev_mask`，经 `init` `proc_set_priv` 预启动一次性独占委派）门控的中断路由、单目标时钟截止期通知与用户态定时器多路复用服务（`SYS_timer_ctl` + `timerd` 叶子层 tier 135 动态 OOM 安全最小堆）、用户态 MMIO 映射与固定物理内存（`pmem`）及双架构确定性硬件 DMA 静默、独立用户态进程管理服务（`procd`，含进程树、`fork` / `proc_fork_cfg`、`wait` / `wait_nohang`、`kill`、`findpid`、`INIT_NOTIFY_CHILD_EXIT` 门铃与基于 Linux `point_of_no_return` 原地重置语义的流式 ELF64 装载）、全功能用户态 `vfsd`（FD / 管道 / 挂载表 / 树形 `dcache` 与 `vnode` 缓存 / 命名空间）、串口/终端分层（`uartd` 中断驱动收发 + `consoled` 行规程）、无缓存 VirtIO 块驱动（`virtio_diskd`）、三大独立文件系统服务（`xv6fsd` / `ext2d` / `fat32d` + 用户态 `bcache` 库），以及纯事件驱动 `init` 运行期常驻服务监管、异步 `SVC_PROBING` 探活、崩溃退避自愈与非根卷事务式自动恢复**。内核中所有文件系统、块缓存、VFS、常规驱动、CPIO 引导归档解析、`exec.c`、`SYS_pause` 全表睡眠扫描以及向用户态发起的逆向同步回调（`proc_hook`、`exec_bind` 与 `ipc_kcall*`）已彻底清零，并通过 `check_repo.py` 全部 9 类内核 ELF 禁用符号门禁校验与双架构 `microkernel` 自动化回归套件。
+当前系统已完成 **单根监管进程引导（内核仅装载 PID 1 `init`，9 个核心服务 CPIO 归档完全迁入 `init` 用户态冷启动装载）、双架构 COW、能力化纯 IPC（含 `CAP_N` 正交异步通知、`CAP_GRANT_R/W` 分权、随调用内存授权、`FROZEN` 预启动具名能力注入 `ipc_cap_grant`、合并 `ipc_reply_recv` 循环与非阻塞 `ipc_acall` / `ipc_areap`）、统一每进程特权描述符（`struct proc_priv`：64 位 `syscall_mask` 系统调用入口门控 + `irq_mask` + `dev_mask`，经 `init` `proc_set_priv` 预启动一次性独占委派）门控的中断路由、单目标时钟截止期通知与用户态定时器多路复用服务（`SYS_timer_ctl` + `timerd` 叶子层 tier 135 动态 OOM 安全最小堆）、用户态 MMIO 映射与固定物理内存（`pmem`）及双架构确定性硬件 DMA 静默、按监管者隔离的双 `dead_queue` 退出投递（`init` 直接收割常驻服务、`procd` 专注 POSIX 用户进程管理：进程树、`fork` / `proc_fork_cfg`、`wait` / `wait_nohang`、`kill`、`proclist`、`INIT_NOTIFY_CHILD_EXIT` 门铃与基于 Linux `point_of_no_return` 原地重置语义的流式 ELF64 装载；常驻服务只读目录 `findsrvpid` / `srvlist` 由 `init` `CAP_NAME_SRVD` 权威提供）、全功能用户态 `vfsd`（动态 4 KiB 页分块池化 FD / 管道 / 挂载表 / 树形 `dcache` 与 `vnode` 缓存 / 命名空间）、串口/终端分层（`uartd` 中断驱动收发 + `consoled` 行规程）、零文件系统耦合无缓存 VirtIO 块驱动（`virtio_diskd` + 64 位 `BLK_SLICE_BADGE` 切片隔离）、三大独立文件系统服务（`xv6fsd` / `ext2d` / `fat32d` + 用户态 `bcache` 库），以及纯事件驱动 `init` 运行期常驻服务监管、异步 `SVC_PROBING` 探活、崩溃退避自愈与非根卷事务式自动恢复**。内核中所有文件系统、块缓存、VFS、常规驱动、CPIO 引导归档解析、`exec.c`、`SYS_pause` 全表睡眠扫描以及向用户态发起的逆向同步回调（`proc_hook`、`exec_bind` 与 `ipc_kcall*`）已彻底清零，并通过 `check_repo.py` 全部 9 类内核 ELF 禁用符号门禁校验与双架构 `microkernel` 自动化回归套件。
 
 ```mermaid
 flowchart TB
     subgraph Apps["用户态应用层 (ulib 将进程管理直连 procd、FD/命名空间/挂载直连 vfsd、延时直连 timerd)"]
-        INIT["init (PID 1，防 kill 保护，内嵌 9 服务 CPIO)\n纯事件驱动监管 (procd 退出门铃 + wait_nohang + timerd 异步退避)\nproc_create 冷任务 ELF64 装载与 proc_set_priv 最小权限注入 / 拉起 sh"]
+        INIT["init (PID 1，防 kill 保护，内嵌 9 服务 CPIO)\n纯事件驱动监管 (自身 dead_queue proc_reap + procd 退出门铃 + timerd 退避)\n只读服务目录 (CAP_NAME_SRVD: findsrvpid / srvlist) / 冷任务装载 / 拉起 sh"]
         USER["sh / mount / umount / fsck / usertests / fscktest / svcrecovertest / vfsrecovertest 等"]
     end
 
     subgraph Services["用户态常驻服务层 (NPROC_SVC 预留槽位，严格单向 DAG)"]
-        PROCD["procd (tier=105，防 kill 用户态 TCB)\n进程表与父子树 / fork+proc_fork_cfg 原子 FROZEN 装配\nwait+wait_nohang / kill / findpid / 流式 ELF64 point_of_no_return 装载"]
+        PROCD["procd (tier=105，防 kill 用户态 TCB，零服务表状态)\nPOSIX 用户进程表与父子树 / fork+proc_fork_cfg 原子 FROZEN 装配\nwait+wait_nohang / kill / proclist / 流式 ELF64 point_of_no_return 装载"]
         VFSD["vfsd (tier=110，零 procd 能力)\n每进程 FD 表与 cwd / 打开文件表 / 内存管道\n挂载表 (mtable) / 树形 dcache 与 vnode 缓存 / VFS_OP_PM_* 协同"]
         CONS["consoled (tier=120，零硬件特权)\n终端行规程 (回显 / 退格 / ^U / ^D / ^P)"]
         UART["uartd (tier=130，独占 UART0 硬件)\n16550A MMIO (dvmmap) + RX/TX 中断驱动与 4 KiB TX 环形缓冲"]
@@ -43,13 +43,15 @@ flowchart TB
         K_BOOT["单根进程自举 (userinit 装载唯一 PID 1 init ELF) + 无锁轮询 early_uart (早期打印与 panic)"]
     end
 
+    USER -->|"CAP_NAME_SRVD (SRV_BADGE_QUERY)"| INIT
     USER -->|"CAP_NAME_PROCD"| PROCD
     USER -->|"CAP_NAME_VFSD"| VFSD
     USER -->|"CAP_NAME_TIMERD"| TIMERD
+    K_PROC -.->|"非阻塞 PM_NOTIFY_EXIT (服务退出)"| INIT
     PROCD -.->|"异步 ipc_notify (CAP_NAME_INIT)"| INIT
     PROCD -->|"非阻塞 ipc_acall (VFS_BADGE_PM)"| VFSD
     PROCD -->|"fork_frozen / proc_* / ipc_cap_grant"| K_PROC
-    K_PROC -.->|"非阻塞 PM_NOTIFY_EXIT"| PROCD
+    K_PROC -.->|"非阻塞 PM_NOTIFY_EXIT (用户退出)"| PROCD
     TIMERD -->|"SYS_timer_ctl"| K_PROC
     K_PROC -.->|"非阻塞 TIMER_NOTIFY_TICK"| TIMERD
     VFSD -->|"同步 ipc_call"| CONS
@@ -59,15 +61,15 @@ flowchart TB
     VFSD -->|"统一 fs_abi (nlookup 契约)"| FAT32
     CONS -->|"同步 ipc_call"| UART
     UART -.->|"异步 ipc_notify (CAP_N)"| CONS
-    XV6FS -->|"BLK_VOL_XV6"| BLK
-    EXT2 -->|"BLK_VOL_EXT2"| BLK
-    FAT32 -->|"BLK_VOL_FAT32"| BLK
+    XV6FS -->|"BLK_SLICE_BADGE(0, FSSIZE)"| BLK
+    EXT2 -->|"BLK_SLICE_BADGE(FSSIZE, EXT2SIZE)"| BLK
+    FAT32 -->|"BLK_SLICE_BADGE(FAT32START, 0)"| BLK
     UART -->|"dvmmap / irq_*"| K_DEV
     BLK -->|"dvmmap / pmem_alloc / irq_*"| K_DEV
 ```
 
 - **严格单向依赖（DAG）与零向上内核回调（`EIPC_TOPO`）**：全系统形成严格无环偏序 `init / 用户应用 (tier 0..99) -> procd (tier 105) -> vfsd (tier 110) -> {consoled, xv6fsd, ext2d, fat32d} (tier 120) -> {uartd, virtio_diskd} (tier 130) -> timerd (tier 135) -> Kernel (TCB)`。上层服务向下层发起 IPC（其中 `procd -> vfsd` 全程采用非阻塞 `ipc_acall` / `ipc_areap` 投递盖有不可伪造 `VFS_BADGE_PM` 的 `VFS_OP_PM_*` 消息，永不阻塞于磁盘或 `vfsd`；`vfsd` 对 `procd` 零能力持有、零反向回调），下层及内核向上层**仅投递非阻塞异步通知位图**（`CAP_N` `ipc_notify` 及内核 `dead_queue` 的 `PM_NOTIFY_EXIT`、`timer_ctl` 的 `TIMER_NOTIFY_TICK`）；同时 `SYS_exit` 保持直接向下陷入内核（统一主动 `exit()` 与异常页错误 `kexit(-1)` 收尾路径，使 `tier 110..135` 服务退出时无需向上调用 `procd`）。拓扑层级唯一绑定在 `struct proc::topo_tier` 上并实行**预启动一次性写入锁定（Write-Once）与高低权限域硬隔离**：`0`（`PROC_TIER_FREE`）为未分层进程，`[1..99]`（`PROC_TIER_USER_MAX`）仅允许经 `procd` `proc_fork_cfg` 在子进程 `FROZEN` 预启动阶段一次性锁定，`[100..255]`（`PROC_TIER_SVC_MIN..PROC_TIER_MAX`）严格仅允许 `initproc`（PID 1）对预启动服务子进程（`CREATED` / `FROZEN`）一次性锁定（运行期禁止自定级或改级，从出生起保证 `child->tier >= parent->tier` 恒成立，彻底杜绝运行期自抬层级引发的逆向 `wait()` 环路）；任何 `caller->topo_tier >= ep->receiver->topo_tier` 的逆向/同层阻塞或异步调用 IPC 一律以 `EIPC_TOPO` 快速截断。
-- **最小权限能力装配、64 位 `syscall_mask` 入口门控与监管端点保活**：`/boot/init` 通过 `ipc_ep_create()` 私自保留 9 个纯控制面监管端点句柄（`CAP_GRANT_R | CAP_GRANT_W`，既不持 `CAP_R`，也不常驻持数据面 `CAP_W` / `CAP_N`），在服务崩溃时令 `ep->receiver` 立即清空返回 `EIPC_DEAD`，同时在零客户端窗口保持服务端点存活。内核将全部 44 个系统调用紧凑收敛至 `1..44` 并在 `syscall()` 分发入口统一按 `p->priv.syscall_mask` 执行 O(1) 位掩码门控（特权永远不跨 `fork_frozen` 继承，`SYSCALL_MASK_ROOT` / `proc_set_priv` 严格仅 `initproc` 持有且不可委派）：跨进程任务控制与装载原语（`SYSCALL_MASK_TASK`：`proc_create`、`fork_frozen`、`proc_resume`、`proc_abort`、`proc_kill`、`proc_set_tier`、`ipc_cap_grant`、`proc_vm_*`）仅 `initproc` 与 `procd` 持有，`dead_queue` 收割原语（`SYSCALL_MASK_PM`：`pm_bind`、`proc_reap`）仅 `procd` 独占持有，单目标时钟截止期控制原语（`SYSCALL_MASK_TIMER`：`timer_ctl`）仅 `timerd` 独占持有（退出时自动释放 `claimed_timer` 以支持 `timerd` 崩溃 0-tick 自愈），硬件 IRQ / MMIO / DMA 原语仅由对应驱动按需持有；普通非特权进程与纯软件服务（`consoled`、`*fsd`、`vfsd`）仅持有 `SYSCALL_MASK_BASE`（`sbrk`、`exit`、`getpid`、`uptime` 与纯端点 IPC；延时睡眠 `pause()` 统一由 `ulib` 通过 IPC 直连 `timerd`，进程目录与层级查询统一经 `procd` `PM_OP_PROCLIST` / `proclist()` 获取），其 `fork()` 与自定义能力派生创建 `proc_fork_cfg()` 统一由 `procd` 在服务端原子完成 `FROZEN` 克隆、定级、从调用方 `rcvid` 派生能力、`VFS_OP_PM_FORK` 与 `proc_resume`；普通用户进程跨 `fork()` 天然只继承连接 `procd`（`CAP_NAME_PROCD`）、`vfsd`（`CAP_NAME_VFSD`）与 `timerd`（`CAP_NAME_TIMERD`）的纯发送能力。
+- **最小权限能力装配、64 位 `syscall_mask` 入口门控与监管端点保活**：`/boot/init` 通过 `ipc_ep_create()` 私自保留 9 个纯控制面监管端点句柄（`CAP_GRANT_R | CAP_GRANT_W`，既不持 `CAP_R`，也不常驻持数据面 `CAP_W` / `CAP_N`），在服务崩溃时令 `ep->receiver` 立即清空返回 `EIPC_DEAD`，同时在零客户端窗口保持服务端点存活。内核将全部 44 个系统调用紧凑收敛至 `1..44` 并在 `syscall()` 分发入口统一按 `p->priv.syscall_mask` 执行 O(1) 位掩码门控（特权永远不跨 `fork_frozen` 继承，`SYSCALL_MASK_ROOT` / `proc_set_priv` 严格仅 `initproc` 持有且不可委派）：跨进程任务控制与装载原语（`SYSCALL_MASK_TASK`：`proc_create`、`fork_frozen`、`proc_resume`、`proc_abort`、`proc_kill`、`proc_set_tier`、`ipc_cap_grant`、`proc_vm_*`）仅 `initproc` 与 `procd` 持有，`dead_queue` 收割原语（`SYSCALL_MASK_PM`：`pm_bind`、`proc_reap`）仅 `initproc` 与单一委派的 `procd` 各自针对自身监管的每监管者 `dead_queue` 持有，单目标时钟截止期控制原语（`SYSCALL_MASK_TIMER`：`timer_ctl`）仅 `timerd` 独占持有（退出时自动释放 `claimed_timer` 以支持 `timerd` 崩溃 0-tick 自愈），硬件 IRQ / MMIO / DMA 原语仅由对应驱动按需持有；普通非特权进程与纯软件服务（`consoled`、`*fsd`、`vfsd`）仅持有 `SYSCALL_MASK_BASE`（`sbrk`、`exit`、`getpid`、`uptime` 与纯端点 IPC；延时睡眠 `pause()` 统一由 `ulib` 通过 IPC 直连 `timerd`，常驻服务查询经 `init` `SRV_OP_FINDPID` / `SRV_OP_LIST`（`findsrvpid()` / `srvlist()`）获取，POSIX 用户进程目录查询经 `procd` `PM_OP_PROCLIST` / `proclist()` 获取），其 `fork()` 与自定义能力派生创建 `proc_fork_cfg()` 统一由 `procd` 在服务端原子完成 `FROZEN` 克隆、定级、从调用方 `rcvid` 派生能力、`VFS_OP_PM_FORK` 与 `proc_resume`；普通用户进程跨 `fork()` 天然只继承连接 `procd`（`CAP_NAME_PROCD`）、`vfsd`（`CAP_NAME_VFSD`）、`timerd`（`CAP_NAME_TIMERD`）与 `init` 只读服务目录（`CAP_NAME_SRVD`，盖有 `SRV_BADGE_QUERY`）的 4 个纯发送能力。
 
 ---
 
@@ -104,7 +106,7 @@ flowchart TB
 - **固定物理内存原语（`pmem_alloc` / `pmem_free`）与正交设备独占授权**：内核 `pmem.c` 为纯固定物理内存子系统（零设备/DMA 耦合、零延迟隔离池），为持有 `SYSCALL_MASK_PMEM` 的受授权用户态进程分配清零且钉住的 4 KiB 物理 RAM 页，映射至独立高位虚拟窗口 `[DEV_DMA_BASE, DEV_DMA_TOP)`（每段映射后带未映射保护页，位于 `p->sz` 之上、`DEV_MMIO_BASE` 之下），与 `fork`（`uvmcopy`）、COW 及 `sbrk` 堆彻底隔离；`sys_pmem_free()` 与 `pmem_cleanup()` 在 `p->mm_lock` 保护下直接按 `do_free = 1` 立即解绑并归还物理页；显式向用户态返回剥离直接映射掩码后的每页纯总线物理地址（`hal_kva_to_bus_pa`），不假设跨页物理连续，由驱动显式构造 Scatter-Gather 描述符链。内核通过统一每进程特权描述符 `struct proc_priv`（`proc_set_priv(pid, &priv)` 一次性预启动委派正交的 `SYSCALL_MASK_DEV`、`SYSCALL_MASK_PMEM` 与 `dev_mask`，`SYSCALL_MASK_PMEM` 可独立于 `DEV_ID_BLK0` 授予且不污染 IPC 端点 `CAP`），将 `dvmmap`（`devmap_check_perm`）、`devinfo` 与 `pmem_alloc` / `pmem_free`（仅在 `syscall()` 入口按 `SYSCALL_MASK_PMEM` 门控）收紧至受授权进程，普通用户进程与其他服务在 `syscall()` 入口即直接拒绝（由 `dvmmaptest` / `pmemtest` 验证）。
 - **按设备确定性双架构硬件 DMA 静默与故障熔断（`hal_dev_quiesce_dma(dev_id)`）**：在进程退出/销毁（`kexit()` / `kproc_abort()` / `freeproc()`）释放任何进程物理内存（`pmem_cleanup` 与用户页表 `releaseproc_mem`）前，若 `p->priv.dev_mask != 0`，设备层 `devmap_exit_cleanup(p)` 先对每个持有的 `dev_id` 调用一次 `hal_dev_quiesce_dma(dev_id)` 并通过 `devmap_cleanup(p, pt)` 卸载 MMIO 映射——非 DMA 设备（`DEV_ID_UART0`）直接返回 `0`；`DEV_ID_BLK0` 在 RISC-V 上向 `VirtIO0` 状态寄存器写 `0` 并回读确认复位，在 LoongArch64 上通过静态 `PCI ECAM` 精确匹配第 `0` 个 VirtIO 块设备 PCI Function（`0x1af4:{0x1001,0x1042}`，不误伤总线上其他 VirtIO 外设）并清除 `PCI_COMMAND` 的 Bus Master 位（bit 2）后回读确认。若某个 `dev_id` 的硬件静默确认失败（`< 0`），`priv_release_locked` 在释放 `p->priv` 时将该 `(1U << dev_id)` 位永久保留在 `claimed_devs` 中，直接在设备授权层熔断故障硬件（拒绝后续任何进程重申领该设备），严防无 IOMMU 环境下故障设备被重启复用。
 - **架构无关无缓存块驱动（`virtio_diskd`）**：零架构条件编译，通过 `devinfo(DEV_ID_BLK0, ...)` 动态识别 RISC-V `VirtIO-MMIO v2` 或 LoongArch64 `VirtIO-PCI Modern` 传输层，结合 `dvmmap`、`pmem_alloc`、`VIRTIO0_IRQ`（`irq_ack` 后重检 `used` 环防丢中断）与 `rcvid` 延迟应答并发处理多路块读写，内部不设任何块缓存。
-- **基于能力 `badge` 的分区强隔离（`src/abi/blk_abi.h`）**：`init` 为三个文件系统服务分别派生盖有 `BLK_VOL_XV6`、`BLK_VOL_EXT2`、`BLK_VOL_FAT32` 不可伪造 `badge` 的发送能力；`virtio_diskd` 依据内核传入的 `req.badge` 强制执行分区起始扇区换算与容量越界拦截，并通过 `BLK_OP_INFO` 回报卷标识供挂载校验，使任一文件系统服务即使被攻破或逻辑出错也无法越界读写其他分区的磁盘块。
+- **基于 64 位能力 `badge` 的逻辑磁盘切片强隔离（`src/abi/blk_abi.h`）**：`init` 为三个文件系统服务分别派生盖有 `BLK_SLICE_BADGE(0, FSSIZE)`、`BLK_SLICE_BADGE(FSSIZE, EXT2SIZE)`、`BLK_SLICE_BADGE(FAT32START, 0)` 不可伪造 64 位切片 `badge` 的发送能力；`virtio_diskd` 与上层 `fs_param.h` 彻底解耦，仅依据内核传入的 `req.badge` 解码切片起始块与块数（`count == 0` 自动延伸至盘尾）并强制越界拦截，使任一文件系统服务即使被攻破或逻辑出错也无法越界读写其他切片的磁盘块。
 
 ### 6. 中断路由、MMIO 映射、串口/终端分层与驱动预授权启动
 - **三层中断解耦与默认拒绝独占授权**：纯软件 IPC（`ipc.c`）→ 中断路由与独占授权（`irq.c`）→ 双架构中断控制器 HAL（RISC-V PLIC / LoongArch64 LS7A APIC + EXTIOI）。中断管理拆分为正交原语（路由 `bind/unbind`、控制器开关 `enable/disable`、完成应答 `ack`）；`SYSCALL_MASK_IRQ` 与无锁 `proc_irq_authorized()` 对硬件中断实行默认拒绝，`UART0_IRQ` 与 `VIRTIO0_IRQ` 仅能由 `init` 通过 `proc_set_priv` 按全局独占位图 `claimed_irqs` 一次性授予对应驱动进程（`p->priv.irq_mask`），并在进程退出时先撤销硬件路由再释放独占位。
@@ -112,13 +114,13 @@ flowchart TB
 - **串口与终端分层 + `early_uart` 兜底**：`uartd` 独占 16550A MMIO 与 `UART0_IRQ`，内置 1 KiB RX 与 4 KiB TX 环形缓冲，提供永不阻塞的原始字节流收发（TX 缓冲满时立即返回 `UART_AGAIN` 并在排空至低水位后通过 `CONSOLE_NOTIFY_UART_TX` 异步唤醒上层）；`consoled` 零硬件特权，负责规范行规程及非阻塞输出透传（配合 `VFS_NOTIFY_CONSOLE_TX` 驱动 `vfsd` 的 `WAIT_CONSOLE_WRITE` 延迟应答队列，避免慢串口阻塞 `vfsd`）；内核仅保留无锁、仅发送的轮询 `early_uart` 用于开机早期打印与 `panic` 兜底。
 
 ### 7. `/boot/init` 运行期服务监管与诚实故障自愈
-- **用户态 TCB（`init` + `procd`）防杀保护与纯事件驱动 8 服务常驻监管**：内核 `kkill()` 与 `procd` 显式拒绝杀死 `initproc`（PID 1）及持有 `SYSCALL_MASK_PM` 的 `procd`（二者共同构成不可杀的用户态控制面 TCB，避免无持久后备存储的易失进程树伪造重建）；`/boot/init` 在运行期主循环中**仅阻塞于自身 `init_recv_cap` 的 `ipc_recv()`**（经 `procd` 的 `INIT_NOTIFY_CHILD_EXIT` 门铃配合非阻塞 `wait_nohang()` 收割全部退出服务、`/sh` 与孤儿僵尸进程，绝不阻塞于 `wait()` 或同步 `PING`，彻底移除辅助子进程 `sleep_and_reap()` 与内核自克隆分支 `kfork_frozen(0)`），按服务状态机追踪其余 8 个常驻服务（`timerd`、`uartd`、`consoled`、`virtio_diskd`、`xv6fsd`、`ext2d`、`fat32d`、`vfsd`），在预启动阶段通过 `PM_BADGE_INIT` 向 `procd` 注册服务生命周期，监测到任一服务异常退出时通过 `timerd` 异步调度退避（`timerd` 自身采用 0-tick 立即自愈并在恢复后自动重装挂起截止期，且瞬时 OOM 预启动失败仅 1-tick 重试而不误累加崩溃连击计数），冷启动重建后通过非阻塞 `ipc_acall` 异步 `SVC_PROBING` `PING` 探活（带超时保护），待 `PING` 握手成功后才通过 `PM_OP_PUBLISH_SVC` 对外发布就绪 PID。
+- **用户态 TCB（`init` + `procd`）防杀保护与纯事件驱动 9 服务常驻监管**：内核 `kkill()` 与 `procd` 显式拒绝杀死 `initproc`（PID 1）及持有 `SYSCALL_MASK_PM` 的 `procd`（二者共同构成不可杀的用户态控制面 TCB，避免无持久后备存储的易失进程树伪造重建）；内核按创建者维护每监管者独立退出队列（`p->supervisor->dead_head / dead_tail`），`/boot/init` 直接经 `pm_bind` + `proc_reap()` 收割自身 `proc_create()` 创建的常驻服务（零 `procd` 服务状态耦合），经 `procd` 的 `INIT_NOTIFY_CHILD_EXIT` 门铃配合非阻塞 `wait_nohang()` 收割 `/sh` 与孤儿用户僵尸进程，并在同一 `init_recv_cap` 事件循环中提供只读服务目录查询（`SRV_OP_FINDPID` / `SRV_OP_LIST`，彻底免疫用户进程同名伪装）；监测到任一可重启服务（`timerd`、`uartd`、`consoled`、`virtio_diskd`、`xv6fsd`、`ext2d`、`fat32d`、`vfsd`）异常退出时通过 `timerd` 异步调度退避（`timerd` 自身采用 0-tick 立即自愈并在恢复后自动重装挂起截止期，且瞬时 OOM 预启动失败仅 1-tick 重试而不误累加崩溃连击计数），冷启动重建后通过非阻塞 `ipc_acall` 异步 `SVC_PROBING` `PING` 探活（带超时保护），仅在 `PING` 握手成功后才将其置为 `SVC_READY` 对外可见。
 - **统一镜像/退出清理序与 Crash-Loop 退避熔断**：内核将“当前执行镜像级 IPC 状态清理”与“进程级能力表销毁”正交拆分为 `ipc_proc_clear_image(p)`（排空调用方 `ipc_acall`、唤醒 `BLOCKED_REPLY` 调用方、推进保留 `CAP_R` 的 `receiver_epoch`、归零代次级 `ksources_refs` 并解绑旧代次 IRQ/PM 通知源）和 `ipc_proc_close_caps(p)`——`proc_vm_reset()` 切换镜像时仅调前者（并拒绝持有 `dev_mask != 0` 的硬件驱动进程原地重置镜像），`kexit()` 先后组合两者再严格按 `irq_proc_exit` → `devmap_exit_cleanup`（按 `dev_id` 执行 `hal_dev_quiesce_dma`）→ `devmap_cleanup` → `pmem_cleanup` → `releaseproc_mem` → `priv_release_locked`（静默失败的设备位永久保留于 `claimed_devs` 熔断，同时清空 `p->priv` 防止 `freeproc` 对 `ZOMBIE` 重复静默）→ `dead_queue` 非阻塞 `PM_NOTIFY_EXIT` 回收全部内核资源（确保硬件 IRQ 停用与 DMA 静默严格先于物理页回收及释放 `claimed_irqs` / `claimed_devs` 独占位），零阻塞、零悬空 `rcvid`、零硬件资源泄漏。`init` 内置快速崩溃窗口检测（`SVC_RAPID_WINDOW_TICKS = 50`、`SVC_MAX_RAPID_RESTARTS = 5`）与线性退避；若服务陷入崩溃循环或重启失败，`init` 关闭其监管端点句柄并输出诊断，防止无限自旋。
 - **诚实故障恢复边界（绝不静默重放半截写操作）**：
   - 无持久会话状态的底层服务（`uartd`、`consoled`、`virtio_diskd`）在既有端点上透明自愈，内核保证重启前完成 IRQ 回收与硬件 DMA 静默；
   - 独立文件系统后端（`xv6fsd`、`ext2d`、`fat32d`）崩溃隔离互不影响（例如 `fat32d` 或 `xv6fsd` 崩溃期间其余已挂载卷保持正常服务）；当根卷后端 `xv6fsd` 自身崩溃并由 `init` 重启时，`vfsd` 通过挂载代次（`mnt->gen` / `vp->mnt_gen` / `vf->mnt_gen`）与后端 `FS_ERR_UNMOUNTED` 状态码按需原地重挂载 `/`（触发 WAL 重放与 `xv6_ireclaim()`，位于 `/` 的进程 `cwd` 与子挂载点父引用天然保持有效），同时将崩溃前的旧文件句柄、旧目录句柄与非根子目录 `cwd` 诚实置为失效并抑制跨代 `FS_OP_FORGET`；当已挂载的非根卷后端（`ext2d` / `fat32d`）自身崩溃并由 `init` 重启后，`init` 通过 `VFS_NOTIFY_EXT2_RESTART` / `VFS_NOTIFY_FAT32_RESTART` 通知 `vfsd` 走事务式原地自动重挂载（由磁盘脏位自动触发 `fsck` 回收崩溃遗留孤儿块/簇并迁移嵌套挂载骨架，遇资源不足则完整回滚并保持诚实故障态），同时使崩溃前的旧文件/目录句柄诚实失效而不伪造一致性；
   - `vfsd` 作为核心有状态 FD/命名空间服务，崩溃后旧端点会话立即向 `procd` 及在途客户端返回 `EIPC_DEAD`，新 `vfsd` 凭 `init` 新派生的递增 `CAP_W` `badge` 接管并触发根卷（`xv6fsd`）及后续重新挂载卷（`ext2d` / `fat32d`）的会话重置与孤儿空间回收，`init` 重建自身 `stdio` 并继续服务后续 `sh`，而已运行进程的旧 FD 按设计诚实失效。
-- **双架构自动化故障注入回归**：已将 `microkernel` / `loongarch_microkernel` 套件纳入顶层 `Makefile`、`tests/run_all.sh` 与 CI，串行覆盖 `ipctest`、`fdtest`、`constest`、`bcachetest`、`envtest`、`vfsrecovertest`、`svcrecovertest`（基于 `findpid` / `PM_OP_FINDPID` 动态定位服务 PID 并反复注入崩溃，验证全部 8 个可重启受监管常驻服务 `ext2d` / `fat32d` / `consoled` / `uartd` / `virtio_diskd` / `xv6fsd` / `timerd` / `vfsd` 的全链路隔离、非根卷自动重挂载/回滚与自愈）、`vfsinflight` 与 `vfsfullwrite`。
+- **双架构自动化故障注入回归**：已将 `microkernel` / `loongarch_microkernel` 套件纳入顶层 `Makefile`、`tests/run_all.sh` 与 CI，串行覆盖 `ipctest`、`fdtest`、`constest`、`bcachetest`、`envtest`、`vfsrecovertest`、`svcrecovertest`（基于 `findsrvpid` / `SRV_OP_FINDPID` 动态定位服务 PID 并反复注入崩溃，验证全部 8 个可重启受监管常驻服务 `ext2d` / `fat32d` / `consoled` / `uartd` / `virtio_diskd` / `xv6fsd` / `timerd` / `vfsd` 的全链路隔离、非根卷自动重挂载/回滚与自愈）、`vfsinflight` 与 `vfsfullwrite`。
 
 ### 8. 双架构底层基线、头文件分层与静态洁净门禁
 - **清晰的源码与参数边界**：跨层协议头统一归位至 `src/abi/*_abi.h`（严禁架构条件编译与硬件物理地址字面量），用户态文件系统类型与配额统一归位至 `src/include/`（`fs_param.h`、`fs.h`、`file.h`、`stat.h`、`fcntl.h`），内核自身资源配额收敛于 `src/kernel/include/param.h`；`src/Makefile` 在打包 `fs.img`、`services.cpio` 与根进程 `init` 镜像前自动对用户态 ELF 执行 `strip` 以控制磁盘与引导镜像体积。

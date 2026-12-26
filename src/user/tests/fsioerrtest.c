@@ -149,7 +149,7 @@ crash_loop_virtio_diskd(void)
   int kills = 0;
   int last_pid = -1;
   for(int t = 0; t < 120 && kills < 7; t++){
-    int p = findpid("virtio_diskd");
+    int p = findsrvpid("virtio_diskd");
     if(p > 0 && p != last_pid){
       if(kill(p) == 0){
         last_pid = p;
@@ -161,7 +161,7 @@ crash_loop_virtio_diskd(void)
 
   int absent = 0;
   for(int t = 0; t < 90 && absent < 15; t++){
-    if(findpid("virtio_diskd") <= 0)
+    if(findsrvpid("virtio_diskd") <= 0)
       absent++;
     else
       absent = 0;
