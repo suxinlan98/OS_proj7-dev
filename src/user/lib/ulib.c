@@ -185,14 +185,15 @@ fork(void)
   return proc_fork_cfg(0, PROC_TIER_FREE, 0, 0);
 }
 
-int
-wait(int *status)
+static int
+ulib_wait_flags(int *status, uint32 flags)
 {
   struct ipc_request_msg req;
   struct ipc_reply_msg resp;
   memset(&req, 0, sizeof(req));
   memset(&resp, 0, sizeof(resp));
   req.tag = PM_OP_WAIT;
+  req.data[0] = (uint64)flags;
 
   int rc;
   if(status != 0){
@@ -207,6 +208,18 @@ wait(int *status)
   if(rc != EIPC_OK)
     return -1;
   return resp.status;
+}
+
+int
+wait(int *status)
+{
+  return ulib_wait_flags(status, 0);
+}
+
+int
+wait_nohang(int *status)
+{
+  return ulib_wait_flags(status, PM_WAIT_NOHANG);
 }
 
 int

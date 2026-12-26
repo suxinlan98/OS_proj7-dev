@@ -1,8 +1,9 @@
-// init: Root capability supervisor (PID 1).
+// init: Non-blocking event-driven root capability supervisor (PID 1).
 // Cold-spawns and supervises the 9 resident microkernel services from a
 // declarative least-privilege manifest table, handles fault-isolated service
-// recovery with exponential backoff and crash-loop circuit breaking, and
-// maintains the interactive shell session.
+// recovery with async readiness probing, linear backoff, and crash-loop
+// circuit breaking, reaps exited/orphaned children via procd's exit doorbell
+// + wait_nohang(), and maintains the interactive shell session.
 
 #include "kernel/include/types.h"
 #include "include/stat.h"
@@ -37,6 +38,13 @@ enum svc_id {
   SVC_COUNT
 };
 
+enum svc_state {
+  SVC_CLOSED = 0,
+  SVC_DOWN,
+  SVC_PROBING,
+  SVC_READY,
+};
+
 #define SVC_BIT(id)              (1U << (id))
 #define SVC_MAX_TMPL_CAPS        5
 #define SVC_INT_BUFSZ            12
@@ -47,6 +55,7 @@ enum svc_id {
 //   -> vfsd (110)
 //      |-> consoled (120) -> uartd (130)
 //      \-> {xv6fsd, ext2d, fat32d} (120) -> virtio_diskd (130)
+//   -> timerd (135, leaf timer service callable from every tier 0..130)
 #define SVC_TIER_PROC            105
 #define SVC_TIER_VFS             110
 #define SVC_TIER_FS              120
@@ -54,11 +63,14 @@ enum svc_id {
 #define SVC_TIER_DRV             130
 #define SVC_TIER_TIMER           135
 
-#define SVC_RAPID_WINDOW_TICKS   50
+#define SVC_RAPID_WINDOW_TICKS   50U
 #define SVC_MAX_RAPID_RESTARTS   5
+#define SVC_PROBE_TIMEOUT_TICKS  50U
+#define INIT_TIMER_MAX_STEP      2U
 
 #define CAP_TMPL_OPT             (1U << 0) // omit if target endpoint was closed
 #define CAP_TMPL_VFS_EPOCH       (1U << 1) // stamp monotonic vfs_client_epoch badge
+#define CAP_TMPL_INIT_EP         (1U << 2) // grant from init_master_ep instead of svc_eps[]
 
 #define SVC_FLAG_GRANT_PM        (1U << 0) // grant SYSCALL_MASK_TASK | SYSCALL_MASK_PM + non-restartable TCB
 #define SVC_FLAG_PASS_DEV_ARG    (1U << 1) // pass decimal dev_id as argv[1]
@@ -97,10 +109,11 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .flags      = SVC_FLAG_GRANT_PM,
     .ping_op    = PM_OP_PING,
     .open_deps  = SVC_BIT(SVC_VFS),
-    .ncaps      = 2,
+    .ncaps      = 3,
     .caps       = {
-      { CAP_NAME_SELF, SVC_PROC, CAP_R, 0, 0 },
-      { CAP_NAME_VFSD, SVC_VFS,  CAP_W, 0, VFS_BADGE_PM },
+      { CAP_NAME_SELF, SVC_PROC, CAP_R, 0,                0 },
+      { CAP_NAME_VFSD, SVC_VFS,  CAP_W, 0,                VFS_BADGE_PM },
+      { CAP_NAME_INIT, 0,        CAP_N, CAP_TMPL_INIT_EP, 0 },
     },
   },
   [SVC_TIMER] = {
@@ -219,19 +232,66 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
 
 // Master endpoint capabilities retained privately by init for crash recovery.
 // Never inherited by sh or ordinary user processes.
-static int svc_eps[SVC_COUNT];
-static int svc_pids[SVC_COUNT];
-static uint svc_last_restart[SVC_COUNT];
-static int svc_crash_streak[SVC_COUNT];
-static int dev_irqs[NDEV_ID];
-static int procd_cli_cap = -1;
-static int timerd_cli_cap = -1;
-static int vfs_cli_cap = -1;
-static int sh_pid = -1;
-static uint sh_last_spawn;
-static uint64 vfs_client_epoch;
-static int init_stdio_ok;
-static char *sh_argv[] = { "sh", 0 };
+static int            svc_eps[SVC_COUNT];
+static int            svc_pids[SVC_COUNT];
+static enum svc_state svc_state[SVC_COUNT];
+static uint           svc_last_restart[SVC_COUNT];
+static int            svc_crash_streak[SVC_COUNT];
+static int            svc_has_due[SVC_COUNT];
+static uint           svc_due_tick[SVC_COUNT];
+static uint64         svc_probe_cookie[SVC_COUNT];
+static int            dev_irqs[NDEV_ID];
+
+static int            init_master_ep = -1;
+static int            init_recv_cap = -1;
+static int            procd_cli_cap = -1;
+static int            timerd_cli_cap = -1;
+static int            vfs_cli_cap = -1;
+
+static int            sh_pid = -1;
+static int            sh_ever_spawned;
+static uint           sh_last_spawn;
+static int            sh_has_due;
+static uint           sh_due_tick;
+
+static uint64         vfs_client_epoch;
+static uint64         init_cookie_seq;
+static int            timer_inflight_cnt;
+static int            timer_has_target;
+static uint           timer_target_tick;
+static uint64         timer_latest_cookie;
+static int            init_stdio_ok;
+static char          *sh_argv[] = { "sh", 0 };
+
+static inline int
+tick_reached(uint now, uint target)
+{
+  return (int)(now - target) >= 0;
+}
+
+static inline int
+tick_before(uint a, uint b)
+{
+  return (int)(a - b) < 0;
+}
+
+static uint64
+alloc_timer_cookie(void)
+{
+  uint64 seq = ++init_cookie_seq;
+  if(seq == 0)
+    seq = ++init_cookie_seq;
+  return (seq << 8);
+}
+
+static uint64
+alloc_probe_cookie(enum svc_id id)
+{
+  uint64 seq = ++init_cookie_seq;
+  if(seq == 0)
+    seq = ++init_cookie_seq;
+  return (seq << 8) | (((uint64)id & 0x7fULL) << 1) | 1ULL;
+}
 
 static void
 fmt_int(int val, char *buf)
@@ -252,10 +312,18 @@ fmt_int(int val, char *buf)
   buf[n] = '\0';
 }
 
+static int
+console_alive(void)
+{
+  return svc_eps[SVC_VFS] >= 0 && svc_state[SVC_VFS] == SVC_READY &&
+         svc_eps[SVC_CONSOLE] >= 0 && svc_state[SVC_CONSOLE] == SVC_READY &&
+         svc_eps[SVC_UART] >= 0 && svc_state[SVC_UART] == SVC_READY;
+}
+
 static void
 notify_vfs(uint64 bits)
 {
-  if(bits == 0 || svc_eps[SVC_VFS] < 0 || svc_pids[SVC_VFS] <= 0)
+  if(bits == 0 || svc_eps[SVC_VFS] < 0 || svc_state[SVC_VFS] != SVC_READY)
     return;
   int ncap = ipc_cap_mint(svc_eps[SVC_VFS], CAP_N, 0);
   if(ncap >= 0){
@@ -265,46 +333,90 @@ notify_vfs(uint64 bits)
 }
 
 static void
+close_svc_endpoint(enum svc_id id)
+{
+  int was_ready = (svc_state[id] == SVC_READY);
+  if(svc_eps[id] >= 0){
+    ipc_close(svc_eps[id]);
+    svc_eps[id] = -1;
+  }
+  svc_pids[id] = -1;
+  svc_state[id] = SVC_CLOSED;
+  svc_has_due[id] = 0;
+  svc_probe_cookie[id] = 0;
+  if(id == SVC_VFS)
+    init_stdio_ok = 0;
+  if(was_ready)
+    notify_vfs(svcs[id].down_notify);
+}
+
+static void
 note_child_exit(int wpid)
 {
   if(wpid <= 0)
     return;
   if(wpid == sh_pid){
     sh_pid = -1;
+    uint now = (uint)uptime();
+    if(sh_ever_spawned && (now - sh_last_spawn) < 2U){
+      sh_has_due = 1;
+      sh_due_tick = now + 2U;
+    } else {
+      sh_has_due = 0;
+    }
     return;
   }
+
   for(int i = 0; i < SVC_COUNT; i++){
     if(svc_pids[i] > 0 && svc_pids[i] == wpid){
+      int was_ready = (svc_state[i] == SVC_READY);
       svc_pids[i] = -1;
-      notify_vfs(svcs[i].down_notify);
+      svc_probe_cookie[i] = 0;
+      if(i == SVC_VFS)
+        init_stdio_ok = 0;
+      if(i == SVC_TIMER)
+        timer_has_target = 0;
+
+      if(svc_state[i] == SVC_CLOSED || svc_eps[i] < 0)
+        return;
+
+      svc_state[i] = SVC_DOWN;
+      if(was_ready)
+        notify_vfs(svcs[i].down_notify);
+
+      uint now = (uint)uptime();
+      if(svc_crash_streak[i] > 0 &&
+         (now - svc_last_restart[i]) < SVC_RAPID_WINDOW_TICKS){
+        svc_crash_streak[i]++;
+      } else {
+        svc_crash_streak[i] = 1;
+      }
+      svc_last_restart[i] = now;
+
+      if(i != SVC_TIMER &&
+         svc_crash_streak[i] > 1 &&
+         svc_crash_streak[i] <= SVC_MAX_RAPID_RESTARTS){
+        uint backoff = (uint)(svc_crash_streak[i] - 1) * 2U;
+        svc_has_due[i] = 1;
+        svc_due_tick[i] = now + backoff;
+      } else {
+        svc_has_due[i] = 0;
+      }
       return;
     }
   }
 }
 
-static void
-close_svc_endpoint(enum svc_id id)
+static int
+reap_all_zombies(void)
 {
-  if(svc_eps[id] >= 0){
-    ipc_close(svc_eps[id]);
-    svc_eps[id] = -1;
-  }
-  svc_pids[id] = -1;
-  notify_vfs(svcs[id].down_notify);
-}
-
-static void
-kill_and_reap_spawn(int pid)
-{
-  if(pid <= 0)
-    return;
-  kill(pid);
-  for(;;){
-    int wpid = wait((int *)0);
-    if(wpid < 0 || wpid == pid)
-      break;
+  int reaped = 0;
+  int wpid;
+  while((wpid = wait_nohang((int *)0)) > 0){
     note_child_exit(wpid);
+    reaped++;
   }
+  return reaped;
 }
 
 static int
@@ -359,7 +471,7 @@ call_service_ping(int cli_cap, uint64 ping_op)
 }
 
 static int
-ping_service(int master_ep, uint64 ping_op)
+ping_service_sync(int master_ep, uint64 ping_op)
 {
   int cli_cap = ipc_cap_mint(master_ep, CAP_W, 0);
   if(cli_cap < 0)
@@ -367,47 +479,6 @@ ping_service(int master_ep, uint64 ping_op)
   int rc = call_service_ping(cli_cap, ping_op);
   ipc_close(cli_cap);
   return rc;
-}
-
-// Sleep for `ticks` while continuing to reap any exiting service/user zombies.
-// Uses a short-lived helper from the reserved NPROC_SVC pool so init can still
-// drain orphaned user zombies even when NPROC_USER is 100% exhausted.
-static void
-sleep_and_reap(int ticks)
-{
-  if(ticks <= 0)
-    ticks = 1;
-  int timer_pid = fork_frozen(0, FORK_CLEAN_CAPS);
-  if(timer_pid == 0){
-    pause(ticks);
-    exit(0);
-  }
-  if(timer_pid < 0){
-    pause(ticks);
-    return;
-  }
-  if(pm_register_svc(timer_pid, PROC_TIER_FREE) < 0 ||
-     (svc_eps[SVC_TIMER] >= 0 &&
-      ipc_cap_grant(0, timer_pid, svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD) < 0) ||
-     proc_resume(timer_pid, 0) < 0){
-    (void)proc_abort(timer_pid);
-    pause(ticks);
-    return;
-  }
-  for(;;){
-    int wpid = wait((int *)0);
-    if(wpid < 0 || wpid == timer_pid)
-      break;
-    note_child_exit(wpid);
-  }
-}
-
-static int
-console_alive(void)
-{
-  return svc_eps[SVC_VFS] >= 0 && svc_pids[SVC_VFS] > 0 &&
-         svc_eps[SVC_CONSOLE] >= 0 && svc_pids[SVC_CONSOLE] > 0 &&
-         svc_eps[SVC_UART] >= 0 && svc_pids[SVC_UART] > 0;
 }
 
 static void
@@ -437,11 +508,11 @@ reopen_init_stdio(void)
 static int
 service_deps_open(enum svc_id id)
 {
-  if(svc_eps[id] < 0)
+  if(svc_eps[id] < 0 || svc_state[id] == SVC_CLOSED)
     return 0;
   uint32 mask = svcs[id].open_deps;
   for(int i = 0; i < SVC_COUNT; i++){
-    if((mask & SVC_BIT(i)) && svc_eps[i] < 0)
+    if((mask & SVC_BIT(i)) && (svc_eps[i] < 0 || svc_state[i] == SVC_CLOSED))
       return 0;
   }
   return 1;
@@ -452,7 +523,7 @@ service_deps_ready(enum svc_id id)
 {
   uint32 mask = svcs[id].ready_deps;
   for(int i = 0; i < SVC_COUNT; i++){
-    if((mask & SVC_BIT(i)) && svc_eps[i] >= 0 && svc_pids[i] <= 0)
+    if((mask & SVC_BIT(i)) && svc_eps[i] >= 0 && svc_state[i] != SVC_READY)
       return 0;
   }
   return 1;
@@ -462,14 +533,17 @@ static int
 has_pending_services(void)
 {
   for(int i = 0; i < SVC_COUNT; i++){
-    if(svc_eps[i] >= 0 && svc_pids[i] <= 0)
+    if(svc_eps[i] >= 0 && svc_state[i] != SVC_READY)
       return 1;
   }
   return 0;
 }
 
+// Cold-create, ELF-load, authorize, register, and resume one service process.
+// Returns child PID (> 0) on success, or -1 on pre-resume failure (rolling back
+// any CREATED task via proc_abort so zero zombie or capability state leaks).
 static int
-launch_service(enum svc_id id)
+spawn_service_process(enum svc_id id)
 {
   const struct svc_manifest *m = &svcs[id];
   if(!service_deps_open(id) || !init_archive_has(m->name))
@@ -534,7 +608,7 @@ launch_service(enum svc_id id)
 
   for(int i = 0; i < m->ncaps; i++){
     const struct svc_cap_tmpl *c = &m->caps[i];
-    int ep = svc_eps[c->ep_id];
+    int ep = (c->flags & CAP_TMPL_INIT_EP) ? init_master_ep : svc_eps[c->ep_id];
     if(ep < 0){
       if(c->flags & CAP_TMPL_OPT)
         continue;
@@ -558,96 +632,302 @@ launch_service(enum svc_id id)
     return -1;
   }
 
-  if(is_pm){
-    procd_cli_cap = ipc_cap_mint(svc_eps[id], CAP_W, PM_BADGE_INIT);
-    if(procd_cli_cap < 0 ||
-       ipc_cap_set_name(procd_cli_cap, CAP_NAME_PROCD) != EIPC_OK ||
-       call_service_ping(procd_cli_cap, m->ping_op) < 0)
-      return -1;
-  } else {
-    if(ping_service(svc_eps[id], m->ping_op) < 0 ||
-       pm_publish_svc(pid, m->name) < 0){
-      kill_and_reap_spawn(pid);
-      return -1;
-    }
-  }
-
-  svc_pids[id] = pid;
   return pid;
 }
 
-static void
-recover_one_service(enum svc_id id)
+static int
+handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
 {
+  if((uint)id >= SVC_COUNT || svc_state[id] != SVC_PROBING ||
+     svc_probe_cookie[id] == 0 || svc_probe_cookie[id] != done->cookie)
+    return 0;
+
+  svc_probe_cookie[id] = 0;
   const struct svc_manifest *m = &svcs[id];
-  if(svc_eps[id] < 0 || svc_pids[id] > 0 || (m->flags & SVC_FLAG_GRANT_PM))
-    return;
+  int pid = svc_pids[id];
 
-  if(!service_deps_open(id)){
-    close_svc_endpoint(id);
-    if(console_alive())
-      printf("init: failed to restart %s, endpoint closed\n", m->name);
-    return;
+  if(done->ipc_ret != EIPC_OK || done->reply.status != 0 ||
+     pm_publish_svc(pid, m->name) < 0){
+    if(pid > 0)
+      (void)proc_kill(pid);
+    svc_has_due[id] = 0;
+    return 1;
   }
 
-  if(!service_deps_ready(id))
-    return;
+  svc_state[id] = SVC_READY;
+  svc_has_due[id] = 0;
 
-  uint now = uptime();
-  if(svc_crash_streak[id] > 0 &&
-     (now - svc_last_restart[id]) < SVC_RAPID_WINDOW_TICKS){
-    svc_crash_streak[id]++;
-  } else {
-    svc_crash_streak[id] = 1;
-  }
-  svc_last_restart[id] = now;
+  if(id == SVC_TIMER)
+    timer_has_target = 0;
 
-  if(svc_crash_streak[id] > SVC_MAX_RAPID_RESTARTS){
-    close_svc_endpoint(id);
-    if(console_alive())
-      printf("init: %s crash loop detected, endpoint closed\n", m->name);
-    return;
-  }
-
-  if(svc_crash_streak[id] > 1)
-    sleep_and_reap((svc_crash_streak[id] - 1) * 2);
-
-  if(!service_deps_ready(id))
-    return;
-  if(!service_deps_open(id)){
-    close_svc_endpoint(id);
-    if(console_alive())
-      printf("init: failed to restart %s, endpoint closed\n", m->name);
-    return;
-  }
-
-  int npid = launch_service(id);
-  if(npid < 0)
-    return;
-
-  if(svc_pids[SVC_VFS] > 0){
+  if(svc_state[SVC_VFS] == SVC_READY){
     uint64 bits = m->restart_notify;
     if(id == SVC_BLK){
       for(int j = 0; j < SVC_COUNT; j++){
-        if((svcs[j].ready_deps & SVC_BIT(SVC_BLK)) && svc_pids[j] > 0)
+        if((svcs[j].ready_deps & SVC_BIT(SVC_BLK)) &&
+           svc_state[j] == SVC_READY)
           bits |= svcs[j].restart_notify;
       }
     }
     notify_vfs(bits);
   }
 
-  if(id == SVC_VFS ||
-     (!init_stdio_ok && (m->flags & SVC_FLAG_STDIO_DEP) && console_alive()))
+  if((id == SVC_VFS ||
+      (!init_stdio_ok && (m->flags & SVC_FLAG_STDIO_DEP))) &&
+     console_alive()){
     reopen_init_stdio();
+  }
 
   if(console_alive())
-    printf("init: restarted %s (pid %d)\n", m->name, npid);
+    printf("init: restarted %s (pid %d)\n", m->name, pid);
+
+  return 1;
+}
+
+static int
+drain_async_events(void)
+{
+  int progressed = 0;
+  struct ipc_async_done done[8];
+  int n;
+  while((n = ipc_areap(init_recv_cap, done, 8)) > 0){
+    for(int k = 0; k < n; k++){
+      uint64 cookie = done[k].cookie;
+      if((cookie & 1ULL) == 0){
+        if(timer_inflight_cnt > 0)
+          timer_inflight_cnt--;
+        if(timer_inflight_cnt == 0 || cookie == timer_latest_cookie)
+          timer_has_target = 0;
+        progressed = 1;
+      } else {
+        enum svc_id id = (enum svc_id)((cookie >> 1) & 0x7fULL);
+        if(handle_probe_done(id, &done[k]))
+          progressed = 1;
+      }
+    }
+  }
+  return progressed;
+}
+
+static int
+step_one_service(enum svc_id id)
+{
+  const struct svc_manifest *m = &svcs[id];
+  if(svc_eps[id] < 0 || svc_state[id] == SVC_CLOSED ||
+     svc_state[id] == SVC_READY || (m->flags & SVC_FLAG_GRANT_PM))
+    return 0;
+
+  uint now = (uint)uptime();
+
+  if(svc_state[id] == SVC_PROBING){
+    if(svc_has_due[id] && tick_reached(now, svc_due_tick[id])){
+      svc_probe_cookie[id] = 0;
+      svc_has_due[id] = 0;
+      if(svc_pids[id] > 0)
+        (void)proc_kill(svc_pids[id]);
+      return 1;
+    }
+    return 0;
+  }
+
+  if(!service_deps_open(id)){
+    close_svc_endpoint(id);
+    if(console_alive())
+      printf("init: failed to restart %s, endpoint closed\n", m->name);
+    return 1;
+  }
+
+  if(svc_crash_streak[id] > SVC_MAX_RAPID_RESTARTS){
+    close_svc_endpoint(id);
+    if(console_alive())
+      printf("init: %s crash loop detected, endpoint closed\n", m->name);
+    return 1;
+  }
+
+  if(!service_deps_ready(id))
+    return 0;
+
+  if(svc_has_due[id] && !tick_reached(now, svc_due_tick[id]))
+    return 0;
+
+  svc_has_due[id] = 0;
+  int pid = spawn_service_process(id);
+  if(pid < 0){
+    // Transient pre-resume failure (e.g. zero free pages): retry in 1 tick
+    // without incrementing svc_crash_streak so temporary OOM never trips
+    // the permanent crash-loop circuit breaker.
+    svc_has_due[id] = 1;
+    svc_due_tick[id] = (uint)uptime() + 1U;
+    return 0;
+  }
+
+  int probe_cap = ipc_cap_mint(svc_eps[id], CAP_W, 0);
+  if(probe_cap < 0){
+    (void)proc_kill(pid);
+    svc_pids[id] = pid;
+    svc_state[id] = SVC_PROBING;
+    svc_probe_cookie[id] = 0;
+    svc_has_due[id] = 0;
+    return 1;
+  }
+
+  uint64 cookie = alloc_probe_cookie(id);
+  struct ipc_request_msg preq;
+  memset(&preq, 0, sizeof(preq));
+  preq.tag = m->ping_op;
+  int arc = ipc_acall(probe_cap, init_recv_cap, cookie, &preq, 0, 0);
+  ipc_close(probe_cap);
+  if(arc != EIPC_OK){
+    (void)proc_kill(pid);
+    svc_pids[id] = pid;
+    svc_state[id] = SVC_PROBING;
+    svc_probe_cookie[id] = 0;
+    svc_has_due[id] = 0;
+    return 1;
+  }
+
+  svc_pids[id] = pid;
+  svc_state[id] = SVC_PROBING;
+  svc_probe_cookie[id] = cookie;
+  svc_has_due[id] = 1;
+  svc_due_tick[id] = (uint)uptime() + SVC_PROBE_TIMEOUT_TICKS;
+  return 1;
+}
+
+static int
+step_services(void)
+{
+  int progressed = 0;
+  for(int i = 0; i < SVC_COUNT; i++){
+    if(step_one_service((enum svc_id)i))
+      progressed = 1;
+  }
+  return progressed;
+}
+
+static int
+try_spawn_shell(void)
+{
+  if(sh_pid > 0 || has_pending_services() || !console_alive())
+    return 0;
+
+  uint now = (uint)uptime();
+  if(sh_has_due && !tick_reached(now, sh_due_tick))
+    return 0;
+
+  sh_has_due = 0;
+  if(!init_stdio_ok)
+    reopen_init_stdio();
+  if(console_alive())
+    printf("init: starting sh\n");
+  sh_last_spawn = (uint)uptime();
+  sh_ever_spawned = 1;
+
+  struct pm_cap_spec sh_caps[3] = {
+    { svc_eps[SVC_VFS],   CAP_W, 0, CAP_NAME_VFSD },
+    { svc_eps[SVC_PROC],  CAP_W, 0, CAP_NAME_PROCD },
+    { svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD },
+  };
+  int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 3);
+  if(pid < 0){
+    sh_has_due = 1;
+    sh_due_tick = (uint)uptime() + 2U;
+    return 0;
+  }
+  if(pid == 0){
+    char *sh_envp[] = { "PATH=.:/", 0 };
+    execve("/sh", sh_argv, sh_envp);
+    if(console_alive())
+      printf("init: exec sh failed\n");
+    exit(1);
+  }
+  sh_pid = pid;
+  return 1;
+}
+
+static int
+find_earliest_due(uint *due_out)
+{
+  int found = 0;
+  uint best = 0;
+
+  for(int i = 0; i < SVC_COUNT; i++){
+    if(svc_eps[i] >= 0 &&
+       (svc_state[i] == SVC_DOWN || svc_state[i] == SVC_PROBING) &&
+       svc_has_due[i]){
+      if(svc_state[i] == SVC_DOWN && !service_deps_ready((enum svc_id)i))
+        continue;
+      if(!found || tick_before(svc_due_tick[i], best)){
+        best = svc_due_tick[i];
+        found = 1;
+      }
+    }
+  }
+
+  if(sh_pid <= 0 && !has_pending_services() && console_alive() && sh_has_due){
+    if(!found || tick_before(sh_due_tick, best)){
+      best = sh_due_tick;
+      found = 1;
+    }
+  }
+
+  if(found && due_out)
+    *due_out = best;
+  return found;
+}
+
+// Schedule or shorten a non-blocking TIMER_OP_SLEEP onto init_recv_cap for
+// the earliest active backoff / probe-timeout / shell-cooldown deadline.
+// Returns 1 if a deadline already arrived while computing `now` so the caller
+// should immediately re-pump before blocking in ipc_recv().
+static int
+arm_supervisor_timer(void)
+{
+  uint earliest = 0;
+  if(!find_earliest_due(&earliest))
+    return 0;
+
+  uint now = (uint)uptime();
+  if(tick_reached(now, earliest))
+    return 1;
+
+  if(svc_state[SVC_TIMER] != SVC_READY || timerd_cli_cap < 0)
+    return 0;
+
+  uint rem = earliest - now;
+  uint delta = (rem > INIT_TIMER_MAX_STEP) ? INIT_TIMER_MAX_STEP : rem;
+  uint want_tick = now + delta;
+
+  if(timer_has_target){
+    if(!tick_before(want_tick, timer_target_tick) || timer_inflight_cnt >= 2)
+      return 0;
+  }
+
+  uint64 cookie = alloc_timer_cookie();
+  struct ipc_request_msg treq;
+  memset(&treq, 0, sizeof(treq));
+  treq.tag = TIMER_OP_SLEEP;
+  treq.data[0] = (uint64)delta;
+  if(ipc_acall(timerd_cli_cap, init_recv_cap, cookie, &treq, 0, 0) == EIPC_OK){
+    timer_inflight_cnt++;
+    timer_has_target = 1;
+    timer_target_tick = want_tick;
+    timer_latest_cookie = cookie;
+  }
+  return 0;
 }
 
 static int
 bootstrap_core_services(void)
 {
   if(init_archive_init() < 0)
+    return -1;
+
+  init_master_ep = ipc_ep_create();
+  if(init_master_ep < 0)
+    return -1;
+  init_recv_cap = ipc_cap_mint(init_master_ep, CAP_R, 0);
+  if(init_recv_cap < 0)
     return -1;
 
   for(int i = 0; i < SVC_COUNT; i++){
@@ -660,15 +940,36 @@ bootstrap_core_services(void)
     }
     svc_eps[i] = ipc_ep_create();
     svc_pids[i] = -1;
+    svc_state[i] = SVC_DOWN;
     svc_last_restart[i] = 0;
     svc_crash_streak[i] = 0;
+    svc_has_due[i] = 0;
+    svc_due_tick[i] = 0;
+    svc_probe_cookie[i] = 0;
     if(svc_eps[i] < 0)
       return -1;
   }
 
   for(int i = 0; i < SVC_COUNT; i++){
-    if(launch_service((enum svc_id)i) < 0)
+    const struct svc_manifest *m = &svcs[i];
+    int pid = spawn_service_process((enum svc_id)i);
+    if(pid < 0)
       return -1;
+
+    if(m->flags & SVC_FLAG_GRANT_PM){
+      procd_cli_cap = ipc_cap_mint(svc_eps[i], CAP_W, PM_BADGE_INIT);
+      if(procd_cli_cap < 0 ||
+         ipc_cap_set_name(procd_cli_cap, CAP_NAME_PROCD) != EIPC_OK ||
+         call_service_ping(procd_cli_cap, m->ping_op) < 0)
+        return -1;
+    } else {
+      if(ping_service_sync(svc_eps[i], m->ping_op) < 0 ||
+         pm_publish_svc(pid, m->name) < 0)
+        return -1;
+    }
+
+    svc_pids[i] = pid;
+    svc_state[i] = SVC_READY;
   }
 
   vfs_cli_cap = ipc_cap_mint(svc_eps[SVC_VFS], CAP_W, 0);
@@ -695,55 +996,34 @@ main(void)
   reopen_init_stdio();
 
   for(;;){
-    while(has_pending_services()){
-      for(int i = 0; i < SVC_COUNT; i++){
-        if(svc_eps[i] >= 0 && svc_pids[i] <= 0)
-          recover_one_service((enum svc_id)i);
-      }
-      if(has_pending_services())
-        sleep_and_reap(1);
+    for(;;){
+      int progressed = 0;
+      if(reap_all_zombies() > 0)
+        progressed = 1;
+      if(drain_async_events() > 0)
+        progressed = 1;
+      if(step_services() > 0)
+        progressed = 1;
+      if(try_spawn_shell() > 0)
+        progressed = 1;
+      if(!progressed)
+        break;
     }
 
-    if(sh_pid <= 0 && console_alive()){
-      uint now = uptime();
-      if(sh_last_spawn > 0 && (now - sh_last_spawn) < 2)
-        sleep_and_reap(2);
-      if(console_alive() && !has_pending_services()){
-        if(!init_stdio_ok)
-          reopen_init_stdio();
-        if(console_alive())
-          printf("init: starting sh\n");
-        sh_last_spawn = uptime();
-
-        struct pm_cap_spec sh_caps[3] = {
-          { svc_eps[SVC_VFS],   CAP_W, 0, CAP_NAME_VFSD },
-          { svc_eps[SVC_PROC],  CAP_W, 0, CAP_NAME_PROCD },
-          { svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD },
-        };
-        int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 3);
-        if(pid < 0){
-          sleep_and_reap(2);
-          continue;
-        }
-        if(pid == 0){
-          char *sh_envp[] = { "PATH=.:/", 0 };
-          execve("/sh", sh_argv, sh_envp);
-          if(console_alive())
-            printf("init: exec sh failed\n");
-          exit(1);
-        }
-        sh_pid = pid;
+    if(svc_state[SVC_TIMER] == SVC_DOWN && svc_eps[SVC_TIMER] >= 0){
+      uint t0 = (uint)uptime();
+      while((uint)uptime() == t0){
+        if(reap_all_zombies() > 0)
+          break;
       }
-    }
-
-    if(has_pending_services())
-      continue;
-
-    int wpid = wait((int *)0);
-    if(wpid < 0){
-      pause(10);
       continue;
     }
-    note_child_exit(wpid);
+
+    if(arm_supervisor_timer() > 0)
+      continue;
+
+    struct ipc_request_msg ev;
+    memset(&ev, 0, sizeof(ev));
+    (void)ipc_recv(init_recv_cap, &ev);
   }
 }

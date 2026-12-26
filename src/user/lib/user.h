@@ -22,6 +22,7 @@ int fork(void);
 int proc_fork_cfg(int flags, int tier, const struct pm_cap_spec *caps, int ncaps);
 int exit(int) __attribute__((noreturn));
 int wait(int*);
+int wait_nohang(int*);
 int pipe(int*);
 int write(int, const void*, int);
 int read(int, void*, int);

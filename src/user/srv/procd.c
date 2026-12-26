@@ -109,6 +109,7 @@ struct pm_exec_sess {
 
 static int                   pm_recv_cap = -1;
 static int                   pm_vfs_cap = -1;
+static int                   pm_init_notify_cap = -1;
 static int                   pm_self_pid;
 static struct ipc_loop       pm_loop;
 
@@ -356,10 +357,6 @@ pm_submit_vfs_exit_proc(struct pm_proc *pp)
 static void
 pm_try_wake_waiter(int ppid)
 {
-  struct pm_proc *parent = find_pm_proc(ppid);
-  if(parent == 0 || parent->state != PM_P_LIVE || parent->wait_rcvid == 0)
-    return;
-
   struct pm_proc *z = 0;
   for(int i = 0; i < NPROC; i++){
     if(procs[i].state == PM_P_ZOMBIE && procs[i].ppid == ppid){
@@ -368,6 +365,13 @@ pm_try_wake_waiter(int ppid)
     }
   }
   if(z == 0)
+    return;
+
+  if(ppid == 1 && pm_init_notify_cap >= 0)
+    (void)ipc_notify(pm_init_notify_cap, INIT_NOTIFY_CHILD_EXIT);
+
+  struct pm_proc *parent = find_pm_proc(ppid);
+  if(parent == 0 || parent->state != PM_P_LIVE || parent->wait_rcvid == 0)
     return;
 
   uint64 rcvid = parent->wait_rcvid;
@@ -1249,6 +1253,11 @@ handle_wait(const struct ipc_request_msg *req, uint64 *d0_out)
 {
   procd_drain_exits();
 
+  uint64 raw_flags = req->data[0];
+  if((raw_flags & ~(uint64)PM_WAIT_NOHANG) != 0)
+    return -1;
+  uint32 wflags = (uint32)raw_flags;
+
   struct pm_proc *parent = find_pm_proc(req->sender_pid);
   if(parent == 0 || parent->state != PM_P_LIVE ||
      parent->exit_pending || parent->wait_rcvid != 0)
@@ -1291,6 +1300,8 @@ handle_wait(const struct ipc_request_msg *req, uint64 *d0_out)
 
   if(!havekids)
     return -1;
+  if(wflags & PM_WAIT_NOHANG)
+    return 0;
 
   parent->wait_rcvid = req->rcvid;
   parent->wait_has_grant = has_grant;
@@ -1489,7 +1500,8 @@ main(void)
 {
   pm_recv_cap = ipc_cap_find(CAP_NAME_SELF);
   pm_vfs_cap = ipc_cap_find(CAP_NAME_VFSD);
-  if(pm_recv_cap < 0 || pm_vfs_cap < 0)
+  pm_init_notify_cap = ipc_cap_find(CAP_NAME_INIT);
+  if(pm_recv_cap < 0 || pm_vfs_cap < 0 || pm_init_notify_cap < 0)
     exit(1);
 
   if(pm_bind(pm_recv_cap, PM_NOTIFY_EXIT) != EIPC_OK)

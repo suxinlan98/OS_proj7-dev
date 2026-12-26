@@ -4,6 +4,13 @@
 // Process-local capability name inherited by user processes for procd
 #define CAP_NAME_PROCD        "procd"
 
+// Process-local capability name granted by init (PID 1) to procd for
+// non-blocking child-exit doorbell notifications (CAP_N)
+#define CAP_NAME_INIT         "init"
+
+// Notification bit sent by procd -> init whenever a ppid == 1 child enters PM_P_ZOMBIE
+#define INIT_NOTIFY_CHILD_EXIT (1ULL << 0)
+
 // Unforgeable badge stamped exclusively on init's CAP_W to procd for
 // supervisor service registration (PM_OP_REGISTER_SVC / PM_OP_PUBLISH_SVC)
 #define PM_BADGE_INIT         (1ULL << 62)
@@ -31,6 +38,9 @@
 #define PM_OP_REGISTER_SVC    7
 #define PM_OP_PUBLISH_SVC     8
 #define PM_OP_PROCLIST        9
+
+// Option flags for PM_OP_WAIT (req.data[0])
+#define PM_WAIT_NOHANG        (1U << 0)
 
 // Observable process states in struct pm_proc_info::state (PM_OP_PROCLIST)
 #define PM_STATE_LIVE         1U

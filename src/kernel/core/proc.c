@@ -569,24 +569,21 @@ growproc(int n)
   return 0;
 }
 
-// Clone either self (when rcvid == 0, e.g., init spawning sleep_and_reap) or
-// the synchronous BLOCKED_REPLY caller identified by rcvid (procd handling
-// PM_OP_FORK) into a new FROZEN task owned by self.
+// Clone the synchronous BLOCKED_REPLY caller identified by rcvid (procd
+// handling PM_OP_FORK) into a new FROZEN task owned by self.
 int
 kfork_frozen(uint64 rcvid, int flags)
 {
   struct proc *self = myproc();
   if(self == 0 || (self->priv.syscall_mask & SYSCALL_BIT(SYS_fork_frozen)) == 0)
     return -1;
-  if((flags & ~FORK_CLEAN_CAPS) != 0)
+  if(rcvid == 0 || (flags & ~FORK_CLEAN_CAPS) != 0)
     return -1;
 
-  struct proc *src = self;
+  struct proc *src = 0;
   uint64 gen = 0;
-  if(rcvid != 0){
-    if(ipc_resolve_sync_caller(self, rcvid, &src, &gen) != EIPC_OK)
-      return -1;
-  }
+  if(ipc_resolve_sync_caller(self, rcvid, &src, &gen) != EIPC_OK)
+    return -1;
 
   int copy_caps = (flags & FORK_CLEAN_CAPS) ? 0 : 1;
 
@@ -598,57 +595,25 @@ kfork_frozen(uint64 rcvid, int flags)
   // src / copying IPC capabilities.
   release(&np->lock);
 
-  int pinned_src = 0;
-  if(rcvid != 0){
-    lock_proc_pair(self, src);
-    if(src->state != BLOCKED_REPLY || src->ipc_replier != self ||
-       src->ipc_caller_gen != gen || src->killed){
-      unlock_proc_pair(self, src);
-      acquire(&np->lock);
-      freeproc(np);
-      release(&np->lock);
-      return -1;
-    }
-    *(np->trapframe) = *(src->trapframe);
-    src->ipc_grant_in_use++;
-    pinned_src = 1;
+  lock_proc_pair(self, src);
+  if(src->state != BLOCKED_REPLY || src->ipc_replier != self ||
+     src->ipc_caller_gen != gen || src->killed){
     unlock_proc_pair(self, src);
-  } else {
-    *(np->trapframe) = *(self->trapframe);
-  }
-
-  trapframe_init_kernel(np);
-  np->trapframe->a0 = (rcvid != 0) ? PM_FORK_CHILD_RET : 0;
-
-  acquire(&src->mm_lock);
-  if(uvmcopy(src, np->pagetable, src->sz) < 0){
-    release(&src->mm_lock);
-    if(pinned_src){
-      int need_wake = 0;
-      acquire(&src->lock);
-      src->ipc_grant_in_use--;
-      if(src->ipc_grant_in_use == 0 &&
-         src->state == SLEEPING &&
-         src->chan == &src->ipc_grant_in_use){
-        src->state = RUNNABLE;
-        need_wake = 1;
-      }
-      release(&src->lock);
-      if(need_wake)
-        wakeup_one_idle_cpu();
-    }
     acquire(&np->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
-  np->sz = src->sz;
-  np->heap_base = src->heap_base;
-  release(&src->mm_lock);
+  *(np->trapframe) = *(src->trapframe);
+  src->ipc_grant_in_use++;
+  unlock_proc_pair(self, src);
 
-  ipc_proc_fork(src, np, copy_caps);
+  trapframe_init_kernel(np);
+  np->trapframe->a0 = PM_FORK_CHILD_RET;
 
-  if(pinned_src){
+  acquire(&src->mm_lock);
+  if(uvmcopy(src, np->pagetable, src->sz) < 0){
+    release(&src->mm_lock);
     int need_wake = 0;
     acquire(&src->lock);
     src->ipc_grant_in_use--;
@@ -661,7 +626,29 @@ kfork_frozen(uint64 rcvid, int flags)
     release(&src->lock);
     if(need_wake)
       wakeup_one_idle_cpu();
+    acquire(&np->lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
   }
+  np->sz = src->sz;
+  np->heap_base = src->heap_base;
+  release(&src->mm_lock);
+
+  ipc_proc_fork(src, np, copy_caps);
+
+  int need_wake = 0;
+  acquire(&src->lock);
+  src->ipc_grant_in_use--;
+  if(src->ipc_grant_in_use == 0 &&
+     src->state == SLEEPING &&
+     src->chan == &src->ipc_grant_in_use){
+    src->state = RUNNABLE;
+    need_wake = 1;
+  }
+  release(&src->lock);
+  if(need_wake)
+    wakeup_one_idle_cpu();
 
   acquire(&np->lock);
   int pid = np->pid;
