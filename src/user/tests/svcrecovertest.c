@@ -200,6 +200,8 @@ cleanup_startup_probes(void)
   unlink("/rec_xv6_post");
   unlink("/rec_xv6_orphan");
   unlink("/rec_xv6_sub");
+  unlink("/av_root");
+  unlink("/av_root2");
 }
 
 static int
@@ -1384,6 +1386,135 @@ test_vfs_mount_getdents_and_concurrent_recovery(int *ext2_pid_io, int *blk_pid_i
 }
 
 static void
+test_multi_service_avalanche_recovery(int *ext2_pid_io, int *fat32_pid_io,
+                                      int *consoled_pid_io, int *uart_pid_io,
+                                      int *blk_pid_io, int *xv6_pid_io)
+{
+  printf("[8c] testing multi-service multi-wave avalanche recovery... ");
+
+  // Expire prior rapid-restart windows from [8b] so all 4 avalanche waves
+  // exercise a fresh multi-layer burst across storage and console stacks.
+  pause(55);
+
+  write_and_verify("/av_root", "AVALANCHE_ROOT_PRE_OK");
+  if(mkdir("/mnt") < 0 || mount("ext2", "/mnt", 2) < 0)
+    fail("[8c] mount ext2 on /mnt failed");
+  write_and_verify("/mnt/av_ext2", "AVALANCHE_EXT2_PRE_OK");
+  if(mkdir("/mnt/sub") < 0 || mount("fat32", "/mnt/sub", 3) < 0)
+    fail("[8c] nested mount fat32 on /mnt/sub failed");
+  write_and_verify("/mnt/sub/AV_FAT.TXT", "AVALANCHE_FAT32_PRE_OK");
+
+  int cur_blk  = must_findsrvpid("virtio_diskd");
+  int cur_xv6  = must_findsrvpid("xv6fsd");
+  int cur_ext2 = must_findsrvpid("ext2d");
+  int cur_fat  = must_findsrvpid("fat32d");
+  int cur_uart = must_findsrvpid("uartd");
+  int cur_con  = must_findsrvpid("consoled");
+
+  // Wave 1: concurrent 6-service crash across driver + FS + console tiers.
+  if(kill(cur_blk) < 0 || kill(cur_xv6) < 0 || kill(cur_ext2) < 0 ||
+     kill(cur_fat) < 0 || kill(cur_uart) < 0 || kill(cur_con) < 0)
+    fail("[8c] wave 1 concurrent 6-service kill failed");
+
+  // Wave 2 (mid-recovery): kill leaf drivers and any already-ready upper
+  // services as soon as virtio_diskd and uartd reappear while upper tiers
+  // are probing / remounting.
+  cur_blk  = wait_restart("virtio_diskd", cur_blk);
+  cur_uart = wait_restart("uartd", cur_uart);
+  {
+    int p;
+    if((p = findsrvpid("xv6fsd")) > 0 && p != cur_xv6){ cur_xv6 = p; (void)kill(p); }
+    if((p = findsrvpid("ext2d")) > 0 && p != cur_ext2){ cur_ext2 = p; (void)kill(p); }
+    if((p = findsrvpid("fat32d")) > 0 && p != cur_fat){ cur_fat = p; (void)kill(p); }
+    if((p = findsrvpid("consoled")) > 0 && p != cur_con){ cur_con = p; (void)kill(p); }
+  }
+  if(kill(cur_blk) < 0 || kill(cur_uart) < 0)
+    fail("[8c] wave 2 mid-recovery driver kill failed");
+
+  // Wave 3 (mid-recovery): let leaf drivers come up + 1 tick of upper-tier
+  // probing/remounting, then kill leaf drivers + any ready upper services.
+  cur_blk  = wait_restart("virtio_diskd", cur_blk);
+  cur_uart = wait_restart("uartd", cur_uart);
+  pause(1);
+  if(kill(cur_blk) < 0 || kill(cur_uart) < 0)
+    fail("[8c] wave 3 mid-recovery driver kill failed");
+  {
+    int p;
+    if((p = findsrvpid("xv6fsd")) > 0 && p != cur_xv6){ cur_xv6 = p; (void)kill(p); }
+    if((p = findsrvpid("ext2d")) > 0 && p != cur_ext2){ cur_ext2 = p; (void)kill(p); }
+    if((p = findsrvpid("fat32d")) > 0 && p != cur_fat){ cur_fat = p; (void)kill(p); }
+    if((p = findsrvpid("consoled")) > 0 && p != cur_con){ cur_con = p; (void)kill(p); }
+  }
+
+  // Wave 4: converge all 6 services, then fire one final full 6-service wave.
+  cur_blk  = wait_restart("virtio_diskd", cur_blk);
+  cur_uart = wait_restart("uartd", cur_uart);
+  cur_xv6  = wait_restart("xv6fsd", cur_xv6);
+  cur_ext2 = wait_restart("ext2d", cur_ext2);
+  cur_fat  = wait_restart("fat32d", cur_fat);
+  cur_con  = wait_restart("consoled", cur_con);
+
+  if(kill(cur_blk) < 0 || kill(cur_xv6) < 0 || kill(cur_ext2) < 0 ||
+     kill(cur_fat) < 0 || kill(cur_uart) < 0 || kill(cur_con) < 0)
+    fail("[8c] wave 4 full 6-service kill failed");
+
+  int fin_blk  = wait_restart("virtio_diskd", cur_blk);
+  int fin_uart = wait_restart("uartd", cur_uart);
+  int fin_con  = wait_restart("consoled", cur_con);
+  int fin_xv6  = wait_restart("xv6fsd", cur_xv6);
+  int fin_ext2 = wait_restart("ext2d", cur_ext2);
+  int fin_fat  = wait_restart("fat32d", cur_fat);
+
+  // Verify root (/), /mnt (ext2), and nested /mnt/sub (fat32) all auto-recover
+  // cleanly with intact pre-avalanche data and writable post-avalanche state.
+  wait_path_ready("/av_root", "[8c] root / did not auto-recover after avalanche");
+  wait_path_ready("/mnt/av_ext2", "[8c] /mnt ext2 did not auto-recover after avalanche");
+  wait_path_ready("/mnt/sub/AV_FAT.TXT", "[8c] nested /mnt/sub fat32 did not auto-recover after avalanche");
+
+  verify_read_exact("/av_root", "AVALANCHE_ROOT_PRE_OK");
+  verify_read_exact("/mnt/av_ext2", "AVALANCHE_EXT2_PRE_OK");
+  verify_read_exact("/mnt/sub/AV_FAT.TXT", "AVALANCHE_FAT32_PRE_OK");
+
+  write_and_verify("/av_root2", "AVALANCHE_ROOT_POST_OK");
+  write_and_verify("/mnt/av_ext2_2", "AVALANCHE_EXT2_POST_OK");
+  write_and_verify("/mnt/sub/AV_FAT2.TXT", "AVALANCHE_FAT32_POST_OK");
+
+  struct stat cst;
+  if(fstat(0, &cst) < 0 || cst.type != T_DEVICE)
+    fail("[8c] console fstat(0) failed after avalanche");
+
+  if(unlink("/mnt/sub/AV_FAT.TXT") < 0 ||
+     unlink("/mnt/sub/AV_FAT2.TXT") < 0 ||
+     umount("/mnt/sub") < 0 ||
+     unlink("/mnt/sub") < 0)
+    fail("[8c] cleanup nested fat32 failed");
+  if(unlink("/mnt/av_ext2") < 0 ||
+     unlink("/mnt/av_ext2_2") < 0 ||
+     umount("/mnt") < 0 ||
+     unlink("/mnt") < 0)
+    fail("[8c] cleanup ext2 failed");
+  if(unlink("/av_root") < 0 || unlink("/av_root2") < 0)
+    fail("[8c] cleanup root probes failed");
+
+  pause(55);
+  if(must_findsrvpid("virtio_diskd") != fin_blk ||
+     must_findsrvpid("uartd") != fin_uart ||
+     must_findsrvpid("consoled") != fin_con ||
+     must_findsrvpid("xv6fsd") != fin_xv6 ||
+     must_findsrvpid("ext2d") != fin_ext2 ||
+     must_findsrvpid("fat32d") != fin_fat)
+    fail("[8c] service PID flapped after avalanche recovery");
+
+  *ext2_pid_io = fin_ext2;
+  *fat32_pid_io = fin_fat;
+  *consoled_pid_io = fin_con;
+  *uart_pid_io = fin_uart;
+  *blk_pid_io = fin_blk;
+  *xv6_pid_io = fin_xv6;
+  printf("[8c] multi-service avalanche recovery OK (waves=4 svcs=6)\n");
+}
+
+static void
 verify_post_recovery_clean_state(int vfsd_pid, int ext2_pid, int fat32_pid,
                                  int consoled_pid, int uart_pid,
                                  int blk_pid, int xv6_pid, int timerd_pid)
@@ -1452,6 +1583,9 @@ main(int argc, char *argv[])
   ext2_pid = test_plan_build_failure_rollback();
   ext2_pid = test_delayed_restart_after_umount();
   test_vfs_mount_getdents_and_concurrent_recovery(&ext2_pid, &blk_pid);
+  test_multi_service_avalanche_recovery(&ext2_pid, &fat32_pid,
+                                        &consoled_pid, &uart_pid,
+                                        &blk_pid, &xv6_pid);
   verify_post_recovery_clean_state(vfsd_pid, ext2_pid, fat32_pid,
                                    consoled_pid, uart_pid, blk_pid,
                                    xv6_pid, timerd_pid);

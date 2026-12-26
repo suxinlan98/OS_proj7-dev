@@ -331,6 +331,7 @@ UPROGS=\
 	$(BUILD)/$U/_forphan\
 	$(BUILD)/$U/_dorphan\
 	$(BUILD)/$U/_ipctest\
+	$(BUILD)/$U/_ipcdemo\
 	$(BUILD)/$U/_cowtest\
 	$(BUILD)/$U/_dvmmaptest\
 	$(BUILD)/$U/_pmemtest\
