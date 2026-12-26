@@ -168,6 +168,7 @@ function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: st
     'Content-Type': mime,
     'Content-Length': String(size),
     'Accept-Ranges': 'bytes',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
   });
   if (isHead) {
     res.end();
@@ -439,8 +440,28 @@ export function createConsoleServer(opts?: {
             }
             timeoutMs = Math.floor(body.timeoutMs);
           }
+          const trimmedCmd = body.command.trim();
+          let syncProcsAfter = false;
+          let resetNonRootMountsAfter = false;
+          if (trimmedCmd === 'vfsrecovertest') {
+            // vfsrecovertest mounts ext2/fat32 on its own /vrec_* paths (EBUSY if /mnt or /fat
+            // are already mounted) and kills vfsd 4 times in rapid succession (must wait out any
+            // prior 5s crash window so init never trips the 5-crash/5s circuit breaker).
+            const snap = session.getSnapshot();
+            if (snap.volumes.ext2.mounted) {
+              await fsBridge.umountVolume('ext2');
+            }
+            if (snap.volumes.fat32.mounted) {
+              await fsBridge.umountVolume('fat32');
+            }
+            await session.waitCrashWindowCooldown(['vfsd']);
+            syncProcsAfter = true;
+            resetNonRootMountsAfter = true;
+          }
           const result = await session.execCommand(body.command, {
             timeoutMs,
+            syncProcsAfter,
+            resetNonRootMountsAfter,
           });
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
@@ -676,6 +697,22 @@ if (isMain) {
 
   process.on('SIGINT', () => void handleSignal('SIGINT'));
   process.on('SIGTERM', () => void handleSignal('SIGTERM'));
+
+  const onListenError = (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[web-console] ERROR: 端口 ${host}:${port} 已被占用（可能已有旧的 make web 正在运行）。\n` +
+          `  -> 请先停止旧实例，或改用其他端口启动：PORT=${port + 1} make web`
+      );
+      process.exit(1);
+    }
+    console.error('[web-console] server error:', err);
+    process.exit(1);
+  };
+  app.server.on('error', onListenError);
+  app.wss.on('error', () => {
+    // Server error listener above already reports bind failures cleanly.
+  });
 
   app.server.listen(port, host, () => {
     console.log(`[web-console] server listening on http://${host}:${port}`);
