@@ -25,20 +25,6 @@ sys_getpid(void)
 }
 
 uint64
-sys_fork(void)
-{
-  return kfork();
-}
-
-uint64
-sys_wait(void)
-{
-  uint64 p;
-  argaddr(0, &p);
-  return kwait(p);
-}
-
-uint64
 sys_sbrk(void)
 {
   uint64 addr;
@@ -56,9 +42,6 @@ sys_sbrk(void)
       return -1;
     }
   } else {
-    // Lazily allocate memory for this process: increase its memory
-    // size but don't allocate memory. If the processes uses the
-    // memory, vmfault() will allocate it.
     acquire(&p->mm_lock);
     addr = p->sz;
     if(addr + n < addr || addr + n > DEV_DMA_BASE){
@@ -94,17 +77,6 @@ sys_pause(void)
 }
 
 uint64
-sys_kill(void)
-{
-  int pid;
-
-  argint(0, &pid);
-  return kkill(pid);
-}
-
-// return how many clock tick interrupts have occurred
-// since start.
-uint64
 sys_uptime(void)
 {
   uint xticks;
@@ -128,17 +100,45 @@ sys_procdump(void)
 uint64
 sys_fork_frozen(void)
 {
+  uint64 rcvid;
   int flags;
-  argint(0, &flags);
-  return (uint64)kfork_frozen(flags);
+  argaddr(0, &rcvid);
+  argint(1, &flags);
+  return (uint64)kfork_frozen(rcvid, flags);
 }
 
 uint64
 sys_proc_resume(void)
 {
   int pid;
+  uint64 ucommit;
   argint(0, &pid);
-  return (uint64)kproc_resume(pid);
+  argaddr(1, &ucommit);
+  return (uint64)kproc_resume(pid, ucommit);
+}
+
+uint64
+sys_proc_abort(void)
+{
+  int pid;
+  argint(0, &pid);
+  return (uint64)kproc_abort(pid);
+}
+
+uint64
+sys_proc_kill(void)
+{
+  int pid;
+  argint(0, &pid);
+  return (uint64)kproc_kill(pid);
+}
+
+uint64
+sys_proc_free(void)
+{
+  int pid;
+  argint(0, &pid);
+  return (uint64)kproc_free(pid);
 }
 
 uint64
@@ -153,34 +153,31 @@ sys_irq_grant(void)
 }
 
 uint64
-sys_proc_hook_register(void)
+sys_pm_grant(void)
+{
+  int pid;
+  argint(0, &pid);
+  return (uint64)pm_grant_pid(pid);
+}
+
+uint64
+sys_pm_bind(void)
 {
   int cap;
+  uint64 bit;
   argint(0, &cap);
-  return (uint64)proc_hook_register(cap);
+  argaddr(1, &bit);
+  return (uint64)pm_bind_ep(cap, bit);
 }
 
 uint64
-sys_proc_hook_unregister(void)
+sys_proc_reap(void)
 {
-  return (uint64)proc_hook_unregister();
-}
-
-uint64
-sys_exec_bind(void)
-{
-  int cap;
-  argint(0, &cap);
-  return (uint64)exec_bind(cap);
-}
-
-uint64
-sys_findpid(void)
-{
-  char name[16];
-  if(argstr(0, name, sizeof(name)) < 0)
-    return (uint64)-1;
-  return (uint64)kfindpid(name);
+  uint64 uout;
+  int max_n;
+  argaddr(0, &uout);
+  argint(1, &max_n);
+  return (uint64)kproc_reap(uout, max_n);
 }
 
 uint64
@@ -195,116 +192,81 @@ sys_proc_set_tier(void)
 uint64
 sys_proc_get_tier(void)
 {
-  return (uint64)kproc_get_tier();
+  int pid;
+  argint(0, &pid);
+  return (uint64)kproc_get_tier(pid);
 }
 
-#define STRVEC_MAX_PAGES (2 * USERSTACK)
-
-struct strvec_arena {
-  char *pages[STRVEC_MAX_PAGES];
-  int   npages;
-  int   off;
-};
-
-static void
-arena_free(struct strvec_arena *ar)
+uint64
+sys_proc_vm_reset(void)
 {
-  for(int i = 0; i < ar->npages; i++)
-    kfree(ar->pages[i]);
-  ar->npages = 0;
-  ar->off = 0;
+  uint64 rcvid;
+  argaddr(0, &rcvid);
+  return (uint64)kproc_vm_reset(rcvid);
 }
 
-static int
-fetch_strvec(uint64 uvec, char **vec, int cap, struct strvec_arena *ar)
+uint64
+sys_proc_vm_alloc(void)
 {
-  uint64 ustr;
+  int pid, flags;
+  uint64 va, memsz;
+  argint(0, &pid);
+  argaddr(1, &va);
+  argaddr(2, &memsz);
+  argint(3, &flags);
+  return (uint64)kproc_vm_alloc(pid, va, memsz, (uint32)flags);
+}
 
-  memset(vec, 0, sizeof(char *) * cap);
+uint64
+sys_proc_vm_write(void)
+{
+  int pid;
+  uint64 dst_va, src_va, len;
+  argint(0, &pid);
+  argaddr(1, &dst_va);
+  argaddr(2, &src_va);
+  argaddr(3, &len);
+  return (uint64)kproc_vm_write(pid, dst_va, src_va, len);
+}
+
+#define BOOT_ARGBUF_SZ 256
+
+uint64
+sys_exec_boot(void)
+{
+  struct proc *p = myproc();
+  if(p != initproc && (p->flags & PFLAG_SERVICE) == 0)
+    return (uint64)-1;
+
+  char path[MAXPATH], *argv[MAXARG + 1], argbuf[BOOT_ARGBUF_SZ];
+  uint64 uargv, ustr;
+  int off = 0;
+
+  argaddr(1, &uargv);
+  if(uargv == 0 || argstr(0, path, MAXPATH) < 0)
+    return (uint64)-1;
+
   for(int i = 0; ; i++){
-    if(i >= cap)
-      return -1;
-    uint64 addr = uvec + sizeof(uint64) * i;
-    if(addr < uvec)
-      return -1;
-    if(fetchaddr(addr, &ustr) < 0)
-      return -1;
+    if(i > MAXARG)
+      return (uint64)-1;
+    uint64 addr = uargv + sizeof(uint64) * (uint64)i;
+    if(addr < uargv || fetchaddr(addr, &ustr) < 0)
+      return (uint64)-1;
     if(ustr == 0){
-      vec[i] = 0;
-      return 0;
+      argv[i] = 0;
+      break;
     }
-
-    if(ar->npages > 0 && ar->off < PGSIZE){
-      char *cur = ar->pages[ar->npages - 1];
-      int rem = PGSIZE - ar->off;
-      int slen = fetchstr(ustr, cur + ar->off, rem);
-      if(slen >= 0){
-        vec[i] = cur + ar->off;
-        ar->off += slen + 1;
-        continue;
-      }
-      if(rem == PGSIZE)
-        return -1;
-    }
-
-    if(ar->npages >= STRVEC_MAX_PAGES)
-      return -1;
-    char *np = (char *)kalloc();
-    if(np == 0)
-      return -1;
-    ar->pages[ar->npages++] = np;
-    ar->off = 0;
-
-    int slen = fetchstr(ustr, np, PGSIZE);
+    if(i == MAXARG)
+      return (uint64)-1;
+    int rem = BOOT_ARGBUF_SZ - off;
+    if(rem <= 0)
+      return (uint64)-1;
+    int slen = fetchstr(ustr, argbuf + off, rem);
     if(slen < 0)
-      return -1;
-    vec[i] = np;
-    ar->off = slen + 1;
-  }
-}
-
-uint64
-sys_exec(void)
-{
-  char path[MAXPATH], *argv[MAXARG + 1];
-  struct strvec_arena ar = { {0}, 0, 0 };
-  uint64 uargv;
-
-  argaddr(1, &uargv);
-  if(uargv == 0 || argstr(0, path, MAXPATH) < 0)
-    return -1;
-  if(fetch_strvec(uargv, argv, NELEM(argv), &ar) < 0){
-    arena_free(&ar);
-    return -1;
+      return (uint64)-1;
+    argv[i] = argbuf + off;
+    off += slen + 1;
   }
 
-  int ret = kexec(path, argv, 0);
-  arena_free(&ar);
-  return ret;
-}
-
-uint64
-sys_execve(void)
-{
-  char path[MAXPATH], *argv[MAXARG + 1], *envp[MAXENV + 1];
-  struct strvec_arena ar = { {0}, 0, 0 };
-  uint64 uargv, uenvp;
-
-  argaddr(1, &uargv);
-  argaddr(2, &uenvp);
-  if(uargv == 0 || argstr(0, path, MAXPATH) < 0)
-    return -1;
-  memset(envp, 0, sizeof(envp));
-  if(fetch_strvec(uargv, argv, NELEM(argv), &ar) < 0){
-    arena_free(&ar);
-    return -1;
-  }
-  if(uenvp != 0 && fetch_strvec(uenvp, envp, NELEM(envp), &ar) < 0){
-    arena_free(&ar);
-    return -1;
-  }
-
-  int ret = kexec(path, argv, uenvp != 0 ? envp : 0);
-  arena_free(&ar);
-  return ret;
+  return (uint64)kexec_boot(path, argv);
 }
