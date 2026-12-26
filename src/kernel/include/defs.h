@@ -116,11 +116,16 @@ int             fetchstr(uint64, char*, int);
 int             fetchaddr(uint64, uint64*);
 void            syscall(struct proc*);
 
+// timer.c
+void            timer_init(void);
+void            timer_tick(void);
+uint            timer_uptime(void);
+void            timer_unbind_ep(struct ipc_endpoint *, uint64);
+long            ktimer_ctl(int, uint64, uint64);
+
 // trap.c
-extern uint     ticks;
 void            trapinit(void);
 void            trapinithart(void);
-extern struct spinlock tickslock;
 void            trapframe_init_kernel(struct proc*);
 uint32          prepare_return(struct proc*);
 

@@ -3,16 +3,18 @@
 // Idempotent fault-injection and service crash-recovery verification suite.
 // Discovers live service PIDs dynamically via findpid() (no hardcoded PIDs),
 // verifies that killing resident services (ext2d, fat32d, consoled, uartd,
-// virtio_diskd, xv6fsd) never crashes the kernel, vfsd, or unrelated services,
-// confirms init restarts each crashed service with a new PID, and asserts a
-// completely clean post-recovery mount/dcache/FD state at completion.
+// virtio_diskd, xv6fsd, timerd) never crashes the kernel, vfsd, or unrelated
+// services, confirms init restarts each crashed service with a new PID, and
+// asserts a completely clean post-recovery mount/dcache/FD state at completion.
 //
 
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
+#include "kernel/include/ipc.h"
 #include "include/stat.h"
 #include "include/fcntl.h"
 #include "include/fs_param.h"
+#include "abi/timer_abi.h"
 #include "user/lib/user.h"
 
 _Static_assert(NVNODE == 3 * NINODE,
@@ -626,6 +628,95 @@ test_xv6fsd_recovery(void)
 }
 
 static int
+test_timerd_recovery(void)
+{
+  printf("[6b] testing timerd crash, in-flight sleeper wake & 0-tick restart... ");
+
+  int tcap = timerd_cap();
+  if(tcap < 0)
+    fail("timerd_cap failed");
+
+  int rdy[2];
+  if(pipe(rdy) < 0)
+    fail("timerd test pipe failed");
+
+  int sleeper = fork();
+  if(sleeper < 0)
+    fail("timerd test fork failed");
+  if(sleeper == 0){
+    close(rdy[0]);
+    char c = 'S';
+    if(write(rdy[1], &c, 1) != 1)
+      exit(10);
+    close(rdy[1]);
+    // Must fail fast with -1 (EIPC_DEAD) when timerd crashes mid-sleep.
+    if(pause(200) != -1)
+      exit(11);
+    exit(0);
+  }
+  close(rdy[1]);
+  char ch = 0;
+  if(read(rdy[0], &ch, 1) != 1 || ch != 'S')
+    fail("timerd sleeper did not reach barrier");
+  close(rdy[0]);
+  pause(1);
+
+  int rep_raw = ipc_ep_create();
+  int rep_r = (rep_raw >= 0) ? ipc_cap_mint(rep_raw, CAP_R, 0) : -1;
+  if(rep_raw >= 0)
+    ipc_close(rep_raw);
+  if(rep_r < 0)
+    fail("timerd async reply_cap create failed");
+
+  struct ipc_request_msg areq;
+  memset(&areq, 0, sizeof(areq));
+  areq.tag = TIMER_OP_SLEEP;
+  areq.data[0] = 200;
+  if(ipc_acall(tcap, rep_r, 0x71E0ULL, &areq, 0, 0) != EIPC_OK)
+    fail("timerd pre-crash ipc_acall failed");
+
+  int old_pid = must_findpid("timerd");
+  if(kill(old_pid) < 0)
+    fail("kill timerd failed");
+
+  // Wait boundedly by hardware uptime() ticks while timerd restarts in 0 ticks.
+  uint t0 = (uint)uptime();
+  int new_pid = -1;
+  while((uint)uptime() - t0 < 50U){
+    int pid = findpid("timerd");
+    if(pid > 0 && pid != old_pid){
+      new_pid = pid;
+      break;
+    }
+    (void)pause(1);
+  }
+  if(new_pid <= 0)
+    fail("timerd did not restart with a new pid");
+
+  struct ipc_request_msg ev;
+  struct ipc_async_done done;
+  memset(&ev, 0, sizeof(ev));
+  memset(&done, 0, sizeof(done));
+  if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC ||
+     ipc_areap(rep_r, &done, 1) != 1 ||
+     done.cookie != 0x71E0ULL || done.ipc_ret != EIPC_DEAD)
+    fail("in-flight async TIMER_OP_SLEEP did not fail cleanly with EIPC_DEAD");
+  ipc_close(rep_r);
+
+  int sst = -1;
+  if(wait(&sst) != sleeper || sst != 0)
+    fail("in-flight sync pause(200) did not fail fast with -1 on timerd crash");
+
+  // Inherited CAP_NAME_TIMERD works seamlessly against the restarted timerd.
+  uint tp0 = (uint)uptime();
+  if(pause(2) != 0 || (uint)uptime() - tp0 < 2U)
+    fail("pause(2) failed after timerd recovery");
+
+  printf("[6b] timerd recovery OK\n");
+  return new_pid;
+}
+
+static int
 test_recovery_failure_rollback(void)
 {
   printf("[7/9] testing failed recovery keeps mount dead & rolls back cleanly... ");
@@ -1156,7 +1247,7 @@ test_vfs_mount_getdents_and_concurrent_recovery(int *ext2_pid_io, int *blk_pid_i
 static void
 verify_post_recovery_clean_state(int vfsd_pid, int ext2_pid, int fat32_pid,
                                  int consoled_pid, int uart_pid,
-                                 int blk_pid, int xv6_pid)
+                                 int blk_pid, int xv6_pid, int timerd_pid)
 {
   printf("[9/9] verifying post-recovery clean state... ");
 
@@ -1167,7 +1258,8 @@ verify_post_recovery_clean_state(int vfsd_pid, int ext2_pid, int fat32_pid,
      must_findpid("consoled") != consoled_pid ||
      must_findpid("uartd") != uart_pid ||
      must_findpid("virtio_diskd") != blk_pid ||
-     must_findpid("xv6fsd") != xv6_pid)
+     must_findpid("xv6fsd") != xv6_pid ||
+     must_findpid("timerd") != timerd_pid)
     fail("restarted service pid flapped after recovery");
 
   const char *stale_paths[] = {
@@ -1216,12 +1308,14 @@ main(int argc, char *argv[])
   int uart_pid = test_uartd_recovery();
   int blk_pid = test_virtio_diskd_recovery();
   int xv6_pid = test_xv6fsd_recovery();
+  int timerd_pid = test_timerd_recovery();
   ext2_pid = test_recovery_failure_rollback();
   ext2_pid = test_plan_build_failure_rollback();
   ext2_pid = test_delayed_restart_after_umount();
   test_vfs_mount_getdents_and_concurrent_recovery(&ext2_pid, &blk_pid);
   verify_post_recovery_clean_state(vfsd_pid, ext2_pid, fat32_pid,
-                                   consoled_pid, uart_pid, blk_pid, xv6_pid);
+                                   consoled_pid, uart_pid, blk_pid,
+                                   xv6_pid, timerd_pid);
   printf("svcrecovertest: ALL_OK\n");
   exit(0);
 }

@@ -83,8 +83,8 @@ argstr(int n, char *buf, int max)
 extern uint64 sys_exit(void);
 extern uint64 sys_getpid(void);
 extern uint64 sys_sbrk(void);
-extern uint64 sys_pause(void);
 extern uint64 sys_uptime(void);
+extern uint64 sys_timer_ctl(void);
 extern uint64 sys_ipc_ep_create(void);
 extern uint64 sys_ipc_cap_mint(void);
 extern uint64 sys_ipc_close(void);
@@ -131,8 +131,8 @@ static uint64 (*syscalls[])(void) = {
 [SYS_exit]               sys_exit,
 [SYS_getpid]             sys_getpid,
 [SYS_sbrk]               sys_sbrk,
-[SYS_pause]              sys_pause,
 [SYS_uptime]             sys_uptime,
+[SYS_timer_ctl]          sys_timer_ctl,
 [SYS_ipc_ep_create]      sys_ipc_ep_create,
 [SYS_ipc_cap_mint]       sys_ipc_cap_mint,
 [SYS_ipc_close]          sys_ipc_close,

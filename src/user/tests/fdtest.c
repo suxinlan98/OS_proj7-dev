@@ -589,8 +589,8 @@ test_privilege_isolation(void)
     fail("PM_OP_PROCLIST accepted undersized grant buffer");
 
   int total_cnt = proclist(0, 0);
-  if(total_cnt < 10)
-    fail("proclist(0, 0) returned fewer than 10 active system/user tasks");
+  if(total_cnt < 11)
+    fail("proclist(0, 0) returned fewer than 11 active system/user tasks");
 
   static const struct {
     const char *name;
@@ -606,6 +606,7 @@ test_privilege_isolation(void)
     { "fat32d",       120, 1 },
     { "uartd",        130, 1 },
     { "virtio_diskd", 130, 1 },
+    { "timerd",       135, 1 },
   };
 
   // Spawn a tiered child that exits into PM_STATE_ZOMBIE before wait(), so
@@ -631,7 +632,7 @@ test_privilege_isolation(void)
       break;
     pause(1);
   }
-  if(nlist < 11)
+  if(nlist < 12)
     fail("proclist(plist, NPROC) missing expected tasks");
 
   int saw_self = 0, saw_zchild = 0;
@@ -664,7 +665,7 @@ test_privilege_isolation(void)
       }
     }
   }
-  if(!saw_self || !saw_zchild || svc_seen_mask != ((1U << 9) - 1U))
+  if(!saw_self || !saw_zchild || svc_seen_mask != ((1U << 10) - 1U))
     fail("proclist() missing self, zombie child, or resident services");
 
   int zst = -1;

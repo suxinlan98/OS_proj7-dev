@@ -6,6 +6,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -57,6 +58,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
   if(pid == 0){
     int vcap = vfs_cap();
     int pcap = procd_cap();
+    int tcap = timerd_cap();
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);
@@ -65,7 +67,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
       out_slots[i] = s;
     }
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap)
+      if(s == vcap || s == pcap || s == tcap)
         continue;
       int keep = 0;
       for(int i = 0; i < nspecs; i++){
@@ -2116,7 +2118,10 @@ run_exec_cap_probe(void)
     return 10;
   int vcap = ipc_cap_find(CAP_NAME_VFSD);
   int pcap = ipc_cap_find(CAP_NAME_PROCD);
-  if(vcap < 0 || vfs_cap() != vcap || pcap < 0 || procd_cap() != pcap)
+  int tcap = ipc_cap_find(CAP_NAME_TIMERD);
+  if(vcap < 0 || vfs_cap() != vcap ||
+     pcap < 0 || procd_cap() != pcap ||
+     tcap < 0 || timerd_cap() != tcap)
     return 11;
 
   // Inherited CAP_R/CAP_GRANT_* from parent must still be absent after fork+execve.
@@ -2266,11 +2271,12 @@ test_cap_name_table_and_inheritance(void)
     // without leaking "probe.parent.ctl".
     int vcap = vfs_cap();
     int pcap = procd_cap();
+    int tcap = timerd_cap();
     int anon_slot = -1;
     int anon_cnt = 0;
     char gname[NCAPNAME];
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == cli_w || s == cli_n)
+      if(s == vcap || s == pcap || s == tcap || s == cli_w || s == cli_n)
         continue;
       if(ipc_cap_get_name(s, gname, sizeof(gname)) >= 0){
         anon_slot = s;
@@ -2946,7 +2952,7 @@ measure_free_pages_and_oom(int check_oom)
       int held[NOIPC];
       int nheld = 0;
       int saw_oom_nospace = 0;
-      for(int i = 0; i < NOIPC - 2; i++){
+      for(int i = 0; i < NOIPC - 3; i++){
         int c = ipc_ep_create();
         if(c == EIPC_NOSPACE){
           saw_oom_nospace = 1;
@@ -2971,7 +2977,7 @@ measure_free_pages_and_oom(int check_oom)
       // Once RAM is restored, dynamic chunk allocation immediately scales past chunk 0.
       int held[NOIPC];
       int nheld = 0;
-      for(int i = 0; i < NOIPC - 2; i++){
+      for(int i = 0; i < NOIPC - 3; i++){
         int c = ipc_ep_create();
         if(c < 0)
           exit(-106);
@@ -3119,7 +3125,7 @@ test_dynamic_ep_and_async_pools(void)
     int pid = fork();
     ASSERT_EQ(pid >= 0, 1, "dyn worker fork");
     if(pid == 0){
-      // Inherited only vfs, procd, bar_w, srv_w (4 slots); 12 slots free!
+      // Inherited vfs, procd, timerd, bar_w, srv_w (5 slots); 11 slots free!
       int rep_raw = ipc_ep_create();
       if(rep_raw < 0)
         exit(10);
@@ -3599,6 +3605,303 @@ test_ipc_recv_events_only(void)
   printf("OK (sum=%lu)\n", tag_sum);
 }
 
+// 19. Test user-space timerd (SYS_timer_ctl privilege gate, sync/async sleep,
+//     0-tick fast path, FORK_CLEAN_CAPS cache reset, >40-timer dynamic sbrk
+//     min-heap growth + killed-sleeper GC reclamation) & wait_nohang() / orphan reap
+static void
+test_timerd_and_wait_nohang(void)
+{
+  printf("[19/19] testing timerd (SYS_timer_ctl, min-heap sbrk reclaim) & wait_nohang... ");
+
+  // 1. SYS_timer_ctl privilege isolation: unprivileged callers are denied at
+  //    the syscall_mask gate and cannot self-delegate SYSCALL_MASK_TIMER.
+  int ep_raw = ipc_ep_create();
+  ASSERT_EQ(ep_raw >= 0, 1, "timer priv ep_create");
+  int rcap = ipc_cap_mint(ep_raw, CAP_R, 0);
+  int wcap = ipc_cap_mint(ep_raw, CAP_W, 0);
+  ASSERT_EQ(rcap >= 0 && wcap >= 0, 1, "timer priv mint r/w");
+  ASSERT_EQ(timer_ctl(rcap, TIMER_NOTIFY_TICK, TIMER_DEADLINE_NONE), -1,
+            "unprivileged timer_ctl(CAP_R) denied");
+  ASSERT_EQ(timer_ctl(wcap, TIMER_NOTIFY_TICK, 0), -1,
+            "unprivileged timer_ctl(CAP_W) denied");
+  ASSERT_EQ(timer_ctl(-1, 0, 0), -1,
+            "unprivileged timer_ctl(bad args) denied");
+
+  struct proc_priv priv;
+  memset(&priv, 0, sizeof(priv));
+  priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_TIMER;
+  ASSERT_EQ(proc_set_priv(getpid(), &priv), -1,
+            "unprivileged proc_set_priv(SYSCALL_MASK_TIMER) denied");
+  ASSERT_EQ(ipc_close(wcap), EIPC_OK, "timer priv close wcap");
+  ASSERT_EQ(ipc_close(rcap), EIPC_OK, "timer priv close rcap");
+  ASSERT_EQ(ipc_close(ep_raw), EIPC_OK, "timer priv close ep_raw");
+
+  // 2. timerd PING, invalid opcode, 0-tick fast path & FORK_CLEAN_CAPS cache reset.
+  int tcap = timerd_cap();
+  ASSERT_EQ(tcap >= 0, 1, "timerd_cap resolved");
+  struct ipc_request_msg treq;
+  struct ipc_reply_msg trep;
+  memset(&treq, 0, sizeof(treq));
+  memset(&trep, 0, sizeof(trep));
+  treq.tag = TIMER_OP_PING;
+  ASSERT_EQ(ipc_call(tcap, &treq, &trep), EIPC_OK, "TIMER_OP_PING call");
+  ASSERT_EQ(trep.status, 0, "TIMER_OP_PING status 0");
+
+  memset(&treq, 0, sizeof(treq));
+  memset(&trep, 0, sizeof(trep));
+  treq.tag = 0x9999ULL;
+  ASSERT_EQ(ipc_call(tcap, &treq, &trep), EIPC_OK, "timerd unknown op call");
+  ASSERT_EQ(trep.status, EIPC_INVAL, "timerd unknown op returns EIPC_INVAL");
+
+  ASSERT_EQ(pause(0), 0, "pause(0) fast path");
+  ASSERT_EQ(pause(-5), 0, "pause(-5) clamps to 0");
+
+  int clean_pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, 0, 0);
+  ASSERT_EQ(clean_pid >= 0, 1, "FORK_CLEAN_CAPS child for timerd cache reset");
+  if(clean_pid == 0){
+    if(timerd_cap() != EIPC_NOENT)
+      exit(1);
+    if(pause(1) != -1)
+      exit(2);
+    exit(0);
+  }
+  int st = -1;
+  ASSERT_EQ(wait(&st), clean_pid, "reap FORK_CLEAN_CAPS timerd child");
+  ASSERT_EQ(st, 0, "FORK_CLEAN_CAPS invalidated cached_timerd_cap");
+
+  // 3. Concurrent sync pause(3) + out-of-order async TIMER_OP_SLEEP accuracy.
+  int rep_raw = ipc_ep_create();
+  ASSERT_EQ(rep_raw >= 0, 1, "async timer rep_ep");
+  int rep_r = ipc_cap_mint(rep_raw, CAP_R, 0);
+  ASSERT_EQ(ipc_close(rep_raw), EIPC_OK, "close async timer rep_ep factory");
+  ASSERT_EQ(rep_r >= 0, 1, "async timer rep_r");
+
+  int sync_sleeper = fork();
+  ASSERT_EQ(sync_sleeper >= 0, 1, "fork sync sleeper");
+  if(sync_sleeper == 0){
+    ipc_close(rep_r);
+    uint s0 = (uint)uptime();
+    if(pause(3) != 0)
+      exit(1);
+    if((uint)uptime() - s0 < 3U)
+      exit(2);
+    exit(0);
+  }
+
+  const uint deltas[5] = { 4, 0, 2, 1, 3 };
+  uint submit_ticks[5];
+  for(int i = 0; i < 5; i++){
+    submit_ticks[i] = (uint)uptime();
+    memset(&treq, 0, sizeof(treq));
+    treq.tag = TIMER_OP_SLEEP;
+    treq.data[0] = deltas[i];
+    ASSERT_EQ(ipc_acall(tcap, rep_r, 0x7000ULL + (uint64)i, &treq, 0, 0),
+              EIPC_OK, "submit async TIMER_OP_SLEEP");
+  }
+
+  int seen = 0;
+  uint prev_dl = 0;
+  int got_cnt = 0;
+  while(got_cnt < 5){
+    struct ipc_async_done done[5];
+    int n = acall_recv_reap(rep_r, done, 5);
+    uint now = (uint)uptime();
+    for(int k = 0; k < n; k++){
+      int idx = (int)(done[k].cookie - 0x7000ULL);
+      ASSERT_EQ(idx >= 0 && idx < 5 && (seen & (1 << idx)) == 0, 1,
+                "unique async timer completion");
+      seen |= (1 << idx);
+      ASSERT_EQ(done[k].ipc_ret, EIPC_OK, "async timer ipc_ret");
+      ASSERT_EQ(done[k].reply.status, 0, "async timer reply status");
+      ASSERT_EQ(now - submit_ticks[idx] >= deltas[idx], 1,
+                "async timer respected minimum tick delta");
+      uint dl = submit_ticks[idx] + deltas[idx];
+      if(got_cnt > 0)
+        ASSERT_EQ(dl + 1U >= prev_dl, 1, "min-heap wakeup order monotonic");
+      prev_dl = dl;
+      got_cnt++;
+    }
+  }
+  ASSERT_EQ(seen, 0x1f, "all 5 async timers completed");
+  ASSERT_EQ(ipc_close(rep_r), EIPC_OK, "close async timer rep_r");
+  ASSERT_EQ(wait(&st), sync_sleeper, "reap sync sleeper");
+  ASSERT_EQ(st, 0, "sync pause(3) accurate");
+
+  // 4. >40 concurrent timers (48 async + 4 killed long-deadline pause(5000) = 52 > 32)
+  //    forcing dynamic sbrk min-heap growth, killed-sleeper GC, and exact page reclaim.
+  (void)measure_free_pages_and_oom(0);
+  int free0 = measure_free_pages_and_oom(0);
+
+  int gate_raw = ipc_ep_create();
+  int gate_r = ipc_cap_mint(gate_raw, CAP_R, 0);
+  int gate_w = ipc_cap_mint(gate_raw, CAP_W, 0);
+  ASSERT_EQ(ipc_close(gate_raw), EIPC_OK, "close timer gate factory");
+  ASSERT_EQ(gate_r >= 0 && gate_w >= 0, 1, "mint timer gate r/w");
+
+  int kpids[4];
+  for(int i = 0; i < 4; i++){
+    kpids[i] = fork();
+    ASSERT_EQ(kpids[i] >= 0, 1, "fork long sleeper to kill");
+    if(kpids[i] == 0){
+      ipc_close(gate_w);
+      (void)pause(5000);
+      exit(0);
+    }
+  }
+
+  int wpids[3];
+  for(int w = 0; w < 3; w++){
+    wpids[w] = fork();
+    ASSERT_EQ(wpids[w] >= 0, 1, "fork 16-timer burst worker");
+    if(wpids[w] == 0){
+      int wr_raw = ipc_ep_create();
+      if(wr_raw < 0)
+        exit(10);
+      int wr = ipc_cap_mint(wr_raw, CAP_R, 0);
+      ipc_close(wr_raw);
+      if(wr < 0)
+        exit(11);
+
+      for(int i = 0; i < NIPC_ASYNC_PER_PROC; i++){
+        struct ipc_request_msg sreq;
+        memset(&sreq, 0, sizeof(sreq));
+        sreq.tag = TIMER_OP_SLEEP;
+        sreq.data[0] = (uint64)(3 + (i % 3));
+        if(ipc_acall(tcap, wr, 0x8000ULL + (uint64)i, &sreq, 0, 0) != EIPC_OK)
+          exit(20 + i);
+      }
+
+      struct ipc_request_msg greq;
+      struct ipc_reply_msg grep;
+      memset(&greq, 0, sizeof(greq));
+      greq.tag = 1;
+      if(ipc_call(gate_w, &greq, &grep) != EIPC_OK)
+        exit(40);
+      ipc_close(gate_w);
+
+      int wgot = 0;
+      while(wgot < NIPC_ASYNC_PER_PROC){
+        struct ipc_async_done wdone[8];
+        int n = acall_recv_reap(wr, wdone, 8);
+        for(int k = 0; k < n; k++){
+          if(wdone[k].ipc_ret != EIPC_OK || wdone[k].reply.status != 0)
+            exit(50);
+        }
+        wgot += n;
+      }
+      ipc_close(wr);
+      exit(0);
+    }
+  }
+  ASSERT_EQ(ipc_close(gate_w), EIPC_OK, "parent close gate_w");
+
+  // Hold all 3 workers (48 timers) + 4 long sleepers = 52 timers live simultaneously.
+  pause(1);
+  uint64 grcvids[3];
+  for(int w = 0; w < 3; w++){
+    struct ipc_request_msg gm;
+    ASSERT_EQ(ipc_recv(gate_r, &gm), EIPC_OK, "recv worker 16-timer barrier");
+    grcvids[w] = gm.rcvid;
+  }
+
+  // Kill all 4 pause(5000) sleepers while dynamic heap is expanded, then release workers.
+  for(int i = 0; i < 4; i++)
+    ASSERT_EQ(kill(kpids[i]), 0, "kill pause(5000) sleeper");
+
+  struct ipc_reply_msg ok_rep;
+  memset(&ok_rep, 0, sizeof(ok_rep));
+  for(int w = 0; w < 3; w++)
+    ASSERT_EQ(ipc_reply(grcvids[w], &ok_rep), EIPC_OK, "release timer burst worker");
+  ASSERT_EQ(ipc_close(gate_r), EIPC_OK, "close gate_r");
+
+  for(int i = 0; i < 7; i++){
+    int rp = wait(&st);
+    ASSERT_EQ(rp > 0, 1, "reap timer burst/killed child");
+    (void)wpids;
+  }
+
+  // Trigger PING so timerd sweeps any remaining dead rcvids and shrinks to static_buf.
+  memset(&treq, 0, sizeof(treq));
+  memset(&trep, 0, sizeof(trep));
+  treq.tag = TIMER_OP_PING;
+  ASSERT_EQ(ipc_call(tcap, &treq, &trep), EIPC_OK, "post-burst TIMER_OP_PING");
+  ASSERT_EQ(trep.status, 0, "post-burst TIMER_OP_PING status");
+
+  int free1 = measure_free_pages_and_oom(0);
+  ASSERT_EQ(free1, free0, "timerd dynamic min-heap reclaimed 100% of sbrk pages");
+
+  // 5. wait_nohang() semantics & event-driven init orphan reaping.
+  int wst = -1;
+  ASSERT_EQ(wait_nohang(&wst), -1, "wait_nohang with no children returns -1");
+
+  memset(&treq, 0, sizeof(treq));
+  memset(&trep, 0, sizeof(trep));
+  treq.tag = PM_OP_WAIT;
+  treq.data[0] = 0x2ULL;
+  ASSERT_EQ(ipc_call(procd_cap(), &treq, &trep), EIPC_OK, "PM_OP_WAIT bad flag call");
+  ASSERT_EQ(trep.status, -1, "PM_OP_WAIT rejects unknown low flag");
+  treq.data[0] = (1ULL << 32);
+  ASSERT_EQ(ipc_call(procd_cap(), &treq, &trep), EIPC_OK, "PM_OP_WAIT high flag call");
+  ASSERT_EQ(trep.status, -1, "PM_OP_WAIT rejects unknown high flag");
+
+  int nh_child = fork();
+  ASSERT_EQ(nh_child >= 0, 1, "fork wait_nohang child");
+  if(nh_child == 0){
+    pause(3);
+    exit(42);
+  }
+  ASSERT_EQ(wait_nohang(&wst), 0, "wait_nohang returns 0 immediately while child alive");
+  ASSERT_EQ(wait_nohang(0), 0, "wait_nohang(NULL) returns 0 while child alive");
+
+  int got_nh = 0;
+  for(int tries = 0; tries < 40; tries++){
+    got_nh = wait_nohang(&wst);
+    if(got_nh != 0)
+      break;
+    pause(1);
+  }
+  ASSERT_EQ(got_nh, nh_child, "wait_nohang reaped exited child");
+  ASSERT_EQ(wst, 42, "wait_nohang wrote exit status 42");
+  ASSERT_EQ(wait_nohang(&wst), -1, "wait_nohang returns -1 once no children remain");
+
+  // Spawn an orphan grandchild and verify event-driven init reaps it non-blockingly.
+  int mid = fork();
+  ASSERT_EQ(mid >= 0, 1, "fork middle parent for orphan test");
+  if(mid == 0){
+    int gc = fork();
+    if(gc < 0)
+      exit(1);
+    if(gc == 0){
+      pause(1);
+      exit(7);
+    }
+    exit(0);
+  }
+  ASSERT_EQ(wait(&wst), mid, "reap middle parent");
+  ASSERT_EQ(wst, 0, "middle parent exit 0");
+
+  int orphan_clean = 0;
+  static struct pm_proc_info olist[NPROC];
+  for(int tries = 0; tries < 40; tries++){
+    pause(1);
+    int n = proclist(olist, NPROC);
+    int any_zombie = 0;
+    for(int i = 0; i < n; i++){
+      if(olist[i].ppid == 1 && olist[i].state == PM_STATE_ZOMBIE)
+        any_zombie = 1;
+    }
+    if(!any_zombie && tries >= 2){
+      orphan_clean = 1;
+      break;
+    }
+  }
+  ASSERT_EQ(orphan_clean, 1, "event-driven init reaped reparented orphan via wait_nohang");
+  ASSERT_EQ(measure_free_pages_and_oom(0), free0,
+            "zero pages leaked after orphan reap");
+
+  printf("OK\n");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3627,6 +3930,7 @@ main(int argc, char *argv[])
   test_async_call_primitive();
   test_dynamic_ep_and_async_pools();
   test_ipc_recv_events_only();
+  test_timerd_and_wait_nohang();
   printf("=== ALL IPC TESTS PASSED! ===\n");
   exit(0);
 }

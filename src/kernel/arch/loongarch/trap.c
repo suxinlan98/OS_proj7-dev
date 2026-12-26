@@ -7,9 +7,6 @@
 #include "irq.h"
 #include "defs.h"
 
-struct spinlock tickslock;
-uint ticks;
-
 extern pagetable_t kernel_pagetable;
 
 void kernelvec();
@@ -80,7 +77,6 @@ la_refresh_stale_tlb(struct proc *p, uint32 ecode, uint64 badv)
 void
 trapinit(void)
 {
-  initlock(&tickslock, "time");
 }
 
 void
@@ -221,10 +217,7 @@ machine_trap()
 void
 clockintr()
 {
-  acquire(&tickslock);
-  ticks++;
-  wakeup(&ticks);
-  release(&tickslock);
+  timer_tick();
 }
 
 int
