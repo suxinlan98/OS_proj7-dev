@@ -57,6 +57,8 @@ struct vnode {
   int           valid;
   int           io_inflight;
   int           write_busy;
+  int           exec_refs;
+  int           write_vfiles;
   uint64        nlookup;
   uint64        mnt_gen;
   struct mount *mnt;

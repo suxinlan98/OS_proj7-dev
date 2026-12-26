@@ -279,8 +279,11 @@ vfile_close(int vf_idx)
   if(copy.type == VF_PIPE){
     pipe_close_end(copy.pipe_id, copy.writable);
   } else if(copy.type == VF_INODE){
-    if(copy.vp != 0)
+    if(copy.vp != 0){
+      if(copy.vp->type == T_FILE && copy.writable && copy.vp->write_vfiles > 0)
+        copy.vp->write_vfiles--;
       vput(copy.vp);
+    }
   }
 }
 

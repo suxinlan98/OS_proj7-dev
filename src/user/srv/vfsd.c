@@ -115,6 +115,15 @@ handle_open(const struct ipc_request_msg *req)
     return -1;
   }
 
+  if(vn->type == T_FILE &&
+     ((omode & O_WRONLY) || (omode & O_RDWR) || (omode & O_TRUNC)) &&
+     vn->exec_refs > 0){
+    vput(vn);
+    vp->ofile[fd] = -1;
+    vfile_close(vf_idx);
+    return -1;
+  }
+
   if((omode & O_TRUNC) && vn->type == T_FILE){
     if(vn->io_inflight > 0){
       vput(vn);
@@ -150,6 +159,8 @@ handle_open(const struct ipc_request_msg *req)
     vf->type = VF_INODE;
     vf->vp = vn;
     vf->mnt_gen = vn->mnt_gen;
+    if(vn->type == T_FILE && vf->writable)
+      vn->write_vfiles++;
   }
 
   return fd;
@@ -611,6 +622,10 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_o
       return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     return -1;
   }
+  if(vn->write_vfiles > 0){
+    vput(vn);
+    return -1;
+  }
   if(vn->write_busy > 0){
     vput(vn);
     return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
@@ -626,6 +641,7 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_o
   exec_slots[slot].used = 1;
   exec_slots[slot].gen = gen;
   exec_slots[slot].vp = vn;
+  vn->exec_refs++;
   *d0_out = gen;
   *d1_out = st.size;
   return slot;
@@ -668,8 +684,11 @@ handle_exec_close(const struct ipc_request_msg *req)
 
   struct vnode *vn = exec_slots[slot].vp;
   memset(&exec_slots[slot], 0, sizeof(exec_slots[slot]));
-  if(vn != 0)
+  if(vn != 0){
+    if(vn->exec_refs > 0)
+      vn->exec_refs--;
     vput(vn);
+  }
   return 0;
 }
 
