@@ -16,12 +16,16 @@
 #define FORK_CLEAN_CAPS (1 << 0)           // start child with empty IPC capability table
 
 // Microkernel IPC, IRQ, and device-mapping limits
-#define NOIPC          16                  // max IPC capabilities per process
-#define NCAPNAME       32                  // max IPC capability name length (including NUL)
-#define NIPC_EP        64                  // max active IPC endpoints system-wide
-#define NIPC_ASYNC     128                 // max system-wide static AsyncCall slots
+#define NOIPC               16             // max IPC capabilities per process
+#define NCAPNAME            32             // max IPC capability name length (including NUL)
+#define NIPC_EP_MAX         (NPROC * NOIPC) // max active IPC endpoints system-wide
+#define NIPC_EP_STATIC      32             // static boot/OOM reserve IPC endpoints (chunk 0)
+#define NIPC_EP_SVC_RSV     8              // static endpoints reserved for init/services under OOM
 #define NIPC_ASYNC_PER_PROC 16             // max concurrent AsyncCall slots per process
-#define NIRQ           64                  // system-wide IRQ routing table slots
+#define NIPC_ASYNC_MAX      (NPROC * NIPC_ASYNC_PER_PROC) // max system-wide AsyncCall slots
+#define NIPC_ASYNC_STATIC   16             // static boot/OOM reserve AsyncCall slots (chunk 0)
+#define NIPC_ASYNC_SVC_RSV  8              // static AsyncCall slots reserved for init/services under OOM
+#define NIRQ                64             // system-wide IRQ routing table slots
 #define NDEVMAP         8                  // max concurrent user-space MMIO mappings per process
 #define NPMEM           8                  // max concurrent pinned physical memory mappings per process
 #define PMEM_MAX_PAGES 64                  // max total pinned physical pages per process (256 KiB)

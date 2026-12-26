@@ -387,10 +387,16 @@ bcache_try_read(struct bcache *bc, uint64 blockno, int *status_out)
       *status_out = 1;
     return 0;
   }
-  if(rc == EIPC_BUSY && bc->inflight_reads > 0){
+  if(rc == EIPC_BUSY){
+    if(bc->inflight_reads > 0){
+      if(status_out)
+        *status_out = 1;
+      return 0;
+    }
+    struct bbuf *sb = bcache_read(bc, blockno);
     if(status_out)
-      *status_out = 1;
-    return 0;
+      *status_out = (sb != 0) ? 0 : -1;
+    return sb;
   }
   if(status_out)
     *status_out = -1;
@@ -676,6 +682,14 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
         next += is_flush ? run : 1;
       } else if(rc == EIPC_BUSY && inflight > 0){
         break;
+      } else if(rc == EIPC_BUSY){
+        int ok = (bcache_do_io_batch(bc, start_blk, run, payload, 1) == 0);
+        bcache_complete_write_run(bc, ext_runs, is_flush, next, run, ok, 0, flushed_any);
+        if(!ok){
+          had_err = 1;
+          break;
+        }
+        next += is_flush ? run : 1;
       } else {
         had_err = 1;
         break;

@@ -17,13 +17,13 @@
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 #include "user/lib/ipc_loop.h"
+#include "user/lib/req_queue.h"
 
 #define STAGE_SZ        8192U
 #define PM_DEFERRED     (-0x40000000)
 #define PM_MAX_ASYNC    NIPC_ASYNC_PER_PROC
 #define PM_MAX_EXEC     4
 #define PM_MAX_PHDR     32
-#define PM_PENDING_MAX  NPROC
 
 _Static_assert(PM_MAX_PHDR * sizeof(struct proghdr) <= STAGE_SZ,
                "ELF proghdr table must fit in STAGE_SZ");
@@ -122,9 +122,7 @@ static struct pm_cap_spec    fork_specs_scratch[NOIPC];
 static struct pm_proc_info   proclist_scratch[NPROC];
 static uchar                 pm_stack_scratch[USERSTACK * PGSIZE];
 
-static struct ipc_request_msg pending_q[PM_PENDING_MAX];
-static uint                   pending_head;
-static uint                   pending_cnt;
+static struct req_queue       pending_q;
 
 static void pm_dispatch_request(const struct ipc_request_msg *req);
 static void pm_pump_pending(void);
@@ -279,26 +277,13 @@ pm_proc_has_inflight_ops(int pid)
 static int
 pm_park_req(const struct ipc_request_msg *req)
 {
-  if(pending_cnt >= PM_PENDING_MAX)
-    return -1;
-  pending_q[(pending_head + pending_cnt) % PM_PENDING_MAX] = *req;
-  pending_cnt++;
-  return 0;
+  return req_queue_push(&pending_q, req);
 }
 
 static void
 pm_purge_pending_for(int pid)
 {
-  if(pid <= 0 || pending_cnt == 0)
-    return;
-  uint n = pending_cnt;
-  for(uint i = 0; i < n; i++){
-    struct ipc_request_msg saved = pending_q[pending_head];
-    pending_head = (pending_head + 1) % PM_PENDING_MAX;
-    pending_cnt--;
-    if(saved.sender_pid != pid)
-      (void)pm_park_req(&saved);
-  }
+  (void)req_queue_drop_pid(&pending_q, pid);
 }
 
 static struct pm_async_slot *
@@ -1058,12 +1043,11 @@ pm_pump_pending(void)
   }
 
   // Priority 2: Retry parked client requests.
-  uint budget = pending_cnt;
-  while(budget > 0 && pending_cnt > 0 && async_active_cnt < PM_MAX_ASYNC){
+  uint budget = req_queue_len(&pending_q);
+  struct ipc_request_msg saved;
+  while(budget > 0 && async_active_cnt < PM_MAX_ASYNC &&
+        req_queue_pop(&pending_q, &saved) == 0){
     budget--;
-    struct ipc_request_msg saved = pending_q[pending_head];
-    pending_head = (pending_head + 1) % PM_PENDING_MAX;
-    pending_cnt--;
     pm_dispatch_request(&saved);
   }
 }

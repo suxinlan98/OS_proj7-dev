@@ -25,6 +25,9 @@
 #define IPC_TAG_NOTIFY   (1ULL << 63)          // 64-bit notification bitmask in msg.notify
 #define IPC_TAG_ASYNC    ((1ULL << 63) | 1ULL) // Completed AsyncCall items ready via ipc_areap()
 
+// Receive filter flags for ipc_recv_flags() / ipc_reply_recv_flags()
+#define IPC_RECV_EVENTS_ONLY (1U << 0)  // Deliver only IPC_TAG_ASYNC / IPC_TAG_NOTIFY (keep sendq queued)
+
 // Capability access rights
 #define CAP_R           (1U << 0)   // Exclusive receive right (at most 1 per endpoint; non-inheritable)
 #define CAP_W           (1U << 1)   // Can perform synchronous send / call / call_grant

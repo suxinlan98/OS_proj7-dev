@@ -214,13 +214,15 @@ fs_free_waiter(struct fs_server *srv, struct fs_waiter *w)
 }
 
 static int
-fs_enqueue_deferred(struct fs_server *srv, const struct ipc_request_msg *req)
+fs_server_should_barrier(const struct fs_server *srv, uint64 tag)
 {
-  if(srv->def_cnt >= FS_MAX_DEFERRED)
-    return -1;
-  uint idx = (srv->def_head + srv->def_cnt) % FS_MAX_DEFERRED;
-  srv->deferred[idx] = *req;
-  srv->def_cnt++;
+  if(!fs_server_has_inflight(srv))
+    return 0;
+  if(!fs_op_is_readonly_concurrent(tag))
+    return 1;
+  if((tag == FS_OP_READ || tag == FS_OP_LOOKUP) &&
+     srv->nwaiters >= FS_MAX_WAITERS)
+    return 1;
   return 0;
 }
 
@@ -619,17 +621,17 @@ fs_server_pump_waiters(struct fs_server *srv)
 }
 
 static void
-fs_server_pump_deferred(struct fs_server *srv)
+fs_server_try_dispatch_barrier(struct fs_server *srv)
 {
-  while(srv->def_cnt > 0){
-    struct ipc_request_msg *head = &srv->deferred[srv->def_head];
-    if(fs_server_has_inflight(srv) && !fs_op_is_readonly_concurrent(head->tag))
-      break;
-    struct ipc_request_msg dreq = *head;
-    srv->def_head = (srv->def_head + 1) % FS_MAX_DEFERRED;
-    srv->def_cnt--;
-    fs_server_dispatch_one(srv, &dreq);
-  }
+  if(!srv->has_barrier_req)
+    return;
+  if(fs_server_should_barrier(srv, srv->barrier_req.tag))
+    return;
+
+  struct ipc_request_msg breq = srv->barrier_req;
+  memset(&srv->barrier_req, 0, sizeof(srv->barrier_req));
+  srv->has_barrier_req = 0;
+  fs_server_dispatch_one(srv, &breq);
 }
 
 void
@@ -637,7 +639,11 @@ fs_server_run(struct fs_server *srv)
 {
   struct ipc_request_msg req;
   struct ipc_async_done done[16];
-  while(ipc_loop_next(&srv->loop, &req) == EIPC_OK){
+  for(;;){
+    uint32 rflags = srv->has_barrier_req ? IPC_RECV_EVENTS_ONLY : 0;
+    if(ipc_loop_next_flags(&srv->loop, &req, rflags) != EIPC_OK)
+      break;
+
     if(req.tag == IPC_TAG_ASYNC){
       if(srv->bc != 0){
         int n;
@@ -647,7 +653,7 @@ fs_server_run(struct fs_server *srv)
         }
         fs_server_pump_waiters(srv);
         bcache_clear_errors(srv->bc);
-        fs_server_pump_deferred(srv);
+        fs_server_try_dispatch_barrier(srv);
       }
       continue;
     }
@@ -661,10 +667,9 @@ fs_server_run(struct fs_server *srv)
       continue;
     }
 
-    if(srv->def_cnt > 0 ||
-       (fs_server_has_inflight(srv) && !fs_op_is_readonly_concurrent(req.tag))){
-      if(fs_enqueue_deferred(srv, &req) < 0)
-        reply_status(srv, req.rcvid, FS_ERR_BUSY);
+    if(fs_server_should_barrier(srv, req.tag)){
+      srv->barrier_req = req;
+      srv->has_barrier_req = 1;
       continue;
     }
 

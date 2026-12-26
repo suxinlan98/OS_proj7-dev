@@ -57,19 +57,46 @@ int ipc_cap_set_name(int cap, const char *name);
 int ipc_cap_get_name(int cap, char *buf, int len);
 int ipc_cap_find(const char *name);
 int ipc_send(int cap, const struct ipc_request_msg *msg);
-int ipc_recv(int cap, struct ipc_request_msg *msg);
+int sys_ipc_recv(int cap, struct ipc_request_msg *msg, uint32 flags);
 int ipc_call(int cap, const struct ipc_request_msg *req, struct ipc_reply_msg *resp);
 int ipc_call_grant(int cap, const struct ipc_request_msg *req, struct ipc_reply_msg *resp,
                    const struct ipc_grant *grants, int ngrants);
 int ipc_grant_copy(uint64 rcvid, int slot, int dir, uint64 offset, void *srv_va, uint64 len);
 int ipc_cap_grant(uint64 src_rcvid, int pid, int src_cap, uint32 rights, uint64 badge, const char *name);
 int ipc_reply(uint64 rcvid, const struct ipc_reply_msg *reply);
-int ipc_reply_recv(int recv_cap, uint64 rcvid, const struct ipc_reply_msg *reply, struct ipc_request_msg *next_req);
+int sys_ipc_reply_recv(int recv_cap, uint64 rcvid, const struct ipc_reply_msg *reply,
+                       struct ipc_request_msg *next_req, uint32 flags);
 int ipc_notify(int cap, uint64 bits);
 int ipc_acall(int target_cap, int reply_cap, uint64 cookie,
               const struct ipc_request_msg *req,
               const struct ipc_grant *grants, int ngrants);
 int ipc_areap(int reply_cap, struct ipc_async_done *out, int max_n);
+
+static inline int
+ipc_recv_flags(int cap, struct ipc_request_msg *msg, uint32 flags)
+{
+  return sys_ipc_recv(cap, msg, flags);
+}
+
+static inline int
+ipc_recv(int cap, struct ipc_request_msg *msg)
+{
+  return sys_ipc_recv(cap, msg, 0);
+}
+
+static inline int
+ipc_reply_recv_flags(int recv_cap, uint64 rcvid, const struct ipc_reply_msg *reply,
+                     struct ipc_request_msg *next_req, uint32 flags)
+{
+  return sys_ipc_reply_recv(recv_cap, rcvid, reply, next_req, flags);
+}
+
+static inline int
+ipc_reply_recv(int recv_cap, uint64 rcvid, const struct ipc_reply_msg *reply,
+               struct ipc_request_msg *next_req)
+{
+  return sys_ipc_reply_recv(recv_cap, rcvid, reply, next_req, 0);
+}
 
 static inline int
 ipc_grant_write(uint64 rcvid, int slot, uint64 dst_off, const void *src, uint64 len)

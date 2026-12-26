@@ -9,6 +9,7 @@ COMMON_OBJS = \
   $K/dev/early_uart.o \
   $K/core/printf.o \
   $K/mm/kalloc.o \
+  $K/mm/kpool.o \
   $K/core/spinlock.o \
   $K/core/string.o \
   $K/core/main.o \

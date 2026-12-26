@@ -10,9 +10,9 @@
 //
 
 #include "user/srv/vfs_internal.h"
+#include "user/lib/req_queue.h"
 
 #define VFS_MAX_ASYNC    16
-#define VFS_PENDING_MAX  64
 
 enum vfs_async_kind {
   VFS_ASYNC_NONE = 0,
@@ -48,9 +48,7 @@ static uchar                   async_bufs[VFS_MAX_ASYNC][STAGE_SZ];
 static uint64                  async_seq;
 static int                     fsck_busy[FS_MAX];
 
-static struct ipc_request_msg  pending_q[VFS_PENDING_MAX];
-static uint                    pending_head;
-static uint                    pending_cnt;
+static struct req_queue        pending_q;
 
 static int
 vfs_file_inode_ok(const struct vfs_file *vf)
@@ -108,11 +106,7 @@ vfs_async_mount_has_aborted(const struct mount *mnt)
 int
 vfs_async_park_req(const struct ipc_request_msg *req)
 {
-  if(pending_cnt >= VFS_PENDING_MAX)
-    return -1;
-  pending_q[(pending_head + pending_cnt) % VFS_PENDING_MAX] = *req;
-  pending_cnt++;
-  return 0;
+  return req_queue_push(&pending_q, req);
 }
 
 static int
@@ -629,12 +623,10 @@ vfs_async_pump_completions(void)
 void
 vfs_async_pump_pending(void)
 {
-  uint budget = pending_cnt;
-  while(budget > 0 && pending_cnt > 0){
+  uint budget = req_queue_len(&pending_q);
+  struct ipc_request_msg saved;
+  while(budget > 0 && req_queue_pop(&pending_q, &saved) == 0){
     budget--;
-    struct ipc_request_msg saved = pending_q[pending_head];
-    pending_head = (pending_head + 1) % VFS_PENDING_MAX;
-    pending_cnt--;
     vfs_dispatch_request(&saved);
   }
 }
@@ -645,14 +637,7 @@ vfs_async_on_proc_exit(int pid)
   if(pid <= 0)
     return;
 
-  uint n = pending_cnt;
-  for(uint i = 0; i < n; i++){
-    struct ipc_request_msg saved = pending_q[pending_head];
-    pending_head = (pending_head + 1) % VFS_PENDING_MAX;
-    pending_cnt--;
-    if(saved.sender_pid != pid)
-      (void)vfs_async_park_req(&saved);
-  }
+  (void)req_queue_drop_pid(&pending_q, pid);
 
   for(int i = 0; i < VFS_MAX_ASYNC; i++){
     if(async_reqs[i].kind != VFS_ASYNC_NONE && async_reqs[i].pid == pid)
