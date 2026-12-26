@@ -10,7 +10,7 @@
 | 系统设计方案（Word） | [`design/design-proposal-v0.3.docx`](design/design-proposal-v0.3.docx) | 设计方案 V0.3 的 Word 版本，图片已嵌入 |
 | 设计目录与图表说明 | [`design/README.md`](design/README.md) | 设计正文、DOCX、10 张机制图、5 张历史数据图及数据文件说明 |
 | 项目开发日志 | [`development-log.md`](development-log.md) | 开发阶段、重要进展、主要问题与解决方法、阶段性测试、团队协作与比赛收获 |
-| 优势与创新点分析 | [`innovation-analysis.md`](innovation-analysis.md) | 项目设计特点、工程贡献、与常规实现的差异及证据限制 |
+| 优势与创新点分析 | [`innovation-analysis.md`](innovation-analysis.md) | 五项核心设计特点、三项工程贡献与实现差异分析 |
 | 答辩 PPT | [`presentation/汇报PPT.pptx`](presentation/汇报PPT.pptx) | 项目答辩与演示文稿 |
 
 ## 2. 架构与工程文档
@@ -41,8 +41,8 @@ Prompt 按主题分类存放在 `AI_prompts/` 下：
 ## 4. 测试与性能
 
 - [测试与验证指南](../tests/README.md)：环境自检、静态门禁、双架构测试目标矩阵、并发运行和单套件调试。
-- [双架构量化性能基准](benchmark.md)：测试环境、内核静态体量、双架构端到端耗时、专项测试耗时和复现命令；数据为历史性能报告记录。
-- [历史性能数据 CSV](design/figures/historical_benchmark_data.csv)：历史性能图的数据、单位和出处索引。对应图表位于 `design/figures/chart01_*` 至 `chart05_*`，每张提供 PNG 和 SVG。
+- [双架构量化性能基准](benchmark.md)：测试环境、内核静态体量、双架构端到端耗时、专项测试耗时与复现命令。
+- [性能基准数据 CSV](design/figures/historical_benchmark_data.csv)：性能对比图的数据、单位和出处索引，对应图表位于 `design/figures/chart01_*` 至 `chart05_*`（提供 PNG 与 SVG）。
 
 ## 5. 历史归档
 

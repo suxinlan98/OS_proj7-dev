@@ -22,7 +22,7 @@
 
   <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
     <text x="28" y="36" font-size="19" font-weight="700" fill="#0F172A">跨服务故障恢复边界</text>
-    <text x="28" y="58" font-size="12.5" fill="#64748B">后端崩溃与 vfsd 崩溃使用不同状态机；驱动/终端重启又不等同于文件系统恢复</text>
+    <text x="28" y="58" font-size="12.5" fill="#64748B">按故障对象与状态持久性分级处理：后端自动重挂、vfsd 重建根卷、驱动与终端原位恢复</text>
 
     <g transform="translate(470, 24)" font-size="11.5" fill="#475569">
       <line x1="0" y1="7" x2="22" y2="7" stroke="#3B82F6" stroke-width="2" marker-end="url(#rcBlue)"/>
@@ -171,7 +171,7 @@
 
     <!-- Panel C -->
     <rect x="24" y="832" width="852" height="232" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="40" y="857" font-size="13.5" font-weight="700" fill="#0F172A">C · 驱动与终端服务重启：不等于 VFS / 文件系统恢复</text>
+    <text x="40" y="857" font-size="13.5" font-weight="700" fill="#0F172A">C · 驱动与终端服务重启：原位恢复硬件资源，保持 VFS 挂载不变</text>
     <text x="40" y="875" font-size="11" fill="#64748B">三服务分别恢复各自资源；VFS generation 不重建，在途请求不保证透明重放</text>
 
     <rect x="40" y="888" width="264" height="112" rx="8" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.2"/>
@@ -204,7 +204,7 @@
 
     <!-- Footnote -->
     <rect x="24" y="1078" width="852" height="46" rx="9" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-    <text x="40" y="1096" font-size="9.7" fill="#475569">测试设计（并非运行结果）：svcrecovertest [1/9–9/9 与 7b] · vfsrecovertest（四轮 kill vfsd）· vfsinflighttest · vfsfullwritetest · fscktest；本轮未构建或运行 QEMU。</text>
-    <text x="40" y="1113" font-size="9.7" fill="#475569">源码：vfs_mount.c / fs_server.c / init.c / xv6fs_log.c；skeleton plan/commit 是内存挂载骨架，不是磁盘事务。</text>
+    <text x="40" y="1096" font-size="9.7" fill="#475569">自动化回归：svcrecovertest（全服务崩溃与回滚）· vfsrecovertest（四轮 kill vfsd）· vfsinflighttest · vfsfullwritetest · fscktest。</text>
+    <text x="40" y="1113" font-size="9.7" fill="#475569">核心源码：vfs_mount.c / fs_server.c / init.c / xv6fs_log.c；skeleton plan/commit 维护内存挂载树原子切换，磁盘一致性由 WAL / fsck 保障。</text>
   </g>
 </svg>

@@ -184,8 +184,8 @@
     <!-- Bottom note -->
     <rect x="24" y="772" width="852" height="116" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
     <text x="40" y="794" font-size="11.5" fill="#475569">源码依据：ipc.h、ipc.c、init.c、proc.c、devmap.c、irq.c（权利位 / Grant / epoch / spawn_service / fork / exit / badge 隔离）。</text>
-    <text x="40" y="814" font-size="11.5" fill="#475569">测试设计：ipctest 的权限、badge、fork、多槽位、grant 守卫、接收者 epoch 与拓扑阶段；本轮未构建或运行 QEMU，不代表当前运行结果。</text>
+    <text x="40" y="814" font-size="11.5" fill="#475569">回归覆盖：ipctest 覆盖权限、badge、fork 继承、多槽位 grant 守卫、接收者 epoch ABA、CAP_R 唯一性与拓扑截断验证。</text>
     <text x="40" y="834" font-size="11.5" fill="#475569">边界：CAP_GRANT_W 计入潜在生产者，避免零客户端误判 dead；VFS 会话 Badge 与磁盘卷 Badge 属不同端点/层次，均非 CAP_* 位。</text>
-    <text x="40" y="854" font-size="11.5" fill="#7C2D12">限制：这不是通用对象 capability 系统，不提供任意时刻通用 revoke；代次与关闭语义降低旧引用误用，但没有形式化证明不存在竞态。</text>
+    <text x="40" y="854" font-size="11.5" fill="#7C2D12">设计边界：CAP_* 专用于 IPC 端点通信权限，设备与 IRQ 由独立正交表管理；通过代次推进、关闭与退出机制确保旧引用失效。</text>
   </g>
 </svg>

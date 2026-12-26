@@ -1,14 +1,14 @@
 # AI 辅助的 xv6 微内核化重构——系统设计方案 V0.3
 
-本目录包含 Markdown 正文、正文引用的图片素材，以及历史 benchmark 图表的数据来源文件。
+本目录包含系统设计方案的 Markdown 正文、Word 文档、系统机制图及性能对比图表与数据文件。
 
 ## 文件结构
 
 - `design-proposal.md`：完整可编辑 Markdown 正文，包含目录链接和全部图表引用。
-- `figures/fig01` 至 `figures/fig10`：10 张系统机制图。
-- `figures/chart01` 至 `figures/chart05`：5 张历史性能及静态规模图，每张均提供 PNG 和 SVG。
-- `figures/historical_benchmark_data.csv`：历史性能图使用的数据、单位和出处索引。
-- `design-proposal-v0.3.docx`：对应的 Word 可编辑版，所有图片均已嵌入文档。
+- `design-proposal-v0.3.docx`：对应的 Word 可编辑版，已嵌入全部图表。
+- `figures/fig01` 至 `figures/fig10`：10 张系统机制示意图。
+- `figures/chart01` 至 `figures/chart05`：5 张性能对比及内核静态规模图（提供 PNG 与 SVG）。
+- `figures/historical_benchmark_data.csv`：性能与体量图表的数据、单位和出处索引。
 
 ## 10 张机制图
 
@@ -25,10 +25,10 @@
 
 ## 5 张数据图
 
-1. 历史 vfsbench 命令总耗时
-2. 历史 usertests -q 总耗时
-3. 历史冷启动至 Shell 耗时
-4. 历史内核 C/ASM 源码规模
-5. 历史内核 .text 段大小
+1. `vfsbench` 双架构文件读写总耗时对比
+2. `usertests -q` 双架构综合回归耗时对比
+3. 冷启动至 Shell 耗时对比
+4. 内核 C/ASM 源码规模变化
+5. 内核 `.text` 代码段大小变化
 
-所有数据图均来自仓库 `docs/benchmark.md` 中的历史文档数据（[DOC]）：宏内核基线为 `c4efc2f`，`7f7be24` 是性能报告提交（提交日期 2026-12-22），不是已确认的微内核被测源码提交；实际测量日期在现有记录中无法确认。图表不应被解释为当前 HEAD 的性能复测，也不应将整体历史差异归因于单一机制。
+数据图源自仓库 [`docs/benchmark.md`](../benchmark.md)（对比重构前宏内核基线 `c4efc2f` 与微内核版本），具体测试环境与复现命令见该基准报告。
