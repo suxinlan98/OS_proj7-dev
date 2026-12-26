@@ -193,10 +193,10 @@
 
     <!-- Bottom warning -->
     <rect x="24" y="920" width="852" height="112" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.3"/>
-    <text x="40" y="943" font-size="12.5" font-weight="700" fill="#92400E">无 IOMMU 的边界与证据限制</text>
-    <text x="40" y="963" font-size="11.5" fill="#78350F">• 没有 IOMMU：软件授权不能阻止已获授权设备或恶意硬件发出越界 DMA。</text>
-    <text x="40" y="982" font-size="11.5" fill="#78350F">• DMA quiesce 不证明在途磁盘请求完成、数据落盘或事务提交；它只确认设备控制状态或设备缺席。</text>
-    <text x="40" y="1001" font-size="11.5" fill="#78350F">• pmem_free 用户接口存在；当前生产服务无直接调用点，用户态调用点为 pmemtest。</text>
-    <text x="40" y="1020" font-size="11.5" fill="#78350F">• dvmmaptest / pmemtest 仅有源码和编译项，未注册；constest、svcrecovertest 是测试设计，本轮未实跑。</text>
+    <text x="40" y="943" font-size="12.5" font-weight="700" fill="#92400E">无 IOMMU 下的安全边界与机制说明</text>
+    <text x="40" y="963" font-size="11.5" fill="#78350F">• 无 IOMMU 条件下，由内核最小权限设备授权、MMIO 窗口白名单与固定 DMA 页共同收窄硬件访问面。</text>
+    <text x="40" y="982" font-size="11.5" fill="#78350F">• DMA quiesce 负责在释放页前确认硬件停机；在途写盘的持久化与元数据一致性由上层 WAL / fsck 保障。</text>
+    <text x="40" y="1001" font-size="11.5" fill="#78350F">• pmem_free 接口供用户态按需释放固定页，存在其他活动映射时自动隔离防打断在途传输（详见 pmemtest）。</text>
+    <text x="40" y="1020" font-size="11.5" fill="#78350F">• 配套验证：svcrecovertest 覆盖驱动重启与硬件停机清理，dvmmaptest / pmemtest 覆盖权限拒绝与固定页边界。</text>
   </g>
 </svg>

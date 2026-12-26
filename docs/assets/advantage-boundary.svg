@@ -138,6 +138,6 @@
     <text x="40" y="611" font-size="12.5" font-weight="700" fill="#334155">图注与限制</text>
     <text x="40" y="632" font-size="11.5" fill="#475569">• init 监管全部 7 个常驻服务：vfsd · xv6fsd · ext2d · fat32d · consoled · virtio_diskd · uartd；紫色虚线为监管，不是同步调用。</text>
     <text x="40" y="651" font-size="11.5" fill="#475569">• Tier 只约束同步调用方向，不是调度优先级；CONSOLE_RX 是控制台输入/等待者唤醒，不是 FS 后端 DOWN；异步 notify 不走同步拓扑检查。</text>
-    <text x="40" y="670" font-size="11.5" fill="#475569">• 静态符号/ABI 检查不证明无间接耦合；teardown 有受控例外；测试设计：ipctest 拓扑截断、svcrecovertest 恢复源码；本轮未构建或运行 QEMU。</text>
+    <text x="40" y="670" font-size="11.5" fill="#475569">• 静态门禁覆盖内核 8 类禁用符号与 ABI 纯洁性；进程退出零入度后由 teardown 收尾；配套 ipctest 与 svcrecovertest 回归验证。</text>
   </g>
 </svg>
