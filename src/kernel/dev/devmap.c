@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
-// User-space device MMIO mapping subsystem (dvmmap / dvmunmap).
+// User-space logical device MMIO mapping & control subsystem
+// (dev_map / dev_unmap / devinfo / dev_ctl).
 //
-// Maps whitelisted device physical ranges into a dedicated high virtual
-// address window [DEV_MMIO_BASE, DEV_MMIO_TOP) above p->sz and below
-// TRAPFRAME so uvmfree()/uvmcopy() never touch MMIO physical addresses.
+// Maps HAL-resolved `(dev_id, region)` windows for exclusively authorized
+// driver processes (`p->priv.dev_mask`) into a dedicated high virtual address
+// window [DEV_MMIO_BASE, DEV_MMIO_TOP) above p->sz and below TRAPFRAME so
+// uvmfree()/uvmcopy() never touch MMIO physical addresses and zero raw
+// physical MMIO addresses are ever exposed to user space.
 //
 
 #include "types.h"
@@ -72,52 +75,6 @@ proc_dev_authorized(struct proc *p, int dev_id)
          ((p->priv.dev_mask & (1U << dev_id)) != 0);
 }
 
-static int
-pa_range_within(uint64 pa, uint64 size, uint64 base, uint64 limit)
-{
-  return size > 0 && base <= limit &&
-         pa >= base && pa <= limit && size <= limit - pa;
-}
-
-static int
-dev_mmio_matches_device(int dev_id, uint64 pa, uint64 size)
-{
-  struct dev_info info;
-  if(hal_dev_info(dev_id, &info) < 0)
-    return 0;
-
-  if(info.size > 0){
-    uint64 p_base = PGROUNDDOWN(info.pa);
-    uint64 p_limit = PGROUNDUP(info.pa + info.size);
-    if(pa_range_within(pa, size, p_base, p_limit))
-      return 1;
-  }
-  if(info.mmio_size > 0){
-    uint64 m_base = PGROUNDDOWN(info.mmio_pa);
-    uint64 m_limit = PGROUNDUP(info.mmio_pa + info.mmio_size);
-    if(pa_range_within(pa, size, m_base, m_limit))
-      return 1;
-  }
-  return 0;
-}
-
-// Permission and physical-range validation hook.
-// Restricts MMIO mapping strictly to the service process granted exclusive
-// authority for the matching hardware device, in addition to enforcing the
-// architecture MMIO whitelist.
-static int
-devmap_check_perm(struct proc *p, uint64 pa, uint64 size)
-{
-  if(p == 0 || !hal_dev_mmio_allowed(pa, size))
-    return -1;
-  for(int dev_id = 1; dev_id < NDEV_ID; dev_id++){
-    if(proc_dev_authorized(p, dev_id) &&
-       dev_mmio_matches_device(dev_id, pa, size))
-      return 0;
-  }
-  return -1;
-}
-
 // Allocate a non-overlapping virtual range [va, va + map_sz) inside
 // [DEV_MMIO_BASE, DEV_MMIO_TOP), leaving one unmapped guard page after
 // each mapping.
@@ -168,17 +125,25 @@ devmap_alloc_va(struct proc *p, uint64 map_sz, uint64 *out_va)
 }
 
 uint64
-sys_dvmmap(void)
+sys_dev_map(void)
 {
-  uint64 pa, size;
-  argaddr(0, &pa);
-  argaddr(1, &size);
-
-  if(size == 0 || pa + size < pa)
-    return (uint64)-1;
+  int dev_id, region;
+  uint64 size_out;
+  argint(0, &dev_id);
+  argint(1, &region);
+  argaddr(2, &size_out);
 
   struct proc *p = myproc();
-  if(devmap_check_perm(p, pa, size) < 0)
+  if(!proc_dev_authorized(p, dev_id))
+    return (uint64)-1;
+  if(region < 0 || region >= DEV_MAX_REGIONS)
+    return (uint64)-1;
+
+  uint64 pa = 0, size = 0;
+  int writable = 0;
+  if(hal_dev_region(dev_id, region, &pa, &size, &writable) < 0)
+    return (uint64)-1;
+  if(size == 0 || pa + size < pa)
     return (uint64)-1;
 
   uint64 pa_base = PGROUNDDOWN(pa);
@@ -210,7 +175,7 @@ sys_dvmmap(void)
     return (uint64)-1;
   }
 
-  if(uvmmap_dev(p, p->pagetable, va_base, pa_base, map_sz) < 0){
+  if(uvmmap_dev(p, p->pagetable, va_base, pa_base, map_sz, writable) < 0){
     release(&p->mm_lock);
     return (uint64)-1;
   }
@@ -223,34 +188,39 @@ sys_dvmmap(void)
   p->devmaps[slot].valid = 1;
   release(&p->mm_lock);
 
+  if(size_out != 0 &&
+     copyout(p, p->pagetable, size_out, (char *)&size, sizeof(size)) < 0){
+    acquire(&p->mm_lock);
+    if(p->devmaps[slot].valid && p->devmaps[slot].va == va_base){
+      uvmunmap(p, p->pagetable, p->devmaps[slot].va, p->devmaps[slot].npages, 0);
+      memset(&p->devmaps[slot], 0, sizeof(p->devmaps[slot]));
+    }
+    release(&p->mm_lock);
+    return (uint64)-1;
+  }
+
   return va_base + off;
 }
 
 uint64
-sys_dvmunmap(void)
+sys_dev_unmap(void)
 {
-  uint64 va, size;
+  uint64 va;
   argaddr(0, &va);
-  argaddr(1, &size);
 
-  if(size == 0 || va < DEV_MMIO_BASE || va >= DEV_MMIO_TOP)
+  if(va < DEV_MMIO_BASE || va >= DEV_MMIO_TOP)
     return (uint64)-1;
-
-  uint64 va_base = PGROUNDDOWN(va);
-  uint64 off = va - va_base;
-  if(off + size < size || off + size > DEV_MMIO_SIZE)
-    return (uint64)-1;
-  uint64 npages = PGROUNDUP(off + size) / PGSIZE;
 
   struct proc *p = myproc();
+  if(p == 0 || p->priv.dev_mask == 0)
+    return (uint64)-1;
+
   acquire(&p->mm_lock);
   for(int i = 0; i < NDEVMAP; i++){
     struct devmap *dm = &p->devmaps[i];
     if(!dm->valid)
       continue;
-    if(dm->va == va_base && dm->npages == npages &&
-       ((off == dm->off && size == dm->size) ||
-        (off == 0 && size == dm->npages * PGSIZE))){
+    if(va == dm->va + dm->off || va == dm->va){
       uvmunmap(p, p->pagetable, dm->va, dm->npages, 0);
       memset(dm, 0, sizeof(*dm));
       release(&p->mm_lock);
@@ -284,4 +254,26 @@ sys_devinfo(void)
   if(copyout(p, p->pagetable, out_va, (char *)&info, sizeof(info)) < 0)
     return (uint64)-1;
   return 0;
+}
+
+uint64
+sys_dev_ctl(void)
+{
+  int dev_id, cmd;
+  uint64 arg;
+  argint(0, &dev_id);
+  argint(1, &cmd);
+  argaddr(2, &arg);
+
+  struct proc *p = myproc();
+  if(!proc_dev_authorized(p, dev_id))
+    return (uint64)-1;
+
+  if(cmd == DEV_CTL_SET_BUS_MASTER){
+    if(arg > 1ULL)
+      return (uint64)-1;
+    return (uint64)(long)hal_dev_set_bus_master(dev_id, (int)arg);
+  }
+
+  return (uint64)-1;
 }

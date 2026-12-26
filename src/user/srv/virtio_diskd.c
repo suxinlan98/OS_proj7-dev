@@ -4,9 +4,11 @@
 //
 // Cache-free pure block I/O service:
 //   - Discovers hardware transport (VirtIO-MMIO v2 or VirtIO-PCI Modern) via
-//     devinfo(dev_id, &info), with zero compile-time architecture conditionals.
-//   - Maps MMIO / PCI BAR windows via dvmmap() and allocates pinned DMA pages
-//     via pmem_alloc() (respecting page-wise non-contiguity via scatter-gather).
+//     devinfo(dev_id, &info), with zero compile-time architecture conditionals
+//     and zero physical MMIO addresses exposed to user space.
+//   - Maps logical MMIO / read-only PCI function config / PCI BAR regions via
+//     dev_map(), gates PCI Bus Master via dev_ctl(), and allocates pinned DMA
+//     pages via pmem_alloc() (respecting page-wise non-contiguity via scatter-gather).
 //   - Receives interrupts via irq_bind()/irq_enable()/irq_ack() and performs a
 //     user-space post-irq_ack() used-ring recheck.
 //   - Serves concurrent BLK_OP_READ / BLK_OP_WRITE IPC requests using deferred
@@ -77,27 +79,22 @@ _Static_assert((MAX_WAITERS & (MAX_WAITERS - 1)) == 0,
 #define VIRTIO_BLK_T_OUT          1
 
 // PCI configuration space & VirtIO PCI capability constants
-#define PCI_VENDOR_ID             0x00
-#define PCI_DEVICE_ID             0x02
-#define PCI_COMMAND               0x04
-#define PCI_STATUS                0x06
-#define PCI_BAR0                  0x10
-#define PCI_CAPABILITY_LIST       0x34
+#define PCI_VENDOR_ID                0x00
+#define PCI_DEVICE_ID                0x02
+#define PCI_STATUS                   0x06
+#define PCI_CAPABILITY_LIST          0x34
 
-#define PCI_STATUS_CAP_LIST       0x10
+#define PCI_STATUS_CAP_LIST          0x10
 
-#define PCI_CMD_IO                0x1
-#define PCI_CMD_MEMORY            0x2
-#define PCI_CMD_MASTER            0x4
+#define PCI_VENDOR_VIRTIO            0x1af4
+#define PCI_DEVICE_VIRTIO_BLK_TRANS  0x1001
+#define PCI_DEVICE_VIRTIO_BLK        0x1042
 
-#define PCI_VENDOR_VIRTIO         0x1af4
-#define PCI_DEVICE_VIRTIO_BLK     0x1042
-
-#define PCI_CAP_ID_VNDR           0x09
-#define VPCI_CAP_COMMON_CFG       1
-#define VPCI_CAP_NOTIFY_CFG       2
-#define VPCI_CAP_ISR_CFG          3
-#define VPCI_CAP_DEVICE_CFG       4
+#define PCI_CAP_ID_VNDR              0x09
+#define VPCI_CAP_COMMON_CFG          1
+#define VPCI_CAP_NOTIFY_CFG          2
+#define VPCI_CAP_ISR_CFG             3
+#define VPCI_CAP_DEVICE_CFG          4
 
 struct virtq_desc {
   uint64 addr;
@@ -185,9 +182,7 @@ static uint64 disk_blocks;  // total capacity in BLK_BSIZE blocks
 static volatile uint32 *mmio_base;
 
 // PCI transport handles
-static uint64 ecam_va;
-static uint   pci_devno;
-static uint64 bar_pa[6];
+static uint64 cfg_va;
 static uint64 bar_sz[6];
 static uint64 bar_va[6];
 static volatile struct vpci_common_cfg *pci_common;
@@ -234,48 +229,24 @@ mmio_w32(uint32 off, uint32 val)
   mmio_base[off / 4] = val;
 }
 
-// ---- PCI ECAM helpers ----
-
-static inline uint64
-pci_cfg_va(uint dev, uint off)
-{
-  return ecam_va + ((uint64)dev << 15) + off;
-}
+// ---- Read-only per-function PCI config helpers ----
 
 static inline uint8
-pci_r8(uint dev, uint off)
+pci_cfg_r8(uint off)
 {
-  return *(volatile uint8 *)pci_cfg_va(dev, off);
+  return *(volatile uint8 *)(cfg_va + off);
 }
 
 static inline uint16
-pci_r16(uint dev, uint off)
+pci_cfg_r16(uint off)
 {
-  return *(volatile uint16 *)pci_cfg_va(dev, off);
+  return *(volatile uint16 *)(cfg_va + off);
 }
 
 static inline uint32
-pci_r32(uint dev, uint off)
+pci_cfg_r32(uint off)
 {
-  return *(volatile uint32 *)pci_cfg_va(dev, off);
-}
-
-static inline void
-pci_w16(uint dev, uint off, uint16 v)
-{
-  *(volatile uint16 *)pci_cfg_va(dev, off) = v;
-}
-
-static inline void
-pci_w32(uint dev, uint off, uint32 v)
-{
-  *(volatile uint32 *)pci_cfg_va(dev, off) = v;
-}
-
-static uint64
-align_up(uint64 v, uint64 align)
-{
-  return (v + align - 1) & ~(align - 1);
+  return *(volatile uint32 *)(cfg_va + off);
 }
 
 static void
@@ -442,163 +413,80 @@ vt_intr_ack(void)
 // ---- PCI transport initialization ----
 
 static uint64
-pci_map_bar_cap(uint8 bar, uint32 off, uint64 size)
+pci_map_bar_cap(const struct dev_info *info, uint8 bar, uint32 off, uint64 size)
 {
-  if(bar >= 6 || bar_pa[bar] == 0 || bar_sz[bar] == 0)
+  if(bar > DEV_REGION_BAR_MAX)
     return 0;
-  if(size == 0 || size > bar_sz[bar] || (uint64)off > bar_sz[bar] - size)
+  int region = DEV_REGION_BAR0 + (int)bar;
+  if((info->region_mask & (1U << region)) == 0)
     return 0;
   if(bar_va[bar] == 0){
-    uint64 va = dvmmap(bar_pa[bar], bar_sz[bar]);
-    if(va == MAP_FAILED)
+    uint64 sz = 0;
+    uint64 va = dev_map(dev_id, region, &sz);
+    if(va == MAP_FAILED || sz == 0)
       return 0;
     bar_va[bar] = va;
+    bar_sz[bar] = sz;
   }
+  if(size == 0 || size > bar_sz[bar] || (uint64)off > bar_sz[bar] - size)
+    return 0;
   return bar_va[bar] + off;
-}
-
-static int
-pci_bar_overlaps(int upto, uint64 base, uint64 sz)
-{
-  for(int j = 0; j < upto; j++){
-    if(bar_sz[j] == 0)
-      continue;
-    if(base < bar_pa[j] + bar_sz[j] && bar_pa[j] < base + sz)
-      return 1;
-  }
-  return 0;
 }
 
 static int
 init_pci_transport(const struct dev_info *info)
 {
-  ecam_va = dvmmap(info->pa, info->size);
-  if(ecam_va == MAP_FAILED)
+  if((info->region_mask & (1U << DEV_REGION_PCI_CFG)) == 0)
     return -1;
 
-  // Locate the instance-th VirtIO block PCI device on bus 0.
-  int found = 0;
-  uint32 seen = 0;
-  for(uint dev = 0; dev < 32; dev++){
-    uint16 vendor = pci_r16(dev, PCI_VENDOR_ID);
-    uint16 device = pci_r16(dev, PCI_DEVICE_ID);
-    if(vendor == PCI_VENDOR_VIRTIO && device == PCI_DEVICE_VIRTIO_BLK){
-      if(seen == info->instance){
-        pci_devno = dev;
-        found = 1;
-        break;
-      }
-      seen++;
-    }
-  }
-  if(!found)
+  // Ensure PCI Bus Master is gated off before VirtIO reset & DMA setup.
+  if(dev_ctl(dev_id, DEV_CTL_SET_BUS_MASTER, 0) < 0)
     return -1;
 
-  // Disable PCI decoding and Bus Master before probing BAR sizes (TRAP-07).
-  pci_w16(pci_devno, PCI_COMMAND, 0);
-  io_fence();
-
-  uint64 win_base = info->mmio_pa;
-  uint64 win_limit = info->mmio_pa + info->mmio_size;
-  uint64 next_mmio = win_base;
-
-  for(int i = 0; i < 6; i++){
-    uint off = PCI_BAR0 + (uint)i * 4;
-    uint32 old = pci_r32(pci_devno, off);
-
-    pci_w32(pci_devno, off, 0xffffffffU);
-    uint32 low = pci_r32(pci_devno, off);
-    pci_w32(pci_devno, off, old);
-
-    if(low == 0 || low == 0xffffffffU)
-      continue;
-    if(low & 0x1U)
-      continue;  // skip I/O BARs
-
-    int type = (int)((low >> 1) & 0x3U);
-    if(type == 0x2 && i + 1 < 6){
-      uint32 oldhi = pci_r32(pci_devno, off + 4);
-      pci_w32(pci_devno, off + 4, 0xffffffffU);
-      uint32 high = pci_r32(pci_devno, off + 4);
-      pci_w32(pci_devno, off + 4, oldhi);
-
-      uint64 mask = ((uint64)high << 32) | (low & ~0xfU);
-      uint64 sz = (uint64)(0 - mask);
-      if(sz == 0)
-        continue;
-      uint64 map_sz = align_up(sz, PGSIZE);
-      uint64 existing = ((uint64)oldhi << 32) | (old & ~0xfU);
-      uint64 addr;
-      if(existing >= win_base && existing + map_sz >= existing &&
-         existing + map_sz <= win_limit && (existing & (map_sz - 1)) == 0 &&
-         !pci_bar_overlaps(i, existing, map_sz)){
-        addr = existing;
-        if(addr + map_sz > next_mmio)
-          next_mmio = addr + map_sz;
-      } else {
-        addr = align_up(next_mmio, map_sz);
-        if(addr < next_mmio || addr + map_sz < addr || addr + map_sz > win_limit)
-          return -1;
-        next_mmio = addr + map_sz;
-        pci_w32(pci_devno, off, (uint32)addr);
-        pci_w32(pci_devno, off + 4, (uint32)(addr >> 32));
-      }
-      bar_pa[i] = addr;
-      bar_sz[i] = map_sz;
-      i++;
-    } else {
-      uint32 mask = low & ~0xfU;
-      uint64 sz = (uint32)(0 - mask);
-      if(sz == 0)
-        continue;
-      uint64 map_sz = align_up(sz, PGSIZE);
-      uint64 existing = old & ~0xfU;
-      uint64 addr;
-      if(existing >= win_base && existing + map_sz >= existing &&
-         existing + map_sz <= win_limit && (existing & (map_sz - 1)) == 0 &&
-         !pci_bar_overlaps(i, existing, map_sz)){
-        addr = existing;
-        if(addr + map_sz > next_mmio)
-          next_mmio = addr + map_sz;
-      } else {
-        addr = align_up(next_mmio, map_sz);
-        if(addr < next_mmio || addr + map_sz < addr || addr + map_sz > win_limit)
-          return -1;
-        next_mmio = addr + map_sz;
-        pci_w32(pci_devno, off, (uint32)addr);
-      }
-      bar_pa[i] = addr;
-      bar_sz[i] = map_sz;
-    }
-  }
-
-  // Parse VirtIO PCI capabilities with bounded traversal and BAR size checks.
-  if((pci_r16(pci_devno, PCI_STATUS) & PCI_STATUS_CAP_LIST) == 0)
+  uint64 cfg_sz = 0;
+  cfg_va = dev_map(dev_id, DEV_REGION_PCI_CFG, &cfg_sz);
+  if(cfg_va == MAP_FAILED || cfg_sz != PGSIZE)
     return -1;
-  uint cap = (uint)(pci_r8(pci_devno, PCI_CAPABILITY_LIST) & ~3U);
+
+  // Self-assert device isolation and read-only (!PTE_W) config-page protection.
+  if(dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, 0) != MAP_FAILED)
+    return -1;
+  if(devinfo(dev_id, (struct dev_info *)cfg_va) >= 0)
+    return -1;
+
+  uint16 vendor = pci_cfg_r16(PCI_VENDOR_ID);
+  uint16 device = pci_cfg_r16(PCI_DEVICE_ID);
+  if(vendor != PCI_VENDOR_VIRTIO ||
+     (device != PCI_DEVICE_VIRTIO_BLK && device != PCI_DEVICE_VIRTIO_BLK_TRANS))
+    return -1;
+
+  // Parse VirtIO PCI capabilities from offset 0 of this function's 4 KiB ECAM page.
+  if((pci_cfg_r16(PCI_STATUS) & PCI_STATUS_CAP_LIST) == 0)
+    return -1;
+  uint cap = (uint)(pci_cfg_r8(PCI_CAPABILITY_LIST) & ~3U);
   for(int steps = 0; cap != 0 && steps < 48; steps++){
     if(cap < 0x40 || cap + 2 > 256)
       break;
-    uint8 id = pci_r8(pci_devno, cap);
-    uint next = (uint)(pci_r8(pci_devno, cap + 1) & ~3U);
+    uint8 id = pci_cfg_r8(cap);
+    uint next = (uint)(pci_cfg_r8(cap + 1) & ~3U);
     if(id == PCI_CAP_ID_VNDR && cap + 16 <= 256){
-      uint8 cfg_type = pci_r8(pci_devno, cap + 3);
-      uint8 bar = pci_r8(pci_devno, cap + 4);
-      uint32 offset = pci_r32(pci_devno, cap + 8);
+      uint8 cfg_type = pci_cfg_r8(cap + 3);
+      uint8 bar = pci_cfg_r8(cap + 4);
+      uint32 offset = pci_cfg_r32(cap + 8);
       if(cfg_type == VPCI_CAP_COMMON_CFG){
         pci_common = (volatile struct vpci_common_cfg *)
-          pci_map_bar_cap(bar, offset, sizeof(struct vpci_common_cfg));
+          pci_map_bar_cap(info, bar, offset, sizeof(struct vpci_common_cfg));
       } else if(cfg_type == VPCI_CAP_NOTIFY_CFG && cap + 20 <= 256){
-        uint64 nva = pci_map_bar_cap(bar, offset, sizeof(uint16));
+        uint64 nva = pci_map_bar_cap(info, bar, offset, sizeof(uint16));
         if(nva != 0){
           pci_notify = (volatile uint16 *)nva;
-          pci_notify_mult = pci_r32(pci_devno, cap + 16);
+          pci_notify_mult = pci_cfg_r32(cap + 16);
           pci_notify_limit = bar_sz[bar] - offset;
         }
       } else if(cfg_type == VPCI_CAP_ISR_CFG){
-        pci_isr = (volatile uint8 *)pci_map_bar_cap(bar, offset, sizeof(uint8));
+        pci_isr = (volatile uint8 *)pci_map_bar_cap(info, bar, offset, sizeof(uint8));
       } else if(cfg_type == VPCI_CAP_DEVICE_CFG){
-        pci_devcfg = (volatile uint32 *)pci_map_bar_cap(bar, offset, sizeof(uint64));
+        pci_devcfg = (volatile uint32 *)pci_map_bar_cap(info, bar, offset, sizeof(uint64));
       }
     }
     cap = next;
@@ -607,18 +495,22 @@ init_pci_transport(const struct dev_info *info)
   if(!pci_common || !pci_notify || !pci_isr || !pci_devcfg)
     return -1;
 
-  // Enable target BAR decoding only; keep PCI_CMD_MASTER disabled until VirtIO
-  // reset completes and fresh DMA ring addresses are programmed.
-  pci_w16(pci_devno, PCI_COMMAND, PCI_CMD_IO | PCI_CMD_MEMORY);
-  io_fence();
   return 0;
 }
 
 static int
 init_mmio_transport(const struct dev_info *info)
 {
-  uint64 va = dvmmap(info->pa, info->size);
-  if(va == MAP_FAILED)
+  if((info->region_mask & (1U << DEV_REGION_MMIO0)) == 0)
+    return -1;
+  if(dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, 0) != MAP_FAILED)
+    return -1;
+  if(dev_ctl(dev_id, DEV_CTL_SET_BUS_MASTER, 0) >= 0)
+    return -1;
+
+  uint64 sz = 0;
+  uint64 va = dev_map(dev_id, DEV_REGION_MMIO0, &sz);
+  if(va == MAP_FAILED || sz < PGSIZE)
     return -1;
   mmio_base = (volatile uint32 *)va;
 
@@ -941,8 +833,8 @@ init_blk_hw(void)
     return -1;
 
   if(bus_type == DEV_BUS_PCI){
-    pci_w16(pci_devno, PCI_COMMAND, PCI_CMD_IO | PCI_CMD_MEMORY | PCI_CMD_MASTER);
-    io_fence();
+    if(dev_ctl(dev_id, DEV_CTL_SET_BUS_MASTER, 1) < 0)
+      return -1;
   }
 
   status |= VIRTIO_S_DRIVER_OK;

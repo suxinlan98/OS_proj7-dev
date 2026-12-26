@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 // Standalone user-space 16550A UART hardware driver (uartd).
-// Owns MMIO registers via dvmmap() and UART0_IRQ via irq_bind(), providing
+// Owns MMIO registers via dev_map() and UART0_IRQ via irq_bind(), providing
 // raw byte-stream TX/RX and async RX notifications to consoled.
 //
 
@@ -237,9 +237,26 @@ init_uart_hw(void)
   struct dev_info info;
   if(devinfo(DEV_ID_UART0, &info) < 0)
     return -1;
+  if(info.bus_type != DEV_BUS_MMIO ||
+     (info.region_mask & (1U << DEV_REGION_MMIO0)) == 0)
+    return -1;
 
-  uint64 va = dvmmap(info.pa, info.size);
-  if(va == (uint64)-1)
+  // Verify cross-device isolation and non-PCI dev_ctl rejection.
+  if(dev_map(DEV_ID_BLK0, DEV_REGION_MMIO0, 0) != MAP_FAILED)
+    return -1;
+  if(dev_ctl(DEV_ID_UART0, DEV_CTL_SET_BUS_MASTER, 0) >= 0)
+    return -1;
+
+  uint64 sz = 0;
+  uint64 va = dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, &sz);
+  if(va == MAP_FAILED || sz < 8)
+    return -1;
+  // Exercise sub-page offset unmap + remap (e.g. LoongArch UART0 +0x1e0).
+  if(dev_unmap(va) < 0)
+    return -1;
+  sz = 0;
+  va = dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, &sz);
+  if(va == MAP_FAILED || sz < 8)
     return -1;
 
   uart_regs = (volatile uchar *)va;

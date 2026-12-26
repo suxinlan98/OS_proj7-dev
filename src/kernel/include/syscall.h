@@ -1,4 +1,4 @@
-// System call numbers (1..44, strictly < 64 for uint64 syscall_mask)
+// System call numbers (1..45, strictly < 64 for uint64 syscall_mask)
 
 // Base unprivileged self + IPC syscalls (1..20)
 #define SYS_exit               1
@@ -48,9 +48,9 @@
 #define SYS_irq_disable       37
 #define SYS_irq_ack           38
 
-// Device MMIO & info syscalls (39..41)
-#define SYS_dvmmap            39
-#define SYS_dvmunmap          40
+// Device MMIO, info & control syscalls (39..41, 45)
+#define SYS_dev_map           39
+#define SYS_dev_unmap         40
 #define SYS_devinfo           41
 
 // Pinned physical memory syscalls (42..43)
@@ -59,6 +59,9 @@
 
 // Root supervisor privilege delegation syscall (44)
 #define SYS_proc_set_priv     44
+
+// Device bus-master / hardware control syscall (45)
+#define SYS_dev_ctl           45
 
 // Per-process 64-bit syscall capability bitmasks
 #define SYSCALL_BIT(n) (1ULL << (n))
@@ -111,9 +114,10 @@
   SYSCALL_BIT(SYS_irq_ack))
 
 #define SYSCALL_MASK_DEV ( \
-  SYSCALL_BIT(SYS_dvmmap) | \
-  SYSCALL_BIT(SYS_dvmunmap) | \
-  SYSCALL_BIT(SYS_devinfo))
+  SYSCALL_BIT(SYS_dev_map) | \
+  SYSCALL_BIT(SYS_dev_unmap) | \
+  SYSCALL_BIT(SYS_devinfo) | \
+  SYSCALL_BIT(SYS_dev_ctl))
 
 #define SYSCALL_MASK_PMEM ( \
   SYSCALL_BIT(SYS_pmem_alloc) | \

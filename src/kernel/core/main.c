@@ -26,6 +26,7 @@ main()
     trapinit();      // trap vectors
     trapinithart();  // install kernel trap vector
     hal_intr_init(); // set up interrupt controller
+    hal_dev_init();  // enumerate and assign platform/PCI device regions
     hal_intr_inithart();
     userinit();      // first user process (root supervisor PID 1)
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);

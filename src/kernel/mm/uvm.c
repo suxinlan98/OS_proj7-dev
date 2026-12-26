@@ -831,15 +831,17 @@ uvm_write_exec(struct proc *dst_p, uint64 dst_va,
 }
 
 int
-uvmmap_dev(struct proc *p, pagetable_t pagetable, uint64 va, uint64 pa, uint64 size)
+uvmmap_dev(struct proc *p, pagetable_t pagetable, uint64 va, uint64 pa,
+           uint64 size, int writable)
 {
   if((va % PGSIZE) != 0 || (pa % PGSIZE) != 0 || (size % PGSIZE) != 0 || size == 0)
     return -1;
   if(va < DEV_MMIO_BASE || va + size < va || va + size > DEV_MMIO_TOP)
     return -1;
 
+  uint64 perm = writable ? VM_DEV_PERM : VM_DEV_RO_PERM;
   for(uint64 off = 0; off < size; off += PGSIZE){
-    if(mappages(pagetable, va + off, PGSIZE, pa + off, VM_DEV_PERM) != 0){
+    if(mappages(pagetable, va + off, PGSIZE, pa + off, perm) != 0){
       if(off > 0)
         uvmunmap(p, pagetable, va, off / PGSIZE, 0);
       return -1;
