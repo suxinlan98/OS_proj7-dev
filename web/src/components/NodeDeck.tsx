@@ -114,11 +114,18 @@ export function NodeDeck({
         ? (snapshot?.shPid ? 'alive' : 'restarting')
         : (serviceState?.procState ?? 'boot');
 
+  const isBootingNode =
+    !snapshot ||
+    (isService && serviceState?.status === 'booting') ||
+    (selectedNode === 'sh' && snapshot.shPid === null && !snapshot.shVerified);
+
   const genPill =
     selectedNode === 'kernel' ? (
       <span className="gen-pill">常驻内核态</span>
     ) : selectedNode === 'init' ? (
       <span className="gen-pill">PID 1 · 常驻根进程 (Gen 1)</span>
+    ) : isBootingNode ? (
+      <span className="gen-pill">代次采集中…</span>
     ) : (
       <span
         className={`gen-pill ${liveRestarts > 0 ? 'bumped' : ''}`}

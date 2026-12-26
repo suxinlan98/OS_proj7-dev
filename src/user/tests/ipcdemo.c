@@ -232,6 +232,17 @@ demo_badge(void)
   }
 
   int cli_pid = fork();
+  if(cli_pid < 0){
+    close(rp[0]);
+    close(rp[1]);
+    ipc_close(cli_w);
+    ipc_close(scoped_gw);
+    ipc_close(master);
+    kill(srv_pid);
+    wait(0);
+    printf("[ipcdemo] END case=badge ok=0 ticks=%d\n", uptime() - t0);
+    return 1;
+  }
   if(cli_pid == 0){
     close(rp[0]);
     struct badge_child_report rep;
@@ -438,6 +449,17 @@ demo_topo(void)
   ipc_close(up_ep);
   ipc_close(leaf_pin);
 
+  if(sib_pid < 0 || leaf_pid < 0 || mid_pid < 0){
+    ipc_close(mid_cli);
+    ipc_close(sib_pin);
+    ipc_close(up_recv);
+    if(sib_pid > 0){ kill(sib_pid); wait(0); }
+    if(leaf_pid > 0){ kill(leaf_pid); wait(0); }
+    if(mid_pid > 0){ kill(mid_pid); wait(0); }
+    printf("[ipcdemo] END case=topo ok=0 ticks=%d\n", uptime() - t0);
+    return 1;
+  }
+
   struct ipc_request_msg creq, nmsg;
   struct ipc_reply_msg cresp;
   memset(&creq, 0, sizeof(creq));
@@ -582,6 +604,12 @@ demo_grant(void)
 
   close(rp[1]);
   ipc_close(ep);
+  if(srv_pid < 0){
+    close(rp[0]);
+    ipc_close(cli_cap);
+    printf("[ipcdemo] END case=grant ok=0 ticks=%d\n", uptime() - t0);
+    return 1;
+  }
 
   struct ipc_request_msg req;
   struct ipc_reply_msg resp;
@@ -708,6 +736,12 @@ demo_async(void)
     exit(0);
   }
   ipc_close(srv_ep);
+  if(srv_pid < 0){
+    ipc_close(rep_r);
+    ipc_close(srv_w);
+    printf("[ipcdemo] END case=async ok=0 ticks=%d\n", uptime() - t0);
+    return 1;
+  }
 
   printf("[ipcdemo] ACTOR case=async role=client pid=%d tier=0\n", getpid());
   printf("[ipcdemo] ACTOR case=async role=worker pid=%d tier=0\n", srv_pid);
@@ -890,6 +924,11 @@ demo_bench(void)
     exit(0);
   }
   ipc_close(bench_ep);
+  if(ipc_srv_pid < 0){
+    ipc_close(cli_cap);
+    printf("[ipcdemo] END case=bench ok=0 ticks=%d\n", uptime() - t0);
+    return 1;
+  }
 
   // Warmup round so child is parked inside ipc_recv before timer starts.
   struct ipc_request_msg req;
@@ -916,15 +955,26 @@ demo_bench(void)
   wait(&st_ipc);
 
   // --- Part B: POSIX pipe over user-space vfsd (1 warmup + DEMO_BENCH_N) ---
-  int p2c[2], c2p[2];
+  int p2c[2] = { -1, -1 }, c2p[2] = { -1, -1 };
   int pipe_ok = (pipe(p2c) == 0 && pipe(c2p) == 0);
   int pipe_pid = -1;
   int pipe_ticks = 0;
   int st_pipe = -1;
 
-  if(pipe_ok){
+  if(!pipe_ok){
+    if(p2c[0] >= 0) close(p2c[0]);
+    if(p2c[1] >= 0) close(p2c[1]);
+    if(c2p[0] >= 0) close(c2p[0]);
+    if(c2p[1] >= 0) close(c2p[1]);
+  } else {
     pipe_pid = fork();
-    if(pipe_pid == 0){
+    if(pipe_pid < 0){
+      pipe_ok = 0;
+      close(p2c[0]);
+      close(p2c[1]);
+      close(c2p[0]);
+      close(c2p[1]);
+    } else if(pipe_pid == 0){
       close(p2c[1]);
       close(c2p[0]);
       struct ipc_request_msg rbuf;
@@ -940,38 +990,39 @@ demo_bench(void)
       close(p2c[0]);
       close(c2p[1]);
       exit(0);
-    }
-    close(p2c[0]);
-    close(c2p[1]);
+    } else {
+      close(p2c[0]);
+      close(c2p[1]);
 
-    struct ipc_request_msg wbuf;
-    struct ipc_reply_msg rbuf;
-    memset(&wbuf, 0, sizeof(wbuf));
-    memset(&rbuf, 0, sizeof(rbuf));
+      struct ipc_request_msg wbuf;
+      struct ipc_reply_msg rbuf;
+      memset(&wbuf, 0, sizeof(wbuf));
+      memset(&rbuf, 0, sizeof(rbuf));
 
-    // Warmup round
-    if(write_all(p2c[1], &wbuf, sizeof(wbuf)) < 0 ||
-       read_all(c2p[0], &rbuf, sizeof(rbuf)) < 0)
-      pipe_ok = 0;
-
-    printf("[ipcdemo] PHASE case=bench name=pipe_start\n");
-    int tp0 = uptime();
-    for(int i = 0; pipe_ok && i < DEMO_BENCH_N; i++){
-      wbuf.data[0] = (uint64)i;
+      // Warmup round
       if(write_all(p2c[1], &wbuf, sizeof(wbuf)) < 0 ||
-         read_all(c2p[0], &rbuf, sizeof(rbuf)) < 0 ||
-         rbuf.data[0] != (uint64)(i + 1)){
+         read_all(c2p[0], &rbuf, sizeof(rbuf)) < 0)
         pipe_ok = 0;
-        break;
+
+      printf("[ipcdemo] PHASE case=bench name=pipe_start\n");
+      int tp0 = uptime();
+      for(int i = 0; pipe_ok && i < DEMO_BENCH_N; i++){
+        wbuf.data[0] = (uint64)i;
+        if(write_all(p2c[1], &wbuf, sizeof(wbuf)) < 0 ||
+           read_all(c2p[0], &rbuf, sizeof(rbuf)) < 0 ||
+           rbuf.data[0] != (uint64)(i + 1)){
+          pipe_ok = 0;
+          break;
+        }
       }
+      pipe_ticks = uptime() - tp0;
+      printf("[ipcdemo] PHASE case=bench name=pipe_end ticks=%d count=%d req=%d resp=%d\n",
+             pipe_ticks, DEMO_BENCH_N, (int)sizeof(struct ipc_request_msg),
+             (int)sizeof(struct ipc_reply_msg));
+      close(p2c[1]);
+      close(c2p[0]);
+      wait(&st_pipe);
     }
-    pipe_ticks = uptime() - tp0;
-    printf("[ipcdemo] PHASE case=bench name=pipe_end ticks=%d count=%d req=%d resp=%d\n",
-           pipe_ticks, DEMO_BENCH_N, (int)sizeof(struct ipc_request_msg),
-           (int)sizeof(struct ipc_reply_msg));
-    close(p2c[1]);
-    close(c2p[0]);
-    wait(&st_pipe);
   }
 
   printf("[ipcdemo] ACTOR case=bench role=client pid=%d tier=0\n", getpid());

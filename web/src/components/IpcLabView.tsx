@@ -260,7 +260,7 @@ function buildSwimlaneSpec(
           {
             from: 2,
             to: 1,
-            label: '越权写只读窗 slot0:R & 读只写窗 slot1:W',
+            label: '写只读窗 slot0 / 读只写窗 slot1',
             badge:
               c2 && c4
                 ? `✕ ${fmtRc(c2.rc)} / ${c4.rc}`
@@ -270,7 +270,7 @@ function buildSwimlaneSpec(
           {
             from: 2,
             to: 1,
-            label: '越界拷贝攻击 ipc_grant_read(len=128 > 64)',
+            label: '越界拷贝攻击 (len=128 > 64)',
             badge: c3 ? `✕ ${fmtRc(c3.rc)}` : '✕ EIPC_INVAL (-1)',
             tone: 'blocked',
           },
@@ -900,32 +900,32 @@ export function IpcLabView({
                   <table className="ipclab-table">
                     <thead>
                       <tr>
-                        <th>操作 / 攻防项</th>
-                        <th>实机返回</th>
-                        <th>观测细节</th>
-                        <th>结论</th>
+                        <th style={{ width: '36%' }}>操作 / 攻防项</th>
+                        <th style={{ width: '32%' }}>实机返回</th>
+                        <th style={{ width: '32%' }}>观测细节</th>
                       </tr>
                     </thead>
                     <tbody>
                       {activeResult.checks.map((chk) => (
                         <tr key={chk.id}>
-                          <td className="mono-cell">{chk.op}</td>
+                          <td className="mono-cell op-cell">{chk.op}</td>
                           <td className="mono-cell">
                             <span
                               className={`rc-badge ${
-                                chk.rc === 0 ? 'ok' : 'blocked'
+                                !chk.ok
+                                  ? 'fail'
+                                  : chk.rc === 0
+                                    ? 'ok'
+                                    : 'blocked'
                               }`}
+                              title={chk.ok ? '断言通过 (PASS)' : `期望 ${chk.expect}，实际 ${chk.rc}`}
                             >
+                              {chk.ok ? '✓ ' : '✕ '}
                               {fmtRc(chk.rc, chk.op)}
                             </span>
                           </td>
-                          <td className="mono-cell detail-cell">{chk.detail}</td>
-                          <td>
-                            <span
-                              className={`status-pill ${chk.ok ? 'protected' : 'fused'}`}
-                            >
-                              {chk.ok ? 'PASS' : 'FAIL'}
-                            </span>
+                          <td className="mono-cell detail-cell">
+                            {chk.detail.replace(/,/g, ', ')}
                           </td>
                         </tr>
                       ))}

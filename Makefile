@@ -233,10 +233,8 @@ web:
 		exit 1; \
 	fi; \
 	for a in riscv loongarch; do \
-		if [ ! -f "build/$$a/kernel/kernel" ] || [ ! -f "build/$$a/fs.img" ]; then \
-			echo "[web] building missing $$a kernel and fs.img..."; \
-			MAKEFLAGS= $(MAKE) -C "$(XV6_DIR)" -j"$(BUILD_JOBS)" ARCH="$$a" kernel/kernel fs.img; \
-		fi; \
+		echo "[web] ensuring $$a kernel and fs.img are up to date..."; \
+		MAKEFLAGS= $(MAKE) -s -C "$(XV6_DIR)" -j"$(BUILD_JOBS)" ARCH="$$a" kernel/kernel fs.img; \
 	done; \
 	if [ ! -d "web/node_modules" ]; then \
 		echo "[web] installing npm dependencies..."; \

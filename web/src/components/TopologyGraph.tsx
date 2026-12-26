@@ -225,6 +225,19 @@ export function TopologyGraph({
       return;
     }
 
+    // Avoid replaying stale pulses automatically when navigating back to View 01;
+    // explicit replay clicks always animate regardless of pulse age.
+    const isFresh = Date.now() - latestRelayPulse.ts < 3000;
+    if (!isFresh && replayNonce === 0) {
+      setRelayAnim({
+        pulseId: latestRelayPulse.id,
+        hopIndex: hops.length - 1,
+        progress: 1,
+        running: false,
+      });
+      return;
+    }
+
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;

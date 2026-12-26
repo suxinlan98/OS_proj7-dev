@@ -2296,13 +2296,14 @@ textarea {
 
 .ipclab-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 11px;
 }
 
 .ipclab-table th {
   text-align: left;
-  padding: 5px 7px;
+  padding: 5px 6px;
   background: #f5f4ef;
   color: var(--ink-muted);
   font-size: 10px;
@@ -2312,7 +2313,7 @@ textarea {
 }
 
 .ipclab-table td {
-  padding: 5px 7px;
+  padding: 5px 6px;
   border-bottom: 1px solid #f0efe9;
   vertical-align: middle;
 }
@@ -2323,7 +2324,12 @@ textarea {
 
 .ipclab-table .mono-cell {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
+}
+
+.ipclab-table .op-cell {
+  overflow-wrap: anywhere;
+  color: var(--ink);
 }
 
 .ipclab-table .detail-cell {
@@ -2335,7 +2341,7 @@ textarea {
 .rc-badge {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
@@ -2349,6 +2355,12 @@ textarea {
 }
 
 .rc-badge.blocked {
+  background: #fff3eb;
+  border: 1px solid var(--braun-orange-border);
+  color: #c2410c;
+}
+
+.rc-badge.fail {
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
   color: var(--danger);

@@ -1710,7 +1710,10 @@ export class QemuSession extends EventEmitter {
     if (!safe) return;
 
     let submittedCmd: string | null = null;
-    for (const ch of safe) {
+    // Strip ANSI CSI/SS3 escape sequences (e.g. arrow keys `\x1b[A`) only from
+    // our local command-tracking buffer so they do not pollute relay inference.
+    const cleanedForBuf = safe.replace(/\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z])/g, '');
+    for (const ch of cleanedForBuf) {
       if (ch === '\r' || ch === '\n') {
         const cmd = this.userLineBuf.trim();
         this.userLineBuf = '';
