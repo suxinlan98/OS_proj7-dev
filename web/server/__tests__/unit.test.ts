@@ -5,22 +5,29 @@ import http from 'node:http';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  IPC_LAB_CATALOG,
+  IPC_LAB_ORDER,
   KERNEL_SOURCES,
+  NODE_CAPABILITY_CONTRACTS,
   SERVICE_CATALOG,
   SH_SOURCES,
   TOPO_SOURCE_LINK,
   type SourceLink,
 } from '../../shared/catalog.js';
+import type { SelectableNodeId } from '../../shared/protocol.js';
 import { validateGuestPath, validateTextContent } from '../fs-bridge.js';
 import { createConsoleServer } from '../index.js';
 import { extractCommandBody } from '../qemu-session.js';
 import { readRepoSource, SourceAccessError } from '../source-reader.js';
 import {
+  createIpcDemoLineTimings,
   inferCommandPulses,
   parseInvariantOutput,
+  parseIpcDemoOutput,
   parseLsOutput,
   parseTelemetryLine,
   parseVfsBenchOutput,
+  recordIpcDemoTimingLine,
   TelemetryStreamParser,
 } from '../telemetry-parser.js';
 
@@ -166,6 +173,103 @@ describe('telemetry-parser', () => {
       })
     ).toBe('prompt=$ ');
     expect(inferCommandPulses('cat /mnt/a > /fat/b').length).toBe(2);
+
+    // Verify staged hop-by-hop architectural relay paths (downward request + upward reply/CAP_N)
+    const ext2Pulses = inferCommandPulses('ls /mnt');
+    expect(ext2Pulses.length).toBe(1);
+    expect(ext2Pulses[0].hops.length).toBe(8);
+    expect(ext2Pulses[0].hops[0]).toMatchObject({
+      edge: 'sh-vfsd',
+      direction: 'down',
+      fromNode: 'sh',
+      toNode: 'vfsd',
+    });
+    expect(ext2Pulses[0].hops[2].isolation).toContain('EXT2');
+    expect(ext2Pulses[0].hops[7]).toMatchObject({
+      edge: 'sh-vfsd',
+      direction: 'up',
+      reversePath: true,
+      fromNode: 'vfsd',
+      toNode: 'sh',
+    });
+
+    const consolePulses = inferCommandPulses('echo hello');
+    expect(consolePulses[0].hops.length).toBe(7);
+    expect(consolePulses[0].hops[4]).toMatchObject({
+      edge: 'uartd-consoled',
+      direction: 'up',
+      reversePath: false,
+      kind: 'notify',
+    });
+    expect(consolePulses[0].hops[5]).toMatchObject({
+      edge: 'consoled-vfsd',
+      direction: 'up',
+      reversePath: false,
+      kind: 'notify',
+    });
+  });
+
+  it('parses ipcdemo structured output and streaming phase wall-clock timings', () => {
+    const sample = [
+      '[ipcdemo] BEGIN case=topo',
+      '[ipcdemo] ACTOR case=topo role=client pid=10 tier=0',
+      '[ipcdemo] ACTOR case=topo role=mid pid=15 tier=20',
+      '[ipcdemo] ACTOR case=topo role=leaf pid=14 tier=30',
+      '[ipcdemo] CHECK case=topo id=down_call op=ipc_call(Mid:20->Leaf:30) rc=0 expect=0 ok=1 detail=EIPC_OK',
+      '[ipcdemo] CHECK case=topo id=up_call_topo op=ipc_call(Leaf:30->Mid:20) rc=-7 expect=-7 ok=1 detail=EIPC_TOPO',
+      '[ipcdemo] END case=topo ok=1 ticks=0',
+      '[ipcdemo] BEGIN case=async',
+      '[ipcdemo] ACTOR case=async role=client pid=10 tier=0',
+      '[ipcdemo] ACTOR case=async role=worker pid=17 tier=0',
+      '[ipcdemo] PHASE case=async name=sync_start',
+      '[ipcdemo] PHASE case=async name=sync_end ticks=6 count=6',
+      '[ipcdemo] PHASE case=async name=async_start',
+      '[ipcdemo] PHASE case=async name=async_end ticks=1 count=6 peak=6 order=5,4,3,2,1,0',
+      '[ipcdemo] CHECK case=async id=sync_serial op=ipc_call(x6,1t) rc=0 expect=0 ok=1 detail=ticks=6',
+      '[ipcdemo] CHECK case=async id=async_pipeline op=ipc_acall+areap(x6) rc=0 expect=0 ok=1 detail=ticks=1,peak=6',
+      '[ipcdemo] END case=async ok=1 ticks=7',
+    ];
+    const timings = createIpcDemoLineTimings();
+    const fakeStamps = [
+      100, 102, 103, 104, 105, 106, 118,
+      120, 121, 122, 125, 735, 740, 855, 856, 857, 860,
+    ];
+    sample.forEach((line, i) => recordIpcDemoTimingLine(timings, line, fakeStamps[i]));
+
+    const parsed = parseIpcDemoOutput(sample.join('\n'), 'loongarch', timings, 760);
+    expect(parsed.length).toBe(2);
+    expect(parsed[0]).toMatchObject({
+      id: 'topo',
+      arch: 'loongarch',
+      passed: true,
+      wallMs: 18,
+    });
+    expect(parsed[0].actors).toHaveLength(3);
+    expect(parsed[0].checks[1].rc).toBe(-7);
+
+    expect(parsed[1]).toMatchObject({
+      id: 'async',
+      passed: true,
+      ticks: 7,
+      wallMs: 740,
+    });
+    expect(parsed[1].metrics).toEqual([
+      {
+        key: 'sync_serial',
+        label: '同步串行 ipc_call',
+        ticks: 6,
+        wallMs: 610,
+        count: 6,
+      },
+      {
+        key: 'async_pipeline',
+        label: '并发管线 ipc_acall/areap',
+        ticks: 1,
+        wallMs: 115,
+        count: 6,
+        extra: { peak: '6', order: '5,4,3,2,1,0' },
+      },
+    ]);
   });
 });
 
@@ -197,6 +301,24 @@ describe('fs-bridge path and content validation', () => {
 
 describe('source-reader security whitelist', () => {
   it('resolves dynamic symbol anchors and verifies every catalog SourceLink against live src/', () => {
+    const allNodeIds: SelectableNodeId[] = [
+      'init',
+      'vfsd',
+      'xv6fsd',
+      'ext2d',
+      'fat32d',
+      'consoled',
+      'virtio_diskd',
+      'uartd',
+      'sh',
+      'kernel',
+    ];
+    for (const id of allNodeIds) {
+      expect(NODE_CAPABILITY_CONTRACTS[id]).toBeDefined();
+      expect(NODE_CAPABILITY_CONTRACTS[id].caps.length).toBeGreaterThan(0);
+      expect(NODE_CAPABILITY_CONTRACTS[id].denials.length).toBeGreaterThan(0);
+    }
+
     const allLinks: SourceLink[] = [
       TOPO_SOURCE_LINK,
       ...SH_SOURCES,
@@ -206,6 +328,11 @@ describe('source-reader security whitelist', () => {
         ...svc.sources('riscv'),
         ...svc.sources('loongarch'),
       ]),
+      ...allNodeIds.flatMap((id) => [
+        NODE_CAPABILITY_CONTRACTS[id].initSource('riscv'),
+        NODE_CAPABILITY_CONTRACTS[id].initSource('loongarch'),
+      ]),
+      ...IPC_LAB_ORDER.flatMap((id) => IPC_LAB_CATALOG[id].sources),
     ];
 
     for (const link of allLinks) {
@@ -346,6 +473,15 @@ describe('HTTP API validation and static Range serving', () => {
       { 'Content-Type': 'application/json' }
     );
     expect(longCmd.status).toBe(400);
+
+    const badIpcLab = await rawHttp(
+      port,
+      'POST',
+      '/api/ipc-lab/run',
+      JSON.stringify({ target: 'nonexistent_case' }),
+      { 'Content-Type': 'application/json' }
+    );
+    expect(badIpcLab.status).toBe(400);
   });
 
   it('serves audio assets with Content-Length, Accept-Ranges, HTTP 206 Range, and HEAD support', async () => {

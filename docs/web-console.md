@@ -15,6 +15,7 @@
 | **`01 分层拓扑与 IPC 自愈` + `</> 查看源码`** | Demo 质量 · 设计精巧度 · 运行稳定性 | 一眼看清 4 层用户态 DAG、用户/内核特权边界、`EIPC_TOPO` 单向截断、同步 IPC 与 `CAP_N` 异步通知；任意点击 8 个进程实机 `kill` 验证自愈/防杀/熔断，并直链真实 `src/` 源码 |
 | **`02 三卷文件系统`（实机命令 1:1 映射）** | 功能完成度 · 运行稳定性 | 同时操作 `xv6fs`（`/`）、`ext2`（`/mnt`）、`FAT32`（`/fat`，含 LFN），验证跨卷复制、在线强杀单卷服务时其余卷零中断、自动重挂与离线 `fsck` 一致性检查 |
 | **`03 双架构性能与不变量验真`** | 设计精巧度 · 功能完成度 · 运行稳定性 | 同屏对比 RV64 / LA64 对宏内核基线（`c4efc2f`）的 **2.3×–5.5×** 提速与 TCB 精简（`.text -15%`、`FS/驱动 0 残留 8/8`），并支持实机跑 `vfsbench` 及 4 项核心不变量测试（`ipctest` / `svcrecovertest` / `fscktest` / `dvmmaptest+pmemtest`） |
+| **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 零内核修改、零新增 syscall，通过轻量用户态程序 `ipcdemo` 实机演示 Badge 防伪造、`EIPC_TOPO` 死锁截断、零拷贝 Grant 越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
 | **`MOD.B // LIVE QEMU PTY` + 离线语音剧场** | Demo 质量 · 现场答辩效率 | 100% 真实 QEMU 伪终端输出杜绝“假动画”质疑；7 段事件屏障同步的离线中文讲解支持 2 分 40 秒连贯放映，且任意时刻可无缝切换自由探索 |
 
 ---
@@ -35,11 +36,12 @@
   - `Tier 130` 与底部黑块之间以全宽虚线与居中胶囊清晰划出 **`▲ 用户态独立进程 · 特权边界 (IPC / MMIO / IRQ) · 内核态 TCB ▼`**。
 - **直观 IPC 图谱与真实因果脉冲**：
   - 顶栏图例固定区分 4 类通路：**同步 IPC 下行实线箭头**、`CAP_N` 异步通知上行绿虚线箭头、当前选中链路博朗橙高亮、`/boot/init` 监管重启点线弧；关键通道直接挂载协议与隔离徽章（`ipc_call · vfs_abi`、`fs_abi (FS_OP_* · nlookup)`、`Badge: XV6 / EXT2 / FAT32`、`CAP_N 异步 ↑`、`dvmmap · pmem · DMA 静默`、`dvmmap · UART0_IRQ`）。
-  - **零伪造因果动画**：不做无意义的持续跑马灯；仅当真实 QEMU 发生对应操作时沿真实路径触发一次 400 ms 克制脉冲（如读写 `/mnt` 点亮 `sh → vfsd → ext2d → virtio_diskd`；终端键入点亮 `uartd → consoled → vfsd` 绿色上行 `CAP_N`；强杀服务时入边短暂闪烁 `EIPC_DEAD` → 硬件边闪烁 `DMA 静默 ✓` → `init` 控制弧脉冲 → 节点 PID 刷新恢复绿灯）。
+  - **分层逐跳接力示意动画（无虚假延迟/抓包）**：不做无意义的持续跑马灯；仅当真实 QEMU 命令触发时（无论是 UI 操作还是终端直接敲击命令），沿微内核分层（`Tier 0 → 110 → 120 → 130 → TCB → 回传 / CAP_N 异步通知`）逐跳推进并回传，在顶部路径示意条实时标明协议层（`vfs_abi`/`fs_abi`/`blk_abi`/`console_abi`/`uart_abi`/`dvmmap`）与隔离属性（`CAP_VFSD`、单调 `Epoch Badge`、分区 `Badge`、`CAP_N` 非阻塞上报等），并明确标注「架构路径示意 · 非抓包」且支持本地重放。
 - **底部选中节点实体操控区（Node Control Deck）**：
-  - 节点卡片内不塞冗余按钮；点击任意节点后，下方操控区展示：
-    - 标题行：`SELECTED: <svc>` + **诚实状态胶囊**（未触发实机崩溃前显示「待注入验证 · PID <N>」，实测触发后显示真实 PID 跳变与宿主机实测耗时，如 `PID 4 → 17 · 38 ms 透明自愈`）+ **`</> 查看源码`** 按钮（展开轻量化右侧只读源码抽屉，高亮对应关键函数，关闭时零占位）。
-    - 4 项结构化诊断卡：**`能否恢复`** · **`IPC 与隔离边界`** · **`硬件/状态门禁`** · **`如何恢复（实时步骤）`**（恢复时各阶段随真实串口事件逐级点亮）。
+  - 节点卡片内不塞冗余按钮；点击任意节点后，下方操控区支持 **`[故障自愈]`** 与 **`[能力与权限契约]`** 双子页原位切换：
+    - 标题行：`SELECTED: <svc>` + 真实 `PID` 状态胶囊 + **实时重启代次 `Gen N`（已重启次数）** + **`</> 源码`** 按钮 + **`⚡ 全服务雪崩自愈 (杀全 7 服务)`** 按钮（一键强杀全部 7 个守护服务，仅留内核与 PID 1 自动全员重建）；
+    - **`故障自愈` 页**：4 项结构化诊断卡（`能否恢复` · `IPC 与隔离边界` · `硬件/状态门禁` · `如何恢复（实时步骤）`）+ 底部最小权限速览条；
+    - **`能力与权限契约` 页**：逐行核对自 `src/user/srv/init.c` 的静态最小权限契约（注入的命名能力 `CAP_NAME_*`、权限位 `CAP_R/W/N/GRANT_*`、分区/代次 `Badge`、设备/IRQ/DMA 授权与显式拒绝项），结合当前实机 `PID` 与重启代次（含 `vfsd` 实时推算 `vfs_client_epoch`），并支持一键定位 `init.c` 对应 `launch_*()` 源码。
     - 右侧实体拨钮：**`强制终止 kill <pid>`** 与 **`连杀测试崩溃熔断`**。
 
 ### 3. 视图 `02`：三卷文件系统（与 `MOD.B` 1:1 命令联动）
@@ -58,7 +60,16 @@
   3. **`fscktest`**（`ext2` / `FAT32` 脏位挂载自愈、已挂载拒绝与孤儿回收验证）
   4. **`dvmmaptest + pmemtest`**（普通用户进程非法 MMIO / 固定 DMA 页权限拒绝验证）
 
-### 5. 常驻右模块 `MOD.B // LIVE QEMU PTY`
+### 5. 视图 `04`：IPC 核心机制实机攻防与对比实验
+- 在不修改内核源码、不新增任何内核 syscall 的前提下，打包独立轻量用户态程序 `src/user/tests/ipcdemo.c` 到 `fs.img`（不进入 `initramfs`，内核与 TCB 字节级零变化），通过 `POST /api/ipc-lab/run` 支持单卡独立实测或一键运行全部 5 项实验：
+  1. **`01 能力权限与防伪造 Badge`（攻防）**：工厂句柄拒收发（`EIPC_PERM`）、单 `CAP_R` 唯一性（`EIPC_BUSY`）、scoped `CAP_GRANT_W` 单调性防篡改（`EIPC_PERM`）、`fork()` 自动剥离管理能力（`CLOFORK`）、伪造 `req.badge=0xDEADBEEF` 被内核强制覆写为 `0xCAFE1234`。
+  2. **`02 EIPC_TOPO 分层死锁截断`（攻防）**：普通进程越权申请服务层 `Tier 110` 遭拒、Tier 一次性锁定、`Mid(20)→Leaf(30)` 合法下行放行、逆向/同层/自呼即时返回 `EIPC_TOPO (-7)`、`CAP_N` 异步通知合法上行。
+  3. **`03 零拷贝临时内存授权边界`（攻防）**：`ipc_call_grant` 隐藏调用方 VA，攻击只读窗写入（`EIPC_PERM`）、越界读取（`EIPC_INVAL`）、读只写窗（`EIPC_PERM`）及回复后重用 `rcvid` 读取（`EIPC_DEAD` 自动撤销）。
+  4. **`04 AsyncCall 并发管线 vs 同步串行`（对比）**：同负载 6 笔慢 I/O 请求实测对比同步串行 `ipc_call` 与非阻塞并发 `ipc_acall`/`ipc_areap`（峰值并发 `peak=6`、逆序 Cookie `[5,4,3,2,1,0]` 收割与服务中途崩溃 3/3 `EIPC_DEAD` 确定性回收）。
+  5. **`05 内核直连 IPC vs 用户态 POSIX Pipe`（对比）**：2000 轮 `96B/40B` 往返实测对比内核直连 `ipc_call + ipc_reply_recv` 与经由 `vfsd` 转发的 `pipe(write/read)`。
+- 前端同时展示客机真实 `uptime()` ticks（10 Hz）与服务端 UART 流式实测宿主机 `wallMs`，并渲染含真实子进程 PID 与拦截标记的交互式 SVG 泳道图与源码直达入口。
+
+### 6. 常驻右模块 `MOD.B // LIVE QEMU PTY`
 - 暖炭黑（`#1A1A18`）`xterm.js` 真实伪终端，标头显示绿色在线点、`RV64/LA64 · SMP 3` 与真实冷启动耗时；高亮关键输出行（`init: restarted ...`、`crash loop detected`、回读校验与测试结果）。
 - 底部 4 枚键帽式快捷触发（`mount 三卷`、`fsck`、`svcrecovertest`、`Ctrl-P`）与 `RESET`（`0.16s–0.18s` 冷重启干净副本）。
 
@@ -128,6 +139,7 @@ web/
     │   ├── TerminalPane.tsx    # xterm.js 暖炭色真实串口终端与快捷键帽
     │   ├── VolumeExplorer.tsx  # 02 视图：三卷状态卡（含在线强杀）+ 实机文件浏览器 + fsck
     │   ├── BenchmarkView.tsx   # 03 视图：双架构基准对比 + 实机 vfsbench + 4 项不变量验真
+    │   ├── IpcLabView.tsx      # 04 视图：5 项 IPC 实机攻防/对比实验卡片 + SVG 泳道图
     │   └── AudioNarrationBar.tsx # 分段离线音频、VU 电平、单行字幕与自动/自由拨动开关
     └── scenarios/
         └── theater.ts          # 7 段事件屏障同步引擎与随时打断接管状态机

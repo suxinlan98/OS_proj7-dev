@@ -7,7 +7,13 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Arch } from '../../shared/protocol.js';
 import { FsBridge } from '../fs-bridge.js';
 import { QemuSession } from '../qemu-session.js';
-import { parseInvariantOutput, parseVfsBenchOutput } from '../telemetry-parser.js';
+import {
+  createIpcDemoLineTimings,
+  parseInvariantOutput,
+  parseIpcDemoOutput,
+  parseVfsBenchOutput,
+  recordIpcDemoTimingLine,
+} from '../telemetry-parser.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 const LIVE = process.env.RUN_LIVE_QEMU === '1';
@@ -110,9 +116,11 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(session.getSnapshot().services.init.pid).toBe(1);
 
         // 5. Kill sh, consoled, uartd, xv6fsd, then vfsd -> ensure shell & PIDs stay in sync
+        const shRestartsBefore = session.getSnapshot().shRestartCount;
         const kSh = await session.killShell();
         expect(kSh.outcome).toBe('restarted');
         expect(kSh.newPid).not.toBe(kSh.oldPid);
+        expect(session.getSnapshot().shRestartCount).toBe(shRestartsBefore + 1);
 
         const kCons = await session.killService('consoled');
         expect(kCons.outcome).toBe('restarted');
@@ -164,11 +172,38 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(kExtAfterTest.outcome).toBe('restarted');
         expect(kExtAfterTest.newPid).not.toBe(kExtAfterTest.oldPid);
 
-        // 7. Quick vfsbench parse check
+        // 7. Quick vfsbench parse check + live ipcdemo all (5 IPC lab experiments)
         const bench = await session.execCommand('vfsbench /b.tmp 1 64', { timeoutMs: 25000 });
         const parsed = parseVfsBenchOutput(bench.body);
         expect(parsed).not.toBeNull();
         expect(parsed!.iters).toBe(1);
+
+        const ipcTimings = createIpcDemoLineTimings();
+        const demoRun = await session.execCommand('ipcdemo all', {
+          timeoutMs: 35000,
+          onLine: (line, nowMs) => recordIpcDemoTimingLine(ipcTimings, line, nowMs),
+        });
+        const demoCases = parseIpcDemoOutput(demoRun.body, arch, ipcTimings, demoRun.wallMs);
+        expect(demoCases.map((c) => c.id)).toEqual(['badge', 'topo', 'grant', 'async', 'bench']);
+        for (const c of demoCases) {
+          expect(c.passed, `${arch} ipcdemo ${c.id}`).toBe(true);
+          expect(c.actors.length).toBeGreaterThanOrEqual(2);
+          expect(c.checks.length).toBeGreaterThanOrEqual(2);
+        }
+        const topoCase = demoCases.find((c) => c.id === 'topo')!;
+        expect(topoCase.checks.find((k) => k.id === 'up_call_topo')?.rc).toBe(-7);
+        const grantCase = demoCases.find((c) => c.id === 'grant')!;
+        expect(grantCase.checks.find((k) => k.id === 'grant_write_ro_deny')?.rc).toBe(-4);
+        expect(grantCase.checks.find((k) => k.id === 'grant_post_reply_revoke')?.rc).toBe(-2);
+        const asyncCase = demoCases.find((c) => c.id === 'async')!;
+        expect(asyncCase.metrics.find((m) => m.key === 'async_pipeline')?.extra?.order).toBe(
+          '5,4,3,2,1,0'
+        );
+        expect(asyncCase.checks.find((k) => k.id === 'async_crash_dead')?.rc).toBe(-2);
+        const benchCase = demoCases.find((c) => c.id === 'bench')!;
+        expect(benchCase.metrics).toHaveLength(2);
+        expect(benchCase.metrics[0].wallMs).toBeGreaterThan(0);
+        expect(benchCase.metrics[1].wallMs).toBeGreaterThan(0);
 
         // 8. Rapid-kill crash-loop circuit breaker on ext2d
         const fuse = await session.crashLoopService('ext2d');
