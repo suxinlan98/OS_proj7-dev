@@ -108,6 +108,11 @@ export function App() {
           case 'terminal':
             termRef.current?.write(msg.data);
             break;
+          case 'terminal_history':
+            // Replace existing buffer on initial connect / WS reconnect so scrollback never duplicates
+            termRef.current?.reset();
+            termRef.current?.write(msg.data);
+            break;
           case 'terminal_reset':
             setRecoverySteps({});
             termRef.current?.reset(

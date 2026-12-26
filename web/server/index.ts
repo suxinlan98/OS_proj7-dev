@@ -58,6 +58,15 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+class HttpError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+  }
+}
+
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -74,20 +83,97 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > 64 * 1024) {
-      throw new Error('Request payload too large');
+      throw new HttpError(413, 'Request payload too large');
     }
     chunks.push(buf);
   }
   if (chunks.length === 0) return {} as T;
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'Invalid JSON request body');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new HttpError(400, 'JSON request body must be an object');
+  }
+  return parsed as T;
 }
 
-function serveStaticFile(res: ServerResponse, filePath: string): boolean {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: string): boolean {
+  if (!fs.existsSync(filePath)) return false;
+  const st = fs.statSync(filePath);
+  if (!st.isFile()) return false;
+
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': mime });
-  fs.createReadStream(filePath).pipe(res);
+  const size = st.size;
+  const isHead = req.method === 'HEAD';
+  const rangeHeader = req.headers.range;
+
+  if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      res.end();
+      return true;
+    }
+    let start: number;
+    let end: number;
+    if (m[1] === '') {
+      const suffix = Number(m[2]);
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? size - 1 : Math.min(size - 1, Number(m[2]));
+    }
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start >= size ||
+      start > end
+    ) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      res.end();
+      return true;
+    }
+
+    res.writeHead(206, {
+      'Content-Type': mime,
+      'Content-Length': String(end - start + 1),
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Accept-Ranges': 'bytes',
+    });
+    if (isHead) {
+      res.end();
+      return true;
+    }
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    stream.pipe(res);
+    return true;
+  }
+
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Content-Length': String(size),
+    'Accept-Ranges': 'bytes',
+  });
+  if (isHead) {
+    res.end();
+    return true;
+  }
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+  stream.pipe(res);
   return true;
 }
 
@@ -128,14 +214,18 @@ export function createConsoleServer(opts?: {
   async function runBenchVolume(volume: VolumeId): Promise<BenchResult> {
     const snap = session.getSnapshot();
     const volSvc = volume === 'xv6' ? 'xv6fsd' : volume === 'ext2' ? 'ext2d' : 'fat32d';
-    const fused = (['vfsd', 'virtio_diskd', volSvc] as ServiceId[]).filter(
-      (s) => snap.services[s].status === 'fused'
+    const required = Array.from(
+      new Set<ServiceId>(['vfsd', 'virtio_diskd', 'xv6fsd', 'consoled', 'uartd', volSvc])
     );
+    const fused = required.filter((s) => snap.services[s].status === 'fused');
     if (fused.length > 0) {
       throw new Error(`${fused.join(', ')} 处于熔断关闭态，请先点击 RESET 恢复后再运行 vfsbench`);
     }
     if (volume !== 'xv6') {
-      await fsBridge.mountVolume(volume);
+      const m = await fsBridge.mountVolume(volume);
+      if (!m.mounted) {
+        throw new Error(`挂载 ${volume} 失败，已中止 vfsbench：${m.raw.trim() || 'mount failed'}`);
+      }
     }
     const cfg =
       volume === 'xv6'
@@ -173,17 +263,19 @@ export function createConsoleServer(opts?: {
       throw new Error(`Unknown invariant test: ${testId}`);
     }
     const snap = session.getSnapshot();
+    const required: ServiceId[] =
+      testId === 'svcrecovertest'
+        ? ['uartd', 'consoled', 'virtio_diskd', 'xv6fsd', 'ext2d', 'fat32d', 'vfsd']
+        : testId === 'fscktest'
+          ? ['ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
+          : ['xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
+    const fusedList = required.filter((s) => snap.services[s].status === 'fused');
+    if (fusedList.length > 0) {
+      throw new Error(
+        `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 ${spec.title}`
+      );
+    }
     if (testId === 'svcrecovertest' || testId === 'fscktest') {
-      const required: ServiceId[] =
-        testId === 'svcrecovertest'
-          ? ['uartd', 'consoled', 'virtio_diskd', 'xv6fsd', 'ext2d', 'fat32d', 'vfsd']
-          : ['ext2d', 'fat32d', 'virtio_diskd', 'vfsd'];
-      const fusedList = required.filter((s) => snap.services[s].status === 'fused');
-      if (fusedList.length > 0) {
-        throw new Error(
-          `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 ${spec.title}`
-        );
-      }
       // fscktest starts with clean offline fsck on dev 2 & 3, which is rejected
       // if /mnt or /fat is currently mounted (e.g. after mountAll / Theater / vfsbench).
       if (testId === 'fscktest') {
@@ -291,8 +383,25 @@ export function createConsoleServer(opts?: {
           if (!body.command || typeof body.command !== 'string') {
             return sendJson(res, 400, { error: 'Missing command' });
           }
+          if (Buffer.byteLength(body.command, 'utf8') > 480) {
+            return sendJson(res, 400, { error: 'Command exceeds 480-byte UART line limit' });
+          }
+          let timeoutMs: number | undefined;
+          if (body.timeoutMs !== undefined) {
+            if (
+              typeof body.timeoutMs !== 'number' ||
+              !Number.isFinite(body.timeoutMs) ||
+              body.timeoutMs < 1000 ||
+              body.timeoutMs > 180000
+            ) {
+              return sendJson(res, 400, {
+                error: 'timeoutMs must be a finite number between 1000 and 180000',
+              });
+            }
+            timeoutMs = Math.floor(body.timeoutMs);
+          }
           const result = await session.execCommand(body.command, {
-            timeoutMs: body.timeoutMs,
+            timeoutMs,
           });
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
@@ -402,9 +511,17 @@ export function createConsoleServer(opts?: {
 
         if (method === 'GET' && pathname === '/api/source') {
           const relPath = url.searchParams.get('path') ?? '';
-          const parseOpt = (k: string) => {
+          const parseOpt = (k: string): number | undefined => {
             const v = url.searchParams.get(k);
-            return v ? Number(v) : undefined;
+            if (v === null || v === '') return undefined;
+            if (!/^\d+$/.test(v)) {
+              throw new HttpError(400, `Query parameter '${k}' must be a positive integer`);
+            }
+            const n = Number(v);
+            if (!Number.isSafeInteger(n) || n < 1) {
+              throw new HttpError(400, `Query parameter '${k}' must be a positive integer`);
+            }
+            return n;
           };
           const result = readRepoSource(repoRoot, relPath, {
             startLine: parseOpt('start'),
@@ -426,18 +543,18 @@ export function createConsoleServer(opts?: {
       if (!safeRel.startsWith('..')) {
         if (safeRel.startsWith('audio/')) {
           const pubFile = path.join(publicDir, safeRel);
-          if (serveStaticFile(res, pubFile)) return;
+          if (serveStaticFile(req, res, pubFile)) return;
         }
         const distFile = path.join(distDir, safeRel);
-        if (serveStaticFile(res, distFile)) return;
+        if (serveStaticFile(req, res, distFile)) return;
         const distIndex = path.join(distDir, 'index.html');
-        if (!pathname.includes('.') && serveStaticFile(res, distIndex)) return;
+        if (!pathname.includes('.') && serveStaticFile(req, res, distIndex)) return;
       }
 
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not found. Run `npm run build` in web/ or open Vite dev server on :5173.');
     } catch (err) {
-      if (err instanceof SourceAccessError) {
+      if (err instanceof HttpError || err instanceof SourceAccessError) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -451,7 +568,7 @@ export function createConsoleServer(opts?: {
     ws.send(JSON.stringify({ type: 'snapshot', snapshot: session.getSnapshot() } satisfies ServerWsMessage));
     const hist = session.getTerminalHistory();
     if (hist) {
-      ws.send(JSON.stringify({ type: 'terminal', data: hist } satisfies ServerWsMessage));
+      ws.send(JSON.stringify({ type: 'terminal_history', data: hist } satisfies ServerWsMessage));
     }
 
     ws.on('message', (raw) => {

@@ -151,6 +151,7 @@ export interface SourceResponse {
 export type ServerWsMessage =
   | { type: 'snapshot'; snapshot: SessionSnapshot }
   | { type: 'terminal'; data: string }
+  | { type: 'terminal_history'; data: string }
   | { type: 'terminal_reset'; arch: Arch; reason: string }
   | { type: 'pulse'; pulse: PulseEvent }
   | {
