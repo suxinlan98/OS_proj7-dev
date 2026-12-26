@@ -478,11 +478,13 @@ export function VolumeExplorer({
                     className={`status-pill ${
                       cardFused ? 'fused' : mounted ? 'protected' : ''
                     }`}
+                    style={{ whiteSpace: 'nowrap' }}
+                    title={sharedFusedService ? `${sharedFusedService} 已熔断` : undefined}
                   >
                     {ownFused
                       ? '已熔断'
                       : sharedFusedService
-                        ? `${sharedFusedService} 已熔断`
+                        ? '底层已熔断'
                         : mounted
                           ? '已挂载'
                           : '未挂载'}
@@ -599,7 +601,7 @@ export function VolumeExplorer({
                 <button
                   type="button"
                   className="chip-btn primary"
-                  disabled={!ready || busy}
+                  disabled={!ready || busy || activeServiceFused}
                   onClick={() =>
                     void handleFsckCycle(fsckNotice.volume as 'ext2' | 'fat32')
                   }
@@ -970,7 +972,7 @@ export function VolumeExplorer({
                     <button
                       type="button"
                       className="chip-btn primary"
-                      disabled={busy || savingFile || overLimit}
+                      disabled={busy || savingFile || overLimit || activeServiceFused}
                       onClick={() => void handleSaveFile()}
                     >
                       {savingFile ? '写入中...' : '保存到实机 (cat + EOF)'}
