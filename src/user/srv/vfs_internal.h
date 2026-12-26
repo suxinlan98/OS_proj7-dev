@@ -93,6 +93,8 @@ struct mount {
   uint             dev;
   uint64           gen;
   int              dead;
+  int              recover_inflight;
+  int              recover_pending;
   int              dcache_lru_cnt;
   struct mount    *parent_mnt;
   struct dentry   *mountpoint;
@@ -229,6 +231,7 @@ struct vnode *fs_create(struct vnode *dp, const char *name, short type,
 int           fs_unlink(struct vnode *dp, const char *name);
 int           fs_link(struct vnode *ip, struct vnode *dp, const char *name);
 int           fs_mount_rpc(struct mount *mnt, struct ipc_reply_msg *rep);
+int           fs_unmount_fstype(enum fs_type fstype);
 int           fs_unmount_volume(struct mount *mnt);
 
 // vfs_dcache.c: Tree-based directory entry cache (dcache)
@@ -252,19 +255,24 @@ int            d_subtree_has_mount(const struct dentry *root);
 uint64         vfs_eff_gen(const struct mount *mnt);
 int            vfs_gen_live(const struct mount *mnt, uint64 gen);
 struct mount  *vfs_recover_skip_mnt(void);
+int            vfs_mount_recovering(const struct mount *mnt);
 void           vfs_mark_mount_dead(struct mount *mnt);
 void           vfs_notify_fs_down(enum fs_type fstype);
-int            vfs_recover_mount(enum fs_type fstype);
-int            vfs_remount_root(void);
+int            vfs_recover_finish(struct mount *mnt, enum fs_type fstype,
+                                  int ipc_ret, const struct ipc_reply_msg *rep);
 int            vfs_mount_root(void);
-struct dentry *vfs_root_dentry(void);
+struct dentry *vfs_proc_root_dentry(void);
+struct dentry *vfs_root_dentry(int *defer_out);
 struct dentry *namex_dentry(int pid, char *path, int nameiparent, char *name,
-                            int allow_dead_final, int *last_is_dot_out);
-struct dentry *vfs_namei_dentry(int pid, char *path);
-struct dentry *vfs_nameiparent_dentry(int pid, char *path, char *name);
-struct vnode  *vfs_namei(int pid, char *path);
+                            int allow_dead_final, int *last_is_dot_out,
+                            int *defer_out);
+struct dentry *vfs_namei_dentry(int pid, char *path, int *defer_out);
+struct dentry *vfs_nameiparent_dentry(int pid, char *path, char *name,
+                                      int *defer_out);
+struct vnode  *vfs_namei(int pid, char *path, int *defer_out);
 struct vnode *vfs_create_path(int pid, char *path, short type,
-                              short major, short minor, int open_existing);
+                              short major, short minor, int open_existing,
+                              int *defer_out);
 int           vfs_unlink_path(int pid, char *path);
 int           vfs_link_path(int pid, char *oldpath, char *newpath);
 int           vfs_mount_begin(int pid, char *fstype_str, char *path, int dev,
@@ -296,6 +304,8 @@ int           vfs_async_start_mount(const struct ipc_request_msg *req,
 int           vfs_async_start_umount(const struct ipc_request_msg *req, char *path);
 int           vfs_async_start_fsck(const struct ipc_request_msg *req,
                                    char *fstype_str, int dev);
+int           vfs_async_recover_mount(struct mount *mnt, int queue_if_busy);
+void          vfs_async_recover_fstype(enum fs_type fstype);
 void          vfs_async_pump_completions(void);
 void          vfs_async_pump_pending(void);
 void          vfs_async_on_proc_exit(int pid);

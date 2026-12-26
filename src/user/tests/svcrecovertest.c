@@ -229,6 +229,57 @@ test_ext2d_recovery(void)
   if(getdents(stale_dir_fd, dbuf, sizeof(dbuf)) <= 0)
     fail("pre-crash ext2 getdents failed");
 
+  // Park a child process with cwd standing directly on submount root /mnt
+  // across the ext2d crash so recovery must migrate its cwd to new_root.
+  int p2c[2], c2p[2];
+  if(pipe(p2c) < 0 || pipe(c2p) < 0)
+    fail("pipe for ext2 submount cwd child failed");
+  int cwd_pid = fork();
+  if(cwd_pid < 0)
+    fail("fork ext2 submount cwd child failed");
+  if(cwd_pid == 0){
+    close(p2c[1]);
+    close(c2p[0]);
+    close(stale_file_fd);
+    close(stale_dir_fd);
+    if(chdir("/mnt") < 0)
+      exit(10);
+    char ch = 'R';
+    if(write(c2p[1], &ch, 1) != 1)
+      exit(11);
+    if(read(p2c[0], &ch, 1) != 1)
+      exit(12);
+    // Relative lookups from submount root cwd must succeed without re-calling chdir.
+    int rfd = open("rec_pre", O_RDONLY);
+    if(rfd < 0)
+      exit(13);
+    char rbuf[32];
+    memset(rbuf, 0, sizeof(rbuf));
+    if(read(rfd, rbuf, sizeof(rbuf) - 1) != 17 ||
+       memcmp(rbuf, "EXT2_PRE_CRASH_OK", 17) != 0)
+      exit(14);
+    close(rfd);
+    int dot_fd = open(".", O_RDONLY);
+    if(dot_fd < 0 || getdents(dot_fd, dbuf, sizeof(dbuf)) <= 0)
+      exit(15);
+    close(dot_fd);
+    int up_fd = open("../README", O_RDONLY);
+    if(up_fd < 0)
+      exit(16);
+    close(up_fd);
+    ch = 'K';
+    if(write(c2p[1], &ch, 1) != 1)
+      exit(17);
+    close(p2c[0]);
+    close(c2p[1]);
+    exit(0);
+  }
+  close(p2c[0]);
+  close(c2p[1]);
+  char sync = 0;
+  if(read(c2p[0], &sync, 1) != 1 || sync != 'R')
+    fail("ext2 submount cwd child did not reach barrier");
+
   int old_pid = must_findsrvpid("ext2d");
   if(kill(old_pid) < 0)
     fail("kill ext2d failed");
@@ -240,6 +291,17 @@ test_ext2d_recovery(void)
 
   int new_pid = wait_restart("ext2d", old_pid);
   wait_path_ready("/mnt/rec_pre", "ext2 mount was not automatically recovered");
+
+  sync = 'G';
+  if(write(p2c[1], &sync, 1) != 1)
+    fail("wake ext2 submount cwd child failed");
+  if(read(c2p[0], &sync, 1) != 1 || sync != 'K')
+    fail("ext2 submount cwd child migration check failed");
+  close(p2c[1]);
+  close(c2p[0]);
+  int cwst = -1;
+  if(wait(&cwst) != cwd_pid || cwst != 0)
+    fail("ext2 submount cwd child exited with error");
 
   // Old FDs stay invalidated across the recovery mount generation change.
   verify_stale_file_fd(stale_file_fd, "stale ext2 file FD resurrected after recovery");

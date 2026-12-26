@@ -24,6 +24,7 @@ enum vfs_async_kind {
   VFS_ASYNC_MOUNT,
   VFS_ASYNC_UMOUNT,
   VFS_ASYNC_FSCK,
+  VFS_ASYNC_RECOVER,
 };
 
 struct vfs_async_req {
@@ -135,6 +136,53 @@ async_alloc(enum vfs_async_kind kind, int *slot_out)
   return 0;
 }
 
+static int
+async_acall_simple(int cap, uint64 cookie, uint64 tag, uint64 d0)
+{
+  struct ipc_request_msg freq;
+  memset(&freq, 0, sizeof(freq));
+  freq.tag = tag;
+  freq.data[0] = d0;
+  return ipc_acall(cap, vfs_recv_cap, cookie, &freq, 0, 0);
+}
+
+static void
+async_pump_recover_pending(void)
+{
+  for(int i = 0; i < NMOUNT; i++){
+    struct mount *mnt = &mtable[i];
+    if(mnt->state != MOUNTED || !mnt->recover_pending || mnt->recover_inflight)
+      continue;
+    if(!mnt->dead && mnt->root != 0){
+      mnt->recover_pending = 0;
+      continue;
+    }
+    int cap = fs_cap_for(mnt->fstype);
+    if(cap < 0){
+      mnt->recover_pending = 0;
+      continue;
+    }
+    int slot = -1;
+    struct vfs_async_req *r = async_alloc(VFS_ASYNC_RECOVER, &slot);
+    if(r == 0)
+      break;
+    r->mnt = mnt;
+    r->fstype = mnt->fstype;
+    int rc = async_acall_simple(cap, r->cookie, FS_OP_MOUNT, (uint64)mnt->dev);
+    if(rc == EIPC_OK){
+      mnt->recover_inflight = 1;
+      mnt->recover_pending = 0;
+    } else {
+      memset(r, 0, sizeof(*r));
+      r->vf_idx = -1;
+      if(rc != EIPC_BUSY)
+        mnt->recover_pending = 0;
+      else
+        break;
+    }
+  }
+}
+
 static void
 async_release(struct vfs_async_req *r, int reply_needed, int status)
 {
@@ -169,16 +217,8 @@ async_release(struct vfs_async_req *r, int reply_needed, int status)
     vput(vp);
   if(vf_idx >= 0)
     vfile_close(vf_idx);
-}
 
-static int
-async_acall_simple(int cap, uint64 cookie, uint64 tag, uint64 d0)
-{
-  struct ipc_request_msg freq;
-  memset(&freq, 0, sizeof(freq));
-  freq.tag = tag;
-  freq.data[0] = d0;
-  return ipc_acall(cap, vfs_recv_cap, cookie, &freq, 0, 0);
+  async_pump_recover_pending();
 }
 
 static int
@@ -350,9 +390,10 @@ vfs_async_start_mount(const struct ipc_request_msg *req,
     return async_park_or_fail(req);
 
   struct mount *mnt = 0;
-  if(vfs_mount_begin(req->sender_pid, fstype_str, path, dev, &mnt) < 0){
+  int brc = vfs_mount_begin(req->sender_pid, fstype_str, path, dev, &mnt);
+  if(brc < 0){
     async_release(r, 0, -1);
-    return -1;
+    return (brc == VFS_DEFERRED) ? async_park_or_fail(req) : -1;
   }
 
   int cap = fs_cap_for(mnt->fstype);
@@ -433,6 +474,73 @@ vfs_async_start_fsck(const struct ipc_request_msg *req,
     return -1;
   }
   return VFS_DEFERRED;
+}
+
+int
+vfs_async_recover_mount(struct mount *mnt, int queue_if_busy)
+{
+  if(mnt == 0 || mnt->state != MOUNTED)
+    return -1;
+  if(!mnt->dead && mnt->root != 0){
+    mnt->recover_pending = 0;
+    return 0;
+  }
+  if(mnt->recover_inflight){
+    if(queue_if_busy)
+      mnt->recover_pending = 1;
+    return 0;
+  }
+
+  int cap = fs_cap_for(mnt->fstype);
+  if(cap < 0){
+    mnt->recover_pending = 0;
+    return -1;
+  }
+
+  int slot = -1;
+  struct vfs_async_req *r = async_alloc(VFS_ASYNC_RECOVER, &slot);
+  if(r == 0){
+    if(queue_if_busy){
+      mnt->recover_pending = 1;
+      return 0;
+    }
+    return -1;
+  }
+
+  r->mnt = mnt;
+  r->fstype = mnt->fstype;
+  int rc = async_acall_simple(cap, r->cookie, FS_OP_MOUNT, (uint64)mnt->dev);
+  if(rc != EIPC_OK){
+    memset(r, 0, sizeof(*r));
+    r->vf_idx = -1;
+    if(rc == EIPC_BUSY && queue_if_busy){
+      mnt->recover_pending = 1;
+      return 0;
+    }
+    mnt->recover_pending = 0;
+    return -1;
+  }
+
+  mnt->recover_inflight = 1;
+  mnt->recover_pending = 0;
+  return 0;
+}
+
+void
+vfs_async_recover_fstype(enum fs_type fstype)
+{
+  if(fstype <= FS_NONE || fstype >= FS_MAX)
+    return;
+  for(int i = 0; i < NMOUNT; i++){
+    struct mount *mnt = &mtable[i];
+    if(mnt->state == MOUNTED && mnt->fstype == fstype){
+      if(!mnt->dead && mnt->root != 0){
+        mnt->recover_pending = 0;
+        continue;
+      }
+      (void)vfs_async_recover_mount(mnt, 1);
+    }
+  }
 }
 
 // ---- Completion handlers ----
@@ -621,6 +729,15 @@ vfs_async_pump_completions(void)
         int st = (done[i].ipc_ret == EIPC_OK && done[i].reply.status >= 0)
                  ? done[i].reply.status : -1;
         async_release(r, 1, st);
+        break;
+      }
+      case VFS_ASYNC_RECOVER: {
+        struct mount *mnt = r->mnt;
+        enum fs_type fstype = r->fstype;
+        if(mnt != 0)
+          mnt->recover_inflight = 0;
+        (void)vfs_recover_finish(mnt, fstype, done[i].ipc_ret, &done[i].reply);
+        async_release(r, 0, 0);
         break;
       }
       default:

@@ -88,10 +88,11 @@ handle_open(const struct ipc_request_msg *req)
   }
 
   struct vnode *vn = 0;
+  int defer = 0;
   if(omode & O_CREATE){
-    vn = vfs_create_path(pid, path, T_FILE, 0, 0, 1);
+    vn = vfs_create_path(pid, path, T_FILE, 0, 0, 1, &defer);
   } else {
-    vn = vfs_namei(pid, path);
+    vn = vfs_namei(pid, path, &defer);
     if(vn != 0 && vn->type == T_DIR && omode != O_RDONLY){
       vput(vn);
       vn = 0;
@@ -101,6 +102,8 @@ handle_open(const struct ipc_request_msg *req)
   if(vn == 0){
     vp->ofile[fd] = -1;
     vfile_close(vf_idx);
+    if(defer)
+      return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     return -1;
   }
 
@@ -350,9 +353,10 @@ handle_stat(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
 
-  struct vnode *vn = vfs_namei(req->sender_pid, path);
+  int defer = 0;
+  struct vnode *vn = vfs_namei(req->sender_pid, path, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   if(vn->write_busy > 0){
     vput(vn);
     return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
@@ -475,9 +479,10 @@ handle_chdir(const struct ipc_request_msg *req)
   if(pr == 0)
     return -1;
 
-  struct dentry *dd = vfs_namei_dentry(req->sender_pid, path);
+  int defer = 0;
+  struct dentry *dd = vfs_namei_dentry(req->sender_pid, path, &defer);
   if(dd == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   if(dd->d_vnode == 0 || dd->d_vnode->type != T_DIR){
     dput(dd);
     return -1;
@@ -496,9 +501,10 @@ handle_mkdir(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
 
-  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DIR, 0, 0, 0);
+  int defer = 0;
+  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DIR, 0, 0, 0, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   vput(vn);
   return 0;
 }
@@ -512,9 +518,10 @@ handle_mknod(const struct ipc_request_msg *req)
 
   short major = (short)req->data[0];
   short minor = (short)req->data[1];
-  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DEVICE, major, minor, 0);
+  int defer = 0;
+  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DEVICE, major, minor, 0, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   vput(vn);
   return 0;
 }
@@ -525,7 +532,10 @@ handle_unlink(const struct ipc_request_msg *req)
   char path[MAXPATH];
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
-  return vfs_unlink_path(req->sender_pid, path);
+  int rc = vfs_unlink_path(req->sender_pid, path);
+  if(rc == VFS_DEFERRED)
+    return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+  return rc;
 }
 
 static int
@@ -535,7 +545,10 @@ handle_link(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, oldpath, MAXPATH) < 0 ||
      extract_path_grant(req, 1, newpath, MAXPATH) < 0)
     return -1;
-  return vfs_link_path(req->sender_pid, oldpath, newpath);
+  int rc = vfs_link_path(req->sender_pid, oldpath, newpath);
+  if(rc == VFS_DEFERRED)
+    return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+  return rc;
 }
 
 static int
@@ -589,10 +602,13 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_o
   if(slot < 0)
     return -1;
 
-  struct vnode *vn = vfs_namei(pid, path);
+  int defer = 0;
+  struct vnode *vn = vfs_namei(pid, path, &defer);
   if(vn == 0 || vn->type != T_FILE){
     if(vn != 0)
       vput(vn);
+    if(defer)
+      return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     return -1;
   }
   if(vn->write_busy > 0){
@@ -800,11 +816,11 @@ main(void)
       if(req.notify & VFS_NOTIFY_FAT32_DOWN)
         vfs_notify_fs_down(FS_FAT32);
       if(req.notify & VFS_NOTIFY_ROOT_RESTART)
-        (void)vfs_remount_root();
+        vfs_async_recover_fstype(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_RESTART)
-        (void)vfs_recover_mount(FS_EXT2);
+        vfs_async_recover_fstype(FS_EXT2);
       if(req.notify & VFS_NOTIFY_FAT32_RESTART)
-        (void)vfs_recover_mount(FS_FAT32);
+        vfs_async_recover_fstype(FS_FAT32);
       if(req.notify & VFS_NOTIFY_CONSOLE_RX)
         pump_console_waiters();
       if(req.notify & VFS_NOTIFY_CONSOLE_TX)
