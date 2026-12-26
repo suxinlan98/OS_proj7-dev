@@ -21,11 +21,9 @@
 // Conventional process-local label for a daemon's own CAP_R slot
 #define CAP_NAME_SELF   "self"
 
-// Asynchronous notification tag bit (placed in ipc_msg.tag)
-#define IPC_TAG_NOTIFY   (1ULL << 63)
-
-// Kernel-delivered notification bit signalling completed AsyncCall items
-#define IPC_NOTIFY_ASYNC (1ULL << 63)
+// Kernel-delivered asynchronous event tags (placed in ipc_request_msg.tag)
+#define IPC_TAG_NOTIFY   (1ULL << 63)          // 64-bit notification bitmask in msg.notify
+#define IPC_TAG_ASYNC    ((1ULL << 63) | 1ULL) // Completed AsyncCall items ready via ipc_areap()
 
 // Capability access rights
 #define CAP_R           (1U << 0)   // Exclusive receive right (at most 1 per endpoint; non-inheritable)
@@ -54,7 +52,7 @@ struct ipc_grant {
 
 // Standard fixed-size IPC request / notification message (ipc_send / ipc_recv / ipc_call / ipc_call_grant)
 struct ipc_request_msg {
-  uint64 tag;                       // Opcode / message type (or IPC_TAG_NOTIFY)
+  uint64 tag;                       // Opcode / message type (or IPC_TAG_NOTIFY / IPC_TAG_ASYNC)
   uint64 badge;                     // Kernel-stamped sender badge (0 on notify)
   uint64 notify;                    // Kernel-stamped async notification bitmask (0 on sync msg)
   uint64 rcvid;                     // Kernel-stamped reply ID (>0 on ipc_call*, 0 on send/notify)

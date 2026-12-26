@@ -1536,11 +1536,14 @@ main(void)
   ipc_loop_init(&pm_loop, pm_recv_cap);
   struct ipc_request_msg req;
   while(ipc_loop_next(&pm_loop, &req) == EIPC_OK){
+    if(req.tag == IPC_TAG_ASYNC){
+      pm_pump_async_completions();
+      pm_pump_pending();
+      continue;
+    }
     if(req.tag == IPC_TAG_NOTIFY){
       if(req.notify & PM_NOTIFY_EXIT)
         procd_drain_exits();
-      if((req.notify & IPC_NOTIFY_ASYNC) || async_active_cnt > 0)
-        pm_pump_async_completions();
       pm_pump_pending();
       continue;
     }

@@ -86,11 +86,12 @@ struct ipc_endpoint {
   int cap_refs[NCAP_RIGHTS];        // Per-right capability slot counts indexed by CAP_BIT_*
   int ksources_refs;                // Kernel input sources attached to current receiver_epoch
   int async_inflight_refs;          // In-flight AsyncCall slots targeting current receiver_epoch
+  int async_pending;                // Pending IPC_TAG_ASYNC completion doorbell (0 or 1)
   struct ipc_sq_node *sendq_head;   // FIFO queue of sync procs & async call slots
   struct ipc_sq_node *sendq_tail;
   struct ipc_async_slot *compq_head;// FIFO queue of completed AsyncCall items
   struct ipc_async_slot *compq_tail;
-  uint64 notify_pending;            // Asynchronous notification bitmask
+  uint64 notify_pending;            // Asynchronous 64-bit notification bitmask
 };
 
 static struct ipc_endpoint endpoints[NIPC_EP];
@@ -273,6 +274,7 @@ ipcinit(void)
     memset(endpoints[i].cap_refs, 0, sizeof(endpoints[i].cap_refs));
     endpoints[i].ksources_refs = 0;
     endpoints[i].async_inflight_refs = 0;
+    endpoints[i].async_pending = 0;
     endpoints[i].sendq_head = 0;
     endpoints[i].sendq_tail = 0;
     endpoints[i].compq_head = 0;
@@ -358,7 +360,8 @@ ep_drop_caps_locked(struct ipc_endpoint *ep, uint32 rights)
         panic("ep_drop_caps_locked: refcnt invariant");
     }
     if(ep->receiver != 0 || ep->ksources_refs != 0 ||
-       ep->async_inflight_refs != 0 || ep->compq_head != 0)
+       ep->async_inflight_refs != 0 || ep->async_pending != 0 ||
+       ep->compq_head != 0)
       panic("ep_drop_caps_locked: refcnt invariant");
   }
 }
@@ -504,6 +507,7 @@ async_wake_drain_locked(struct proc *caller)
 }
 
 static struct proc *ep_notify_locked(struct ipc_endpoint *ep, uint64 bits, int defer_wakeup);
+static struct proc *ep_notify_async_locked(struct ipc_endpoint *ep, int defer_wakeup);
 static void ep_wake_dead_queues(struct ipc_endpoint *ep, struct ipc_async_slot **dead_async_out);
 
 // Finalize delivery of an ASYNC_COMPLETING slot onto its reply_ep->compq
@@ -532,7 +536,7 @@ async_finish_complete(struct ipc_async_slot *s, struct proc **handoff_out)
     s->state = ASYNC_COMPLETED;
     compq_push_locked(rep_ep, s);
     release(&async_lock);
-    woken_recv = ep_notify_locked(rep_ep, IPC_NOTIFY_ASYNC, handoff_out != 0);
+    woken_recv = ep_notify_async_locked(rep_ep, handoff_out != 0);
     release(&rep_ep->lock);
     delivered = 1;
   } else {
@@ -716,7 +720,8 @@ ep_wake_dead_queues(struct ipc_endpoint *ep, struct ipc_async_slot **dead_async_
       }
     }
   }
-  if(!ep_has_potential_producers_locked(ep) && ep->notify_pending == 0){
+  if(!ep_has_potential_producers_locked(ep) &&
+     ep->async_pending == 0 && ep->notify_pending == 0){
     struct proc *r = take_recv_waiter_locked(ep);
     if(r != 0){
       acquire(&r->lock);
@@ -759,6 +764,31 @@ ep_notify_locked(struct ipc_endpoint *ep, uint64 bits, int defer_wakeup)
     return r;
   } else {
     ep->notify_pending |= bits;
+    return 0;
+  }
+}
+
+// Deliver a first-class AsyncCall completion doorbell (IPC_TAG_ASYNC) to ep.
+// Caller must hold ep->lock. Returns woken receiver proc if a waiter was woken.
+static struct proc *
+ep_notify_async_locked(struct ipc_endpoint *ep, int defer_wakeup)
+{
+  struct proc *r = take_recv_waiter_locked(ep);
+  if(r != 0){
+    ep->async_pending = 0;
+    memset(&r->ipc_buf, 0, sizeof(r->ipc_buf));
+    r->ipc_buf.tag = IPC_TAG_ASYNC;
+
+    acquire(&r->lock);
+    r->ipc_wait_ep = 0;
+    r->ipc_ret = EIPC_OK;
+    r->state = RUNNABLE;
+    release(&r->lock);
+    if(!defer_wakeup)
+      wakeup_one_idle_cpu();
+    return r;
+  } else {
+    ep->async_pending = 1;
     return 0;
   }
 }
@@ -913,6 +943,7 @@ ipc_close_slot(struct proc *p, int cap)
     ep->receiver = 0;
     ep->receiver_epoch = 0;
     ep->notify_pending = 0;
+    ep->async_pending = 0;
     ep->async_inflight_refs = 0;
     ep_drain_compq_locked(ep);
     if(ep->ksources_refs > 0){
@@ -922,8 +953,10 @@ ipc_close_slot(struct proc *p, int cap)
   }
   ep_drop_caps_locked(ep, rights);
   ep_wake_dead_queues(ep, &dead_async);
-  if(ep->refcnt == 0)
+  if(ep->refcnt == 0){
     ep->notify_pending = 0;
+    ep->async_pending = 0;
+  }
   release(&ep->lock);
 
   if(dead_async != 0)
@@ -1004,8 +1037,8 @@ ep_reset_receiver_image(struct proc *p, struct ipc_endpoint *ep)
   old_epoch = ep->receiver_epoch;
   ep->receiver_epoch = alloc_receiver_epoch();
   ep->async_inflight_refs = 0;
+  ep->async_pending = 0;
   ep_drain_compq_locked(ep);
-  ep->notify_pending &= ~IPC_NOTIFY_ASYNC;
   if(ep->ksources_refs > 0){
     detach_ksources = 1;
     ep->ksources_refs = 0;
@@ -1141,6 +1174,8 @@ cancel_caller_async_slots(struct proc *p, struct ipc_endpoint *filter_ep,
         } else if(s->state == ASYNC_COMPLETED){
           compq_remove_locked(reply_ep, s);
           async_free_slot_locked(s);
+          if(reply_ep->compq_head == 0)
+            reply_ep->async_pending = 0;
         }
       }
       release(&async_lock);
@@ -1265,7 +1300,7 @@ ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
 
   memset(kgrants, 0, sizeof(struct ipc_grant) * NIPC_GRANTS);
   if(ngrants > 0){
-    if(copyin(self->pagetable, (char *)kgrants, ugrants,
+    if(copyin(self, self->pagetable, (char *)kgrants, ugrants,
               (uint64)ngrants * sizeof(struct ipc_grant)) < 0)
       return EIPC_INVAL;
     for(int i = 0; i < ngrants; i++){
@@ -1283,9 +1318,9 @@ ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
     }
   }
 
-  if(copyin(self->pagetable, (char *)kreq, ureq, sizeof(*kreq)) < 0)
+  if(copyin(self, self->pagetable, (char *)kreq, ureq, sizeof(*kreq)) < 0)
     return EIPC_INVAL;
-  if(kreq->tag == IPC_TAG_NOTIFY)
+  if(kreq->tag == IPC_TAG_NOTIFY || kreq->tag == IPC_TAG_ASYNC)
     return EIPC_INVAL;
 
   kreq->badge = badge;
@@ -1377,7 +1412,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
     release(&self->lock);
 
     if(ret == EIPC_OK && uresp_addr != 0){
-      if(copyout(self->pagetable, uresp_addr,
+      if(copyout(self, self->pagetable, uresp_addr,
                  (char *)&self->ipc_reply_buf,
                  sizeof(self->ipc_reply_buf)) < 0)
         return EIPC_INVAL;
@@ -1410,7 +1445,7 @@ do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
   release(&self->lock);
 
   if(is_call && ret == EIPC_OK && uresp_addr != 0){
-    if(copyout(self->pagetable, uresp_addr,
+    if(copyout(self, self->pagetable, uresp_addr,
                (char *)&self->ipc_reply_buf,
                sizeof(self->ipc_reply_buf)) < 0)
       return EIPC_INVAL;
@@ -1446,7 +1481,22 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     return EIPC_DEAD;
   }
 
-  // Priority 1: Consume pending asynchronous notifications without blocking.
+  // Priority 1: Consume pending AsyncCall completion doorbell without blocking.
+  if(ep->async_pending != 0){
+    ep->async_pending = 0;
+    memset(&self->ipc_buf, 0, sizeof(self->ipc_buf));
+    self->ipc_buf.tag = IPC_TAG_ASYNC;
+    release(&ep->lock);
+    if(handoff_peer != 0)
+      wakeup_one_idle_cpu();
+
+    if(copyout(self, self->pagetable, umsg_addr,
+               (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0)
+      return EIPC_INVAL;
+    return EIPC_OK;
+  }
+
+  // Priority 2: Consume pending asynchronous 64-bit notifications without blocking.
   if(ep->notify_pending != 0){
     memset(&self->ipc_buf, 0, sizeof(self->ipc_buf));
     self->ipc_buf.tag = IPC_TAG_NOTIFY;
@@ -1456,13 +1506,13 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     if(handoff_peer != 0)
       wakeup_one_idle_cpu();
 
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0)
       return EIPC_INVAL;
     return EIPC_OK;
   }
 
-  // Priority 2: Dequeue the next live FIFO sender (sync proc or AsyncCall slot) from ep->sendq.
+  // Priority 3: Dequeue the next live FIFO sender (sync proc or AsyncCall slot) from ep->sendq.
   struct ipc_sq_node *node;
   while((node = sendq_pop(ep)) != 0){
     if(node->is_async){
@@ -1482,7 +1532,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
       if(handoff_peer != 0)
         wakeup_one_idle_cpu();
 
-      if(copyout(self->pagetable, umsg_addr,
+      if(copyout(self, self->pagetable, umsg_addr,
                  (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
         cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
         return EIPC_INVAL;
@@ -1504,7 +1554,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
       release(&ep->lock);
       wakeup_n_idle_cpus(handoff_peer != 0 ? 2 : 1);
 
-      if(copyout(self->pagetable, umsg_addr,
+      if(copyout(self, self->pagetable, umsg_addr,
                  (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0)
         return EIPC_INVAL;
       return EIPC_OK;
@@ -1522,7 +1572,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     if(handoff_peer != 0)
       wakeup_one_idle_cpu();
 
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
       cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
       return EIPC_INVAL;
@@ -1530,7 +1580,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
     return EIPC_OK;
   }
 
-  // Priority 3: If no active senders/notifiers, CAP_GRANT_W producer
+  // Priority 4: If no active senders/notifiers, CAP_GRANT_W producer
   // authorities, or kernel sources exist at all, return EOF/DEAD immediately.
   if(!ep_has_potential_producers_locked(ep)){
     release(&ep->lock);
@@ -1563,7 +1613,7 @@ do_ipc_recv_inner(struct proc *self, struct ipc_endpoint *ep,
 
   if(ret == EIPC_OK){
     uint64 rcvid = self->ipc_buf.rcvid;
-    if(copyout(self->pagetable, umsg_addr,
+    if(copyout(self, self->pagetable, umsg_addr,
                (char *)&self->ipc_buf, sizeof(self->ipc_buf)) < 0){
       if(rcvid != 0)
         cancel_reply_rcvid(self, rcvid, EIPC_DEAD);
@@ -1601,7 +1651,7 @@ do_ipc_reply_inner(struct proc *self, uint64 rcvid, uint64 ureply_addr,
     return rc;
 
   struct ipc_reply_msg kreply;
-  if(copyin(self->pagetable, (char *)&kreply, ureply_addr, sizeof(kreply)) < 0)
+  if(copyin(self, self->pagetable, (char *)&kreply, ureply_addr, sizeof(kreply)) < 0)
     return EIPC_INVAL;
 
   if(is_async){
@@ -1688,6 +1738,7 @@ sys_ipc_ep_create(void)
       ep->recv_waiter = 0;
       ep->ksources_refs = 0;
       ep->async_inflight_refs = 0;
+      ep->async_pending = 0;
       ep->sendq_head = 0;
       ep->sendq_tail = 0;
       ep->compq_head = 0;
@@ -1815,7 +1866,7 @@ sys_ipc_cap_set_name(void)
 
   char kname[NCAPNAME];
   memset(kname, 0, sizeof(kname));
-  if(copyinstr(p->pagetable, kname, uname, sizeof(kname)) < 0)
+  if(copyinstr(p, p->pagetable, kname, uname, sizeof(kname)) < 0)
     return EIPC_INVAL;
 
   if(kname[0] == '\0'){
@@ -1851,7 +1902,7 @@ sys_ipc_cap_get_name(void)
   int n = strlen(p->ipc_caps[cap].name);
   if(len <= n)
     return EIPC_NOSPACE;
-  if(copyout(p->pagetable, ubuf, p->ipc_caps[cap].name, (uint64)(n + 1)) < 0)
+  if(copyout(p, p->pagetable, ubuf, p->ipc_caps[cap].name, (uint64)(n + 1)) < 0)
     return EIPC_INVAL;
   return (uint64)n;
 }
@@ -1868,7 +1919,7 @@ sys_ipc_cap_find(void)
 
   struct proc *p = myproc();
   char kname[NCAPNAME];
-  if(copyinstr(p->pagetable, kname, uname, sizeof(kname)) < 0)
+  if(copyinstr(p, p->pagetable, kname, uname, sizeof(kname)) < 0)
     return EIPC_INVAL;
   if(kname[0] == '\0')
     return EIPC_INVAL;
@@ -2108,7 +2159,7 @@ do_ipc_cap_grant(struct proc *self, uint64 src_rcvid, int pid, int src_cap,
   char kname[NCAPNAME];
   memset(kname, 0, sizeof(kname));
   if(uname != 0){
-    if(copyinstr(self->pagetable, kname, uname, sizeof(kname)) < 0)
+    if(copyinstr(self, self->pagetable, kname, uname, sizeof(kname)) < 0)
       return EIPC_INVAL;
   }
 
@@ -2483,7 +2534,7 @@ sys_ipc_areap(void)
     kdone.reply = s->reply_buf;
     release(&reply_ep->lock);
 
-    if(copyout(self->pagetable, uout + (uint64)reaped * sizeof(kdone),
+    if(copyout(self, self->pagetable, uout + (uint64)reaped * sizeof(kdone),
                (char *)&kdone, sizeof(kdone)) < 0){
       if(reaped == 0)
         return EIPC_INVAL;
@@ -2501,15 +2552,11 @@ sys_ipc_areap(void)
     reaped++;
   }
 
-  // Level-triggered re-arm / cleanup of IPC_NOTIFY_ASYNC so partial reaps
-  // never lose wakeups and full drains avoid spurious empty notifications.
+  // Level-triggered re-arm / cleanup of IPC_TAG_ASYNC doorbell so partial reaps
+  // never lose wakeups and full drains avoid spurious empty doorbells.
   acquire(&reply_ep->lock);
-  if(reply_ep->receiver == self){
-    if(reply_ep->compq_head != 0)
-      reply_ep->notify_pending |= IPC_NOTIFY_ASYNC;
-    else
-      reply_ep->notify_pending &= ~IPC_NOTIFY_ASYNC;
-  }
+  if(reply_ep->receiver == self)
+    reply_ep->async_pending = (reply_ep->compq_head != 0) ? 1 : 0;
   release(&reply_ep->lock);
 
   return (uint64)reaped;

@@ -51,7 +51,7 @@
 #define SYS_dvmunmap          40
 #define SYS_devinfo           41
 
-// Pinned DMA syscalls (42..43)
+// Pinned physical memory syscalls (42..43)
 #define SYS_pmem_alloc        42
 #define SYS_pmem_free         43
 
@@ -112,7 +112,7 @@
   SYSCALL_BIT(SYS_dvmunmap) | \
   SYSCALL_BIT(SYS_devinfo))
 
-#define SYSCALL_MASK_DMA ( \
+#define SYSCALL_MASK_PMEM ( \
   SYSCALL_BIT(SYS_pmem_alloc) | \
   SYSCALL_BIT(SYS_pmem_free))
 
@@ -124,4 +124,4 @@
   SYSCALL_MASK_PM | \
   SYSCALL_MASK_IRQ | \
   SYSCALL_MASK_DEV | \
-  SYSCALL_MASK_DMA)
+  SYSCALL_MASK_PMEM)

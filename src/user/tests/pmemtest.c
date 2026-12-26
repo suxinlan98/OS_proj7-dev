@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
-// Security verification for pinned DMA physical memory (pmem_alloc / pmem_free).
-// Because pmem_alloc() is restricted to the DEV_ID_BLK0 driver granted
-// SYSCALL_MASK_DMA via proc_set_priv() (XV6-SEC-002), an ordinary shell-launched
-// process must be denied allocating pinned physical pages or freeing DMA VAs.
+// Security verification for pinned physical memory (pmem_alloc / pmem_free).
+// Because pmem_alloc() and pmem_free() are gated by SYSCALL_MASK_PMEM via
+// root-only proc_set_priv() (XV6-SEC-002), an ordinary shell-launched
+// process must be denied allocating pinned physical pages or freeing pmem VAs.
 //
 
 #include "kernel/include/types.h"
@@ -31,7 +31,10 @@ main(void)
 
   struct proc_priv priv;
   memset(&priv, 0, sizeof(priv));
-  priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_DEV | SYSCALL_MASK_DMA;
+  priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_PMEM;
+  if(proc_set_priv(getpid(), &priv) != -1)
+    fail("unprivileged proc_set_priv(SYSCALL_MASK_PMEM) unexpectedly succeeded");
+  priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_DEV | SYSCALL_MASK_PMEM;
   priv.dev_mask = (1U << DEV_ID_BLK0);
   if(proc_set_priv(getpid(), &priv) != -1)
     fail("unprivileged proc_set_priv(DEV_ID_BLK0) unexpectedly succeeded");

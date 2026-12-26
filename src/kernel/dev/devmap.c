@@ -38,21 +38,31 @@ devmap_cleanup(struct proc *p, pagetable_t pt)
   for(int i = 0; i < NDEVMAP; i++){
     if(p->devmaps[i].valid){
       if(pt != 0)
-        uvmunmap(pt, p->devmaps[i].va, p->devmaps[i].npages, 0);
+        uvmunmap(p, pt, p->devmaps[i].va, p->devmaps[i].npages, 0);
       memset(&p->devmaps[i], 0, sizeof(p->devmaps[i]));
     }
   }
 }
 
-void
+// Quiesce hardware DMA on each owned device in p->priv.dev_mask while p still
+// holds exclusive device ownership (strictly before freeing process memory or
+// releasing p->priv). Returns the bitmask of owned devices where DMA
+// quiescence failed (< 0); caller must permanently retain those bits in
+// claimed_devs to fail-stop broken hardware devices.
+uint32
 devmap_exit_cleanup(struct proc *p)
 {
-  // Quiesce DMA while p still holds exclusive DEV_ID_BLK0 ownership (before
-  // priv_release clears claimed_devs) so a crashing driver with no active
-  // pmem_maps cannot leave bus-master DMA on, and no restarted driver can
-  // claim DEV_ID_BLK0 before quiescence completes.
-  if(p != 0 && (p->priv.dev_mask & (1U << DEV_ID_BLK0)) != 0)
-    (void)hal_dev_quiesce_dma();
+  if(p == 0 || p->priv.dev_mask == 0)
+    return 0;
+
+  uint32 mask = p->priv.dev_mask;
+  uint32 failed = 0;
+  for(int dev_id = 0; dev_id < 32; dev_id++){
+    uint32 bit = 1U << (uint)dev_id;
+    if((mask & bit) != 0 && hal_dev_quiesce_dma(dev_id) < 0)
+      failed |= bit;
+  }
+  return failed;
 }
 
 int
@@ -200,7 +210,7 @@ sys_dvmmap(void)
     return (uint64)-1;
   }
 
-  if(uvmmap_dev(p->pagetable, va_base, pa_base, map_sz) < 0){
+  if(uvmmap_dev(p, p->pagetable, va_base, pa_base, map_sz) < 0){
     release(&p->mm_lock);
     return (uint64)-1;
   }
@@ -241,7 +251,7 @@ sys_dvmunmap(void)
     if(dm->va == va_base && dm->npages == npages &&
        ((off == dm->off && size == dm->size) ||
         (off == 0 && size == dm->npages * PGSIZE))){
-      uvmunmap(p->pagetable, dm->va, dm->npages, 0);
+      uvmunmap(p, p->pagetable, dm->va, dm->npages, 0);
       memset(dm, 0, sizeof(*dm));
       release(&p->mm_lock);
       return 0;
@@ -271,7 +281,7 @@ sys_devinfo(void)
   if(hal_dev_info(dev_id, &info) < 0)
     return (uint64)-1;
 
-  if(copyout(p->pagetable, out_va, (char *)&info, sizeof(info)) < 0)
+  if(copyout(p, p->pagetable, out_va, (char *)&info, sizeof(info)) < 0)
     return (uint64)-1;
   return 0;
 }

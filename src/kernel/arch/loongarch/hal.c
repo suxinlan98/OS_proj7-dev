@@ -218,14 +218,24 @@ hal_kva_to_bus_pa(void *kva)
   return ((uint64)kva) & ~DMWIN_MASK;
 }
 
-// Deterministically halt DMA on PCI bus-master storage devices via static
-// ECAM config space before returning pinned physical pages to kalloc().
-// Returns 0 if PCI_COMMAND_MASTER is confirmed cleared, or -1 to quarantine.
+// Deterministically halt DMA on `dev_id` via static PCI ECAM config space
+// before releasing device ownership or freeing process memory. Non-DMA devices
+// (DEV_ID_UART0) succeed immediately.
+// Returns 0 if PCI_COMMAND_MASTER is confirmed cleared, or -1 to fail-stop.
 int
-hal_dev_quiesce_dma(void)
+hal_dev_quiesce_dma(int dev_id)
 {
+  if(dev_id == DEV_ID_UART0)
+    return 0;
+  if(dev_id != DEV_ID_BLK0)
+    return -1;
+
+  uint32 target_inst = 0;
+  uint32 seen = 0;
+
   // Stay strictly in static PCI ECAM config space (never dereference
-  // user-programmed BAR MMIO) to avoid machine errors on crashed drivers.
+  // user-programmed BAR MMIO) to avoid machine errors on crashed drivers, and
+  // clear PCI_COMMAND_MASTER only on the matching VirtIO block PCI function.
   for(uint dev = 0; dev < 32; dev++){
     uint64 cfg0 = PCI_ECAM + ((uint64)dev << 15);
     uint16 v0 = *(volatile uint16 *)(cfg0 + 0x00);
@@ -238,11 +248,17 @@ hal_dev_quiesce_dma(void)
       uint16 vendor = *(volatile uint16 *)(cfg + 0x00);
       if(vendor != 0x1af4U)
         continue;
+      uint16 device = *(volatile uint16 *)(cfg + 0x02);
+      if(device != 0x1001U && device != 0x1042U)
+        continue;
+      if(seen != target_inst){
+        seen++;
+        continue;
+      }
       volatile uint16 *cmd = (volatile uint16 *)(cfg + 0x04);
       *cmd = (uint16)(*cmd & ~0x0004U);
       io_fence();
-      if((*cmd & 0x0004U) != 0)
-        return -1;
+      return ((*cmd & 0x0004U) == 0) ? 0 : -1;
     }
   }
   return 0;

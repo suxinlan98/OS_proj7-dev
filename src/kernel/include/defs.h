@@ -131,33 +131,31 @@ void            kvmmap(pagetable_t, uint64, uint64, uint64, uint64);
 int             mappages(pagetable_t, uint64, uint64, uint64, uint64);
 void            freewalk(pagetable_t);
 pagetable_t     uvmcreate(void);
-uint64          uvmalloc(pagetable_t, uint64, uint64, uint64);
-uint64          uvmdealloc(pagetable_t, uint64, uint64);
-int             uvmcopy(pagetable_t, pagetable_t, uint64);
+uint64          uvmalloc(struct proc *, pagetable_t, uint64, uint64, uint64);
+uint64          uvmdealloc(struct proc *, pagetable_t, uint64, uint64);
+int             uvmcopy(struct proc *, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
-void            uvmunmap(pagetable_t, uint64, uint64, int);
-void            uvmclear(pagetable_t, uint64);
+void            uvmunmap(struct proc *, pagetable_t, uint64, uint64, int);
+void            uvmclear(struct proc *, pagetable_t, uint64);
 pte_t *         walk(pagetable_t, uint64, int);
 uint64          walkaddr(pagetable_t, uint64);
-int             copyout(pagetable_t, uint64, char *, uint64);
-int             copyin(pagetable_t, char *, uint64, uint64);
-int             copyinstr(pagetable_t, char *, uint64, uint64);
+int             copyout(struct proc *, pagetable_t, uint64, char *, uint64);
+int             copyin(struct proc *, pagetable_t, char *, uint64, uint64);
+int             copyinstr(struct proc *, pagetable_t, char *, uint64, uint64);
 int             ismapped(pagetable_t, uint64);
-uint64          vmfault(pagetable_t, uint64, int);
 uint64          vmfault_proc(struct proc *, uint64, int);
-uint64          cow_alloc(pagetable_t, uint64);
 uint64          cow_alloc_proc(struct proc *, uint64);
 uint64          uvm_alloc_mm_gen(void);
 void            uvm_invalidate_proc_slot(struct proc *);
 uint32          uvm_prepare_user_asid(struct proc *);
 void            uvm_tlb_flush_local_proc(struct proc *, uint64);
 void            uvm_tlb_flush_local_all_proc(struct proc *);
-void            uvm_notify_exec_map(pagetable_t);
+void            uvm_notify_exec_map(struct proc *);
 void            uvm_reset_user(struct proc *);
 int             uvm_write_exec(struct proc *, uint64, struct proc *, uint64, uint64);
 int             uvm_copy_between(struct proc *, uint64, struct proc *, uint64, uint64);
-int             uvmmap_dev(pagetable_t, uint64, uint64, uint64);
-int             uvmmap_dma_page(pagetable_t, uint64, uint64);
+int             uvmmap_dev(struct proc *, pagetable_t, uint64, uint64, uint64);
+int             uvmmap_dma_page(struct proc *, pagetable_t, uint64, uint64);
 
 // plic.c
 void            plicinit(void);
@@ -195,17 +193,16 @@ int             proc_irq_authorized(struct proc *, int);
 int             dev_delegatable(int);
 void            devmap_init(struct proc *);
 void            devmap_cleanup(struct proc *, pagetable_t);
-void            devmap_exit_cleanup(struct proc *);
+uint32          devmap_exit_cleanup(struct proc *);
 int             proc_dev_authorized(struct proc *, int);
 int             hal_dev_mmio_allowed(uint64, uint64);
 int             hal_dev_info(int, struct dev_info *);
+int             hal_dev_quiesce_dma(int);
 
 // pmem.c
-void            pmeminit(void);
 void            pmem_init(struct proc *);
 void            pmem_cleanup(struct proc *, pagetable_t);
 uint64          hal_kva_to_bus_pa(void *);
-int             hal_dev_quiesce_dma(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))

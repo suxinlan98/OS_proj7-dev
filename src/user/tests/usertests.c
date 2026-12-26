@@ -2515,12 +2515,12 @@ pgbug(char *s)
   exit(0);
 }
 
-// regression test. does the kernel panic if a process sbrk()s its
-// size to be less than a page, or zero, or reduces the break by an
-// amount too small to cause a page to be freed?
+// regression test. verify negative sbrk() rejects shrinking below heap_base
+// (keeping ELF segments and stack intact) while allowing sub-page heap shrinks.
 void
 sbrkbugs(char *s)
 {
+  int st = 0;
   int pid = fork();
   if(pid < 0){
     printf("fork failed\n");
@@ -2528,14 +2528,13 @@ sbrkbugs(char *s)
   }
   if(pid == 0){
     int sz = (uint64) sbrk(0);
-    // free all user memory; there used to be a bug that
-    // would not adjust p->sz correctly in this case,
-    // causing exit() to panic.
-    sbrk(-sz);
-    // user page fault here.
+    if(sbrk(-sz) != SBRK_ERROR || (int)(uint64)sbrk(0) != sz)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   pid = fork();
   if(pid < 0){
@@ -2544,13 +2543,13 @@ sbrkbugs(char *s)
   }
   if(pid == 0){
     int sz = (uint64) sbrk(0);
-    // set the break to somewhere in the very first
-    // page; there used to be a bug that would incorrectly
-    // free the first page.
-    sbrk(-(sz - 3500));
+    if(sbrk(-(sz - 3500)) != SBRK_ERROR || (int)(uint64)sbrk(0) != sz)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   pid = fork();
   if(pid < 0){
@@ -2558,17 +2557,18 @@ sbrkbugs(char *s)
     exit(1);
   }
   if(pid == 0){
-    // set the break in the middle of a page.
-    sbrk((10*PGSIZE + 2048) - (uint64)sbrk(0));
-
-    // reduce the break a bit, but not enough to
-    // cause a page to be freed. this used to cause
-    // a panic.
-    sbrk(-10);
-
+    // grow the break into the middle of a heap page, then reduce it a bit
+    // (not enough to cause a page to be freed).
+    char *base = sbrk(0);
+    if(sbrk(PGSIZE + 2048) != base)
+      exit(1);
+    if(sbrk(-10) != base + PGSIZE + 2048)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   exit(0);
 }
@@ -2749,8 +2749,9 @@ lazy_copy(char *s)
   {
     void *xx = sbrk(0);
     void *ret = sbrk(-(((uint64) xx)+1));
-    if(ret != xx){
-      printf("sbrk(sbrk(0)+1) returned %p, not old sz\n", ret);
+    if(ret != SBRK_ERROR || sbrk(0) != xx){
+      printf("sbrk(-(sbrk(0)+1)) returned %p (brk=%p), expected SBRK_ERROR\n",
+             ret, sbrk(0));
       exit(1);
     }
   }

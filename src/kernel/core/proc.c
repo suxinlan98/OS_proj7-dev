@@ -75,15 +75,17 @@ unlock_proc_pair(struct proc *a, struct proc *b)
   }
 }
 
-// Release any global exclusive privilege claims held by p and clear p->priv.
+// Release any global exclusive privilege claims held by p (permanently
+// retaining any bits in failed_devs whose DMA quiescence failed so broken
+// hardware devices remain fail-stopped) and clear p->priv.
 // Caller must hold p->lock and must have already completed IRQ teardown and
 // DMA quiescence for p.
 static void
-priv_release_locked(struct proc *p)
+priv_release_locked(struct proc *p, uint32 failed_devs)
 {
   uint64 rel_pm = (p->priv.syscall_mask & SYSCALL_MASK_PM) != 0;
   uint64 rel_irqs = p->priv.irq_mask;
-  uint32 rel_devs = p->priv.dev_mask;
+  uint32 rel_devs = p->priv.dev_mask & ~failed_devs;
 
   if(rel_pm || rel_irqs != 0 || rel_devs != 0){
     acquire(&priv_lock);
@@ -288,6 +290,8 @@ found:
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
   p->exit_code = 0;
   p->chan = 0;
+  p->sz = 0;
+  p->heap_base = 0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -339,14 +343,15 @@ freeproc(struct proc *p)
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
 
-  pmem_cleanup(p, pt);
+  uint32 failed_devs = devmap_exit_cleanup(p);
   devmap_cleanup(p, pt);
-  devmap_exit_cleanup(p);
-  priv_release_locked(p);
+  pmem_cleanup(p, pt);
+  priv_release_locked(p, failed_devs);
   uvm_invalidate_proc_slot(p);
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;
+  p->heap_base = 0;
   p->mm_gen = 0;
   __atomic_store_n(&p->pid, 0, __ATOMIC_RELEASE);
   p->frozen_owner = 0;
@@ -387,7 +392,7 @@ proc_pagetable(struct proc *p)
               (uint64)(p->trapframe), PTE_R | PTE_W) < 0){
 #endif
 #ifndef ARCH_LOONGARCH
-    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+    uvmunmap(0, pagetable, TRAMPOLINE, 1, 0);
 #endif
     uvmfree(pagetable, 0);
     return 0;
@@ -402,9 +407,9 @@ void
 proc_freepagetable(pagetable_t pagetable, uint64 sz)
 {
 #ifndef ARCH_LOONGARCH
-  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+  uvmunmap(0, pagetable, TRAMPOLINE, 1, 0);
 #endif
-  uvmunmap(pagetable, TRAPFRAME, 1, 0);
+  uvmunmap(0, pagetable, TRAPFRAME, 1, 0);
   uvmfree(pagetable, sz);
 }
 
@@ -446,7 +451,7 @@ load_root_init(struct proc *p)
       uint64 perm = (ph.flags & ELF_PROG_FLAG_EXEC) ? PTE_X : PTE_NX;
       if(ph.flags & ELF_PROG_FLAG_WRITE)
         perm |= PTE_W;
-      if(uvmalloc(p->pagetable, ph.vaddr, ph.vaddr + ph.memsz, perm) == 0)
+      if(uvmalloc(p, p->pagetable, ph.vaddr, ph.vaddr + ph.memsz, perm) == 0)
         panic("userinit: uvmalloc");
       for(uint64 off = 0; off < ph.filesz; ){
         uint64 va = ph.vaddr + off;
@@ -472,30 +477,31 @@ load_root_init(struct proc *p)
 
   uint64 stack_va = PGROUNDUP(sz);
   uint64 stack_bytes = (uint64)(USERSTACK + 1) * PGSIZE;
-  if(stack_va + stack_bytes > DEV_DMA_BASE ||
-     uvmalloc(p->pagetable, stack_va, stack_va + stack_bytes, PTE_W | PTE_NX) == 0)
+  if(stack_va + stack_bytes < stack_va || stack_va + stack_bytes > DEV_DMA_BASE ||
+     uvmalloc(p, p->pagetable, stack_va + PGSIZE, stack_va + stack_bytes,
+              PTE_W | PTE_NX) == 0)
     panic("userinit: stack alloc");
-  uvmclear(p->pagetable, stack_va);
   p->sz = stack_va + stack_bytes;
+  p->heap_base = p->sz;
 
   uint64 sp = p->sz;
   sp -= 5;
   uint64 arg0_va = sp;
-  if(copyout(p->pagetable, sp, "init", 5) < 0)
+  if(copyout(p, p->pagetable, sp, "init", 5) < 0)
     panic("userinit: arg0");
 
   uint64 uenv[1] = { 0 };
   sp -= sizeof(uenv);
   sp &= ~15ULL;
   uint64 envp_sp = sp;
-  if(copyout(p->pagetable, sp, (char *)uenv, sizeof(uenv)) < 0)
+  if(copyout(p, p->pagetable, sp, (char *)uenv, sizeof(uenv)) < 0)
     panic("userinit: envp");
 
   uint64 ustack[2] = { arg0_va, 0 };
   sp -= sizeof(ustack);
   sp &= ~15ULL;
   uint64 argv_sp = sp;
-  if(copyout(p->pagetable, sp, (char *)ustack, sizeof(ustack)) < 0)
+  if(copyout(p, p->pagetable, sp, (char *)ustack, sizeof(ustack)) < 0)
     panic("userinit: argv");
 
 #ifdef ARCH_LOONGARCH
@@ -544,14 +550,17 @@ growproc(int n)
       release(&p->mm_lock);
       return -1;
     }
-    if((sz = uvmalloc(p->pagetable, sz, sz + inc, PTE_W | PTE_NX)) == 0) {
+    if((sz = uvmalloc(p, p->pagetable, sz, sz + inc, PTE_W | PTE_NX)) == 0) {
       release(&p->mm_lock);
       return -1;
     }
   } else if(n < 0){
     uint64 dec = (uint64)(-(long)n);
-    if(dec <= sz)
-      sz = uvmdealloc(p->pagetable, sz, sz - dec);
+    if(dec > sz || sz - dec < p->heap_base){
+      release(&p->mm_lock);
+      return -1;
+    }
+    sz = uvmdealloc(p, p->pagetable, sz, sz - dec);
   }
   p->sz = sz;
   release(&p->mm_lock);
@@ -610,7 +619,7 @@ kfork_frozen(uint64 rcvid, int flags)
   np->trapframe->a0 = (rcvid != 0) ? PM_FORK_CHILD_RET : 0;
 
   acquire(&src->mm_lock);
-  if(uvmcopy(src->pagetable, np->pagetable, src->sz) < 0){
+  if(uvmcopy(src, np->pagetable, src->sz) < 0){
     release(&src->mm_lock);
     if(pinned_src){
       int need_wake = 0;
@@ -632,6 +641,7 @@ kfork_frozen(uint64 rcvid, int flags)
     return -1;
   }
   np->sz = src->sz;
+  np->heap_base = src->heap_base;
   release(&src->mm_lock);
 
   ipc_proc_fork(src, np, copy_caps);
@@ -729,7 +739,7 @@ kproc_resume(int pid, uint64 ucommit)
 
   struct proc_exec_commit cm;
   if(ucommit != 0){
-    if(copyin(self->pagetable, (char *)&cm, ucommit, sizeof(cm)) < 0)
+    if(copyin(self, self->pagetable, (char *)&cm, ucommit, sizeof(cm)) < 0)
       return -1;
     if(cm.entry >= DEV_DMA_BASE || cm.sp > DEV_DMA_BASE || (cm.sp % 16) != 0)
       return -1;
@@ -753,6 +763,8 @@ kproc_resume(int pid, uint64 ucommit)
     p->trapframe->a1 = cm.argv_sp;
     p->trapframe->a2 = cm.envp_sp;
   }
+  if(p->state == CREATED || p->state == EXEC_WIP)
+    p->heap_base = p->sz;
   p->frozen_owner = 0;
   p->state = RUNNABLE;
   unlock_proc_pair(self, p);
@@ -806,7 +818,7 @@ kproc_set_priv(int pid, uint64 upriv)
     return -1;
 
   struct proc_priv req;
-  if(copyin(self->pagetable, (char *)&req, upriv, sizeof(req)) < 0)
+  if(copyin(self, self->pagetable, (char *)&req, upriv, sizeof(req)) < 0)
     return -1;
   if(req.reserved != 0)
     return -1;
@@ -828,9 +840,6 @@ kproc_set_priv(int pid, uint64 upriv)
   if(req.irq_mask != 0 && (req.syscall_mask & SYSCALL_MASK_IRQ) == 0)
     return -1;
   if(req.dev_mask != 0 && (req.syscall_mask & SYSCALL_MASK_DEV) == 0)
-    return -1;
-  if((req.syscall_mask & SYSCALL_MASK_DMA) != 0 &&
-     (req.dev_mask & (1U << DEV_ID_BLK0)) == 0)
     return -1;
 
   for(int irq = 0; irq < 64; irq++){
@@ -898,7 +907,7 @@ kproc_reap(uint64 uout, int max_n)
     ev.exit_code = d->exit_code;
     release(&pm_lock);
 
-    if(copyout(self->pagetable, uout + (uint64)reaped * sizeof(ev),
+    if(copyout(self, self->pagetable, uout + (uint64)reaped * sizeof(ev),
                (char *)&ev, sizeof(ev)) < 0){
       if(reaped == 0)
         return -1;
@@ -969,11 +978,12 @@ kproc_abort(int pid)
 
     ipc_proc_close_caps(p);
     irq_proc_exit(p);
-    pmem_cleanup(p, p->pagetable);
+    uint32 failed_devs = devmap_exit_cleanup(p);
     devmap_cleanup(p, p->pagetable);
-    devmap_exit_cleanup(p);
+    pmem_cleanup(p, p->pagetable);
 
     acquire(&p->lock);
+    priv_release_locked(p, failed_devs);
     freeproc(p);
     release(&p->lock);
     return 0;
@@ -1017,7 +1027,8 @@ kproc_vm_reset(uint64 rcvid)
             target->ipc_replier == self &&
             target->ipc_caller_gen == gen &&
             !target->killed &&
-            target->ipc_grant_in_use == 0);
+            target->ipc_grant_in_use == 0 &&
+            target->priv.dev_mask == 0);
   if(ok){
     target->ipc_replier = 0;
     target->ipc_caller_gen = 0;
@@ -1075,16 +1086,12 @@ kproc_vm_alloc(int pid, uint64 va, uint64 memsz, uint32 vm_flags)
     return -1;
   }
   uint64 end_va = va + memsz;
-  if(uvmalloc(target->pagetable, va, end_va, xperm) == 0){
+  uint64 alloc_va = (vm_flags & PROC_VM_MAP_GUARD) ? (va + PGSIZE) : va;
+  if(uvmalloc(target, target->pagetable, alloc_va, end_va, xperm) == 0){
     release(&target->mm_lock);
     return -1;
   }
-  if(vm_flags & PROC_VM_MAP_GUARD){
-    uvmclear(target->pagetable, va);
-    target->sz = PGROUNDUP(end_va);
-  } else {
-    target->sz = end_va;
-  }
+  target->sz = (vm_flags & PROC_VM_MAP_GUARD) ? PGROUNDUP(end_va) : end_va;
   release(&target->mm_lock);
   return 0;
 }
@@ -1119,25 +1126,26 @@ kexit(int status)
   ipc_proc_close_caps(p);
 
   irq_proc_exit(p);
-  pmem_cleanup(p, p->pagetable);
-  devmap_cleanup(p, p->pagetable);
-  devmap_exit_cleanup(p);
-
-  acquire(&p->lock);
-  priv_release_locked(p);
-  release(&p->lock);
+  uint32 failed_devs = devmap_exit_cleanup(p);
 
   acquire(&p->mm_lock);
   struct trapframe *tf = p->trapframe;
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
+  devmap_cleanup(p, pt);
+  pmem_cleanup(p, pt);
   uvm_invalidate_proc_slot(p);
   p->trapframe = 0;
   p->pagetable = 0;
   p->sz = 0;
+  p->heap_base = 0;
   p->mm_gen = 0;
   release(&p->mm_lock);
   releaseproc_mem(tf, pt, sz);
+
+  acquire(&p->lock);
+  priv_release_locked(p, failed_devs);
+  release(&p->lock);
 
   // Keep interrupts disabled across dead_queue insertion, non-blocking
   // ipc_ep_notify(), and transition to ZOMBIE so no timer preemption can occur
@@ -1471,7 +1479,7 @@ either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_dst){
-    return copyout(p->pagetable, dst, src, len);
+    return copyout(p, p->pagetable, dst, src, len);
   } else {
     memmove((char *)dst, src, len);
     return 0;
@@ -1483,7 +1491,7 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
   if(user_src){
-    return copyin(p->pagetable, dst, src, len);
+    return copyin(p, p->pagetable, dst, src, len);
   } else {
     memmove(dst, (char*)src, len);
     return 0;

@@ -769,9 +769,12 @@ main(void)
   ipc_loop_init(&vfs_srv_loop, vfs_recv_cap);
   struct ipc_request_msg req;
   while(ipc_loop_next(&vfs_srv_loop, &req) == EIPC_OK){
+    if(req.tag == IPC_TAG_ASYNC){
+      vfs_async_pump_completions();
+      vfs_async_pump_pending();
+      continue;
+    }
     if(req.tag == IPC_TAG_NOTIFY){
-      if((req.notify & IPC_NOTIFY_ASYNC) || vfs_async_active_count() > 0)
-        vfs_async_pump_completions();
       if(req.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_DOWN)

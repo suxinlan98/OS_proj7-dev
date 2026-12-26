@@ -143,9 +143,16 @@ test_cap_permissions_and_badge(void)
     ASSERT_EQ(ipc_close(sup_w), EIPC_INVAL, "CAP_W|CAP_GRANT_W not inherited across fork");
 
     struct ipc_request_msg req;
+    struct ipc_reply_msg dummy_rep;
     memset(&req, 0, sizeof(req));
     req.tag = IPC_TAG_NOTIFY;
-    ASSERT_EQ(ipc_send(send_only, &req), EIPC_INVAL, "spoofed IPC_TAG_NOTIFY rejected");
+    ASSERT_EQ(ipc_send(send_only, &req), EIPC_INVAL, "spoofed IPC_TAG_NOTIFY send rejected");
+    ASSERT_EQ(ipc_call(send_only, &req, &dummy_rep), EIPC_INVAL, "spoofed IPC_TAG_NOTIFY call rejected");
+    req.tag = IPC_TAG_ASYNC;
+    ASSERT_EQ(ipc_send(send_only, &req), EIPC_INVAL, "spoofed IPC_TAG_ASYNC send rejected");
+    ASSERT_EQ(ipc_call(send_only, &req, &dummy_rep), EIPC_INVAL, "spoofed IPC_TAG_ASYNC call rejected");
+    ASSERT_EQ(ipc_call_grant(send_only, &req, &dummy_rep, 0, 0), EIPC_INVAL,
+              "spoofed IPC_TAG_ASYNC call_grant rejected");
 
     req.tag = 42;
     req.badge = 0xDEADBEEFULL;
@@ -483,12 +490,15 @@ test_async_notifications(void)
   ASSERT_EQ(ipc_notify(notify_cap, (1ULL << 0)), EIPC_OK, "notify bit 0");
   ASSERT_EQ(ipc_notify(notify_cap, (1ULL << 3)), EIPC_OK, "notify bit 3");
   ASSERT_EQ(ipc_notify(notify_cap, (1ULL << 7)), EIPC_OK, "notify bit 7");
+  ASSERT_EQ(ipc_notify(notify_cap, (1ULL << 63)), EIPC_OK, "notify bit 63");
 
   struct ipc_request_msg msg;
   ASSERT_EQ(ipc_recv(rcap, &msg), EIPC_OK, "recv coalesced notify");
   ASSERT_EQ(msg.tag, IPC_TAG_NOTIFY, "tag is IPC_TAG_NOTIFY");
   ASSERT_EQ(msg.badge, 0, "badge is zero on notify");
-  ASSERT_EQ(msg.notify, (1ULL << 0) | (1ULL << 3) | (1ULL << 7), "merged bitmask");
+  ASSERT_EQ(msg.notify,
+            (1ULL << 0) | (1ULL << 3) | (1ULL << 7) | (1ULL << 63),
+            "merged 64-bit bitmask including bit 63");
 
   int pid = fork();
   if(pid == 0){
@@ -2352,17 +2362,17 @@ run_exec_async_probe(void)
     struct ipc_request_msg ev;
     if(ipc_recv(rep_r, &ev) != EIPC_OK)
       return 40;
-    if(ev.tag == IPC_TAG_NOTIFY && (ev.notify & IPC_NOTIFY_ASYNC)){
-      struct ipc_async_done done[4];
-      int n = ipc_areap(rep_r, done, 4);
-      if(n < 0)
-        return 41;
-      for(int k = 0; k < n; k++){
-        if(done[k].ipc_ret != EIPC_OK || done[k].reply.status != 77)
-          return 42;
-      }
-      got += n;
+    if(ev.tag != IPC_TAG_ASYNC || ev.notify != 0)
+      return 43;
+    struct ipc_async_done done[4];
+    int n = ipc_areap(rep_r, done, 4);
+    if(n < 0)
+      return 41;
+    for(int k = 0; k < n; k++){
+      if(done[k].ipc_ret != EIPC_OK || done[k].reply.status != 77)
+        return 42;
     }
+    got += n;
   }
   ipc_close(rep_r);
   ipc_close(srv_w);
@@ -2377,9 +2387,13 @@ static int
 acall_recv_reap(int rep_r, struct ipc_async_done *out, int max_n)
 {
   struct ipc_request_msg ev;
-  ASSERT_EQ(ipc_recv(rep_r, &ev), EIPC_OK, "acall recv notify");
-  ASSERT_EQ(ev.tag, IPC_TAG_NOTIFY, "acall event is notify");
-  ASSERT_EQ((ev.notify & IPC_NOTIFY_ASYNC) != 0, 1, "acall IPC_NOTIFY_ASYNC set");
+  memset(&ev, 0xA5, sizeof(ev));
+  ASSERT_EQ(ipc_recv(rep_r, &ev), EIPC_OK, "acall recv IPC_TAG_ASYNC doorbell");
+  ASSERT_EQ(ev.tag, IPC_TAG_ASYNC, "acall event tag is IPC_TAG_ASYNC");
+  ASSERT_EQ(ev.notify, 0, "acall event notify is zero");
+  ASSERT_EQ(ev.badge, 0, "acall event badge is zero");
+  ASSERT_EQ(ev.rcvid, 0, "acall event rcvid is zero");
+  ASSERT_EQ(ev.sender_pid, 0, "acall event sender_pid is zero");
   int n = ipc_areap(rep_r, out, max_n);
   ASSERT_EQ(n > 0 && n <= max_n, 1, "acall areap count");
   return n;
@@ -2479,6 +2493,12 @@ test_async_call_primitive(void)
   badreq.tag = IPC_TAG_NOTIFY;
   ASSERT_EQ(ipc_acall(srv_w, rep_r, 1, &badreq, 0, 0), EIPC_INVAL,
             "acall IPC_TAG_NOTIFY rejected");
+  struct ipc_reply_msg badrep;
+  badreq.tag = IPC_TAG_ASYNC;
+  ASSERT_EQ(ipc_send(srv_w, &badreq), EIPC_INVAL, "send IPC_TAG_ASYNC rejected");
+  ASSERT_EQ(ipc_call(srv_w, &badreq, &badrep), EIPC_INVAL, "call IPC_TAG_ASYNC rejected");
+  ASSERT_EQ(ipc_acall(srv_w, rep_r, 1, &badreq, 0, 0), EIPC_INVAL,
+            "acall IPC_TAG_ASYNC rejected");
   struct ipc_async_done dummy_done;
   ASSERT_EQ(ipc_areap(rep_w, &dummy_done, 1), EIPC_PERM,
             "areap non-CAP_R rejected");
@@ -2515,7 +2535,7 @@ test_async_call_primitive(void)
   ASSERT_EQ(ipc_acall(srv_w, rep_r, 0xDEADULL, &badreq, 0, 0), EIPC_BUSY,
             "acall over NIPC_ASYNC_PER_PROC returns EIPC_BUSY");
 
-  // Reap in small chunks (max_n = 3) to verify level-triggered IPC_NOTIFY_ASYNC re-arm!
+  // Reap in small chunks (max_n = 3) to verify level-triggered IPC_TAG_ASYNC re-arm!
   int seen[NIPC_ASYNC_PER_PROC];
   memset(seen, 0, sizeof(seen));
   int reaped_total = 0;
@@ -2624,8 +2644,9 @@ test_async_call_primitive(void)
 
   int r2_ep = ipc_ep_create();
   int r2_r = ipc_cap_mint(r2_ep, CAP_R, 0);
+  int r2_n = ipc_cap_mint(r2_ep, CAP_N, 0);
   ipc_close(r2_ep);
-  ASSERT_EQ(r2_r >= 0, 1, "r2_r mint");
+  ASSERT_EQ(r2_r >= 0 && r2_n >= 0, 1, "r2_r/r2_n mint");
 
   // C1: Cross-page lazy sbrk buffer + concurrent sbrk(+/-) churn
   char *lazy_base = sbrklazy(3 * 4096);
@@ -2784,6 +2805,46 @@ test_async_call_primitive(void)
     }
   }
 
+  // C6: Deterministic Priority 1 (IPC_TAG_ASYNC) + partial reap re-arm vs
+  //     Priority 2 bit-63 IPC_TAG_NOTIFY coexistence on the same endpoint!
+  {
+    struct ipc_request_msg req;
+    struct ipc_reply_msg srep;
+    memset(&req, 0, sizeof(req));
+    req.tag = 0x5555ULL;
+    ASSERT_EQ(ipc_acall(mm_w, r2_r, 0x9100ULL, &req, 0, 0), EIPC_OK,
+              "acall prio item 0");
+    ASSERT_EQ(ipc_acall(mm_w, r2_r, 0x9101ULL, &req, 0, 0), EIPC_OK,
+              "acall prio item 1");
+    // FIFO sync barrier on mm_w guarantees both acall items are completed on r2_r's compq!
+    ASSERT_EQ(ipc_call(mm_w, &req, &srep), EIPC_OK, "sync barrier on mm_w");
+    ASSERT_EQ(srep.status, 77, "sync barrier status");
+
+    // Arm bit 63 on notify_pending while async_pending == 1 on the same endpoint!
+    ASSERT_EQ(ipc_notify(r2_n, (1ULL << 63)), EIPC_OK,
+              "ipc_notify bit 63 on async reply_ep");
+
+    // 1st recv MUST deliver Priority 1 IPC_TAG_ASYNC (notify == 0); partial reap re-arms it!
+    struct ipc_async_done pdone;
+    ASSERT_EQ(acall_recv_reap(r2_r, &pdone, 1), 1, "prio partial reap #1");
+    ASSERT_EQ(pdone.cookie, 0x9100ULL, "prio partial reap #1 cookie");
+    ASSERT_EQ(pdone.ipc_ret, EIPC_OK, "prio partial reap #1 ret");
+
+    // 2nd recv MUST AGAIN deliver re-armed Priority 1 IPC_TAG_ASYNC before bit-63 notify!
+    ASSERT_EQ(acall_recv_reap(r2_r, &pdone, 1), 1, "prio partial reap #2");
+    ASSERT_EQ(pdone.cookie, 0x9101ULL, "prio partial reap #2 cookie");
+    ASSERT_EQ(pdone.ipc_ret, EIPC_OK, "prio partial reap #2 ret");
+
+    // 3rd recv MUST deliver intact bit-63 Priority 2 IPC_TAG_NOTIFY!
+    struct ipc_request_msg nev;
+    memset(&nev, 0, sizeof(nev));
+    ASSERT_EQ(ipc_recv(r2_r, &nev), EIPC_OK, "recv bit-63 IPC_TAG_NOTIFY");
+    ASSERT_EQ(nev.tag, IPC_TAG_NOTIFY, "bit-63 notify tag is IPC_TAG_NOTIFY");
+    ASSERT_EQ(nev.notify, (1ULL << 63), "bit-63 notify payload preserved");
+    ASSERT_EQ(ipc_areap(r2_r, &pdone, 1), 0, "compq empty after bit-63 notify");
+  }
+
+  ASSERT_EQ(ipc_close(r2_n), EIPC_OK, "close r2_n");
   ASSERT_EQ(ipc_close(r2_r), EIPC_OK, "close r2_r");
   ASSERT_EQ(ipc_close(mm_w), EIPC_OK, "close mm_w");
   int mst = -1;

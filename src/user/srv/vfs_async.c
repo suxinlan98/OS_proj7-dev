@@ -46,7 +46,6 @@ struct vfs_async_req {
 static struct vfs_async_req    async_reqs[VFS_MAX_ASYNC];
 static uchar                   async_bufs[VFS_MAX_ASYNC][STAGE_SZ];
 static uint64                  async_seq;
-static int                     async_active_cnt;
 static int                     fsck_busy[FS_MAX];
 
 static struct ipc_request_msg  pending_q[VFS_PENDING_MAX];
@@ -59,12 +58,6 @@ vfs_file_inode_ok(const struct vfs_file *vf)
   return vf != 0 && vf->vp != 0 &&
          vp_is_live(vf->vp) &&
          vf->mnt_gen == vf->vp->mnt_gen;
-}
-
-int
-vfs_async_active_count(void)
-{
-  return async_active_cnt;
 }
 
 int
@@ -140,7 +133,6 @@ async_alloc(enum vfs_async_kind kind, int *slot_out)
       if(seq == 0)
         seq = ++async_seq;
       async_reqs[i].cookie = (seq << 8) | (uint64)(i & 0xff);
-      async_active_cnt++;
       if(slot_out)
         *slot_out = i;
       return &async_reqs[i];
@@ -174,8 +166,6 @@ async_release(struct vfs_async_req *r, int reply_needed, int status)
 
   memset(r, 0, sizeof(*r));
   r->vf_idx = -1;
-  if(async_active_cnt > 0)
-    async_active_cnt--;
 
   if(reply_needed && !aborted && rcvid != 0)
     vfs_reply_status(rcvid, status, 0);

@@ -998,8 +998,8 @@ test_async_pipeline_and_try_read(void)
   int done_cnt = 0;
   while(done_cnt < 4){
     struct ipc_request_msg ev;
-    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.tag != IPC_TAG_NOTIFY)
-      fail("async read recv notify failed");
+    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC || ev.notify != 0)
+      fail("async read recv IPC_TAG_ASYNC failed");
     struct ipc_async_done done[4];
     int n = ipc_areap(ev_cap, done, 4);
     if(n <= 0)
@@ -1028,8 +1028,8 @@ test_async_pipeline_and_try_read(void)
     fail("try_read bad block did not submit async read");
   {
     struct ipc_request_msg ev;
-    if(ipc_recv(ev_cap, &ev) != EIPC_OK)
-      fail("recv bad block notify failed");
+    if(ipc_recv(ev_cap, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC || ev.notify != 0)
+      fail("recv bad block IPC_TAG_ASYNC failed");
     struct ipc_async_done done;
     if(ipc_areap(ev_cap, &done, 1) != 1)
       fail("areap bad block failed");

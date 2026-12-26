@@ -638,8 +638,8 @@ fs_server_run(struct fs_server *srv)
   struct ipc_request_msg req;
   struct ipc_async_done done[16];
   while(ipc_loop_next(&srv->loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if((req.notify & IPC_NOTIFY_ASYNC) && srv->bc != 0){
+    if(req.tag == IPC_TAG_ASYNC){
+      if(srv->bc != 0){
         int n;
         while((n = ipc_areap(srv->recv_cap, done, 16)) > 0){
           for(int i = 0; i < n; i++)
@@ -651,6 +651,8 @@ fs_server_run(struct fs_server *srv)
       }
       continue;
     }
+    if(req.tag == IPC_TAG_NOTIFY)
+      continue;
     if(req.rcvid == 0)
       continue;
 

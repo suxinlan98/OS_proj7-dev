@@ -192,7 +192,7 @@ struct proc {
 
   // Per-process address-space lock serializing live user pagetable, sz,
   // devmaps[], and pmem_maps[] mutations/faults against cross-process copies.
-  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> pmem_q_lock / kmem.lock
+  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> kmem.lock
   // (when locking two processes' mm_lock, always lock lower proc address first).
   struct spinlock mm_lock;
 
@@ -200,6 +200,7 @@ struct proc {
   int slot;                    // Fixed index in proc[NPROC] (ASID = slot + 1)
   uint64 kstack;               // Virtual address of kernel stack
   uint64 sz;                   // Size of process memory (bytes)
+  uint64 heap_base;            // Lower bound of dynamic sbrk() heap (end of ELF + stack)
   uint64 mm_gen;               // Monotonic address-space generation for ASID TLB sync
   pagetable_t pagetable;       // User page table
   struct trapframe *trapframe; // data page for trampoline.S
