@@ -125,9 +125,9 @@ int fs_server_init(struct fs_server *srv, int recv_cap, int blk_cap,
 // Attach the daemon's bcache instance to fs_server's async event & write pipeline.
 void fs_server_attach_bcache(struct fs_server *srv, struct bcache *bc);
 
-// Query virtio_diskd via BLK_OP_INFO, verifying BLK_BSIZE and expected logical
-// volume id (req.data[0]). Returns FS_OK and sets *vol_blocks_out on success.
-int fs_server_query_blk(int blk_cap, uint64 expected_dev, uint64 *vol_blocks_out);
+// Query virtio_diskd via BLK_OP_INFO, verifying BLK_BSIZE and non-zero slice
+// capacity. Returns FS_OK and sets *vol_blocks_out on success.
+int fs_server_query_blk(int blk_cap, uint64 *vol_blocks_out);
 
 // Run the single-threaded FS_OP_* IPC service loop until the endpoint closes.
 void fs_server_run(struct fs_server *srv);

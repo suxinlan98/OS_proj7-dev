@@ -15,7 +15,6 @@
 
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
-#include "include/fs_param.h"
 #include "kernel/include/ipc.h"
 #include "kernel/include/devdrv.h"
 #include "abi/blk_abi.h"
@@ -960,23 +959,21 @@ resolve_volume(uint64 badge, uint64 *base_out, uint64 *size_out)
   if(badge == 0){
     return EIPC_PERM;
   } else if(badge == BLK_VOL_RAW){
+    if(disk_blocks == 0)
+      return EIPC_INVAL;
     base = 0;
     size = disk_blocks;
-  } else if(badge == BLK_VOL_XV6){
-    if(disk_blocks < FSSIZE)
+  } else if((badge & BLK_BADGE_SLICE_BIT) != 0 &&
+            (badge >> 63) == 0 &&
+            ((badge >> 61) & 1ULL) == 0){
+    base = BLK_SLICE_BASE(badge);
+    uint64 cnt = BLK_SLICE_COUNT(badge);
+    if(base >= disk_blocks)
       return EIPC_INVAL;
-    base = 0;
-    size = FSSIZE;
-  } else if(badge == BLK_VOL_EXT2){
-    if(disk_blocks < (uint64)FSSIZE + EXT2SIZE)
+    uint64 rem = disk_blocks - base;
+    size = (cnt == 0) ? rem : cnt;
+    if(size == 0 || size > rem)
       return EIPC_INVAL;
-    base = FSSIZE;
-    size = EXT2SIZE;
-  } else if(badge == BLK_VOL_FAT32){
-    if(disk_blocks <= FAT32START)
-      return EIPC_INVAL;
-    base = FAT32START;
-    size = disk_blocks - FAT32START;
   } else {
     return EIPC_PERM;
   }
@@ -1074,7 +1071,7 @@ main(int argc, char *argv[])
           rep.data[0] = vol_size;
           rep.data[1] = BLK_BSIZE;
           rep.data[2] = BLK_MAX_IO_BLOCKS;
-          rep.data[3] = req.badge;
+          rep.data[3] = vol_base;
         }
         ipc_loop_reply(&srv_loop, req.rcvid, &rep);
       }

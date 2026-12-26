@@ -180,7 +180,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_XV6FS, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_VOL_XV6 },
+      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_SLICE_BADGE(0, FSSIZE) },
     },
   },
   [SVC_EXT2] = {
@@ -194,7 +194,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_EXT2, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,  CAP_W, 0, BLK_VOL_EXT2 },
+      { CAP_NAME_BLKD, SVC_BLK,  CAP_W, 0, BLK_SLICE_BADGE(FSSIZE, EXT2SIZE) },
     },
   },
   [SVC_FAT32] = {
@@ -208,7 +208,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_FAT32, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_VOL_FAT32 },
+      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_SLICE_BADGE(FAT32START, 0) },
     },
   },
   [SVC_VFS] = {
