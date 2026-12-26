@@ -193,11 +193,40 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(s1.ready).toBe(true);
         expect(s2.ready).toBe(true);
 
+        // Full 7-service avalanche kill (2 back-to-back rounds): only kernel + PID 1 survive,
+        // init respawns all 7 daemons + fresh sh, and all 3 volumes remount with data intact.
+        await fsBridge.mountAll();
+        await fsBridge.writeFile('/mnt/av_live.txt', 'survives-avalanche\n');
+        await fsBridge.writeFile('/fat/av_live.txt', 'fat-survives\n');
+
+        for (let round = 1; round <= 2; round++) {
+          const av = await session.avalancheKillAll();
+          expect(av.killedCount).toBe(7);
+          expect(av.recoveredCount).toBe(7);
+          expect(av.newShPid).not.toBe(av.oldShPid);
+          for (const d of av.services) {
+            expect(d.status).toBe('healthy');
+            expect(d.newPid).not.toBeNull();
+            expect(d.newPid).not.toBe(d.oldPid);
+          }
+          expect(session.getSnapshot().services.init.pid).toBe(1);
+        }
+
+        const remounted = await fsBridge.mountAll();
+        expect(remounted.ext2).toBe(true);
+        expect(remounted.fat32).toBe(true);
+        expect((await fsBridge.readFile('/mnt/av_live.txt')).content).toBe('survives-avalanche\n');
+        expect((await fsBridge.readFile('/fat/av_live.txt')).content).toBe('fat-survives\n');
+
         // Crash-loop vfsd (init suppresses log when console_alive()==0; procdump confirms fusion)
+        await session.waitCrashWindowCooldown();
         const vfsFuse = await session.crashLoopService('vfsd');
         expect(vfsFuse.fused).toBe(true);
         expect(session.getSnapshot().services.vfsd.status).toBe('fused');
         expect(session.getSnapshot().services.vfsd.pid).toBeNull();
+
+        // Avalanche must refuse cleanly while any service is fused
+        await expect(session.avalancheKillAll()).rejects.toThrow();
 
         // Reboot clean & crash-loop consoled (UART/Ctrl-P silent; bridge detects fusion cleanly)
         await session.start(arch, 'fuse-consoled');
@@ -206,7 +235,7 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(session.getSnapshot().services.consoled.status).toBe('fused');
         expect(session.getSnapshot().services.consoled.pid).toBeNull();
       },
-      120000
+      150000
     );
   }
 });
