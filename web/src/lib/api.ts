@@ -11,6 +11,8 @@ import type {
   FsEntry,
   InvariantResult,
   InvariantTestId,
+  IpcLabCaseId,
+  IpcLabCaseResult,
   KillResult,
   ServerWsMessage,
   ServiceId,
@@ -165,6 +167,12 @@ export const consoleApi = {
     apiFetch<{ result: InvariantResult; snapshot: SessionSnapshot }>('/api/verify/run', {
       method: 'POST',
       body: JSON.stringify({ test }),
+    }),
+
+  runIpcLab: (target: IpcLabCaseId | 'all') =>
+    apiFetch<{ results: IpcLabCaseResult[]; snapshot: SessionSnapshot }>('/api/ipc-lab/run', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
     }),
 
   readSource: (

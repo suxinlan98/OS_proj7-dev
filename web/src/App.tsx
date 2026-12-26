@@ -15,6 +15,8 @@ import type {
   BenchResult,
   InvariantResult,
   InvariantTestId,
+  IpcLabCaseId,
+  IpcLabCaseResult,
   PulseEvent,
   SelectableNodeId,
   ServerWsMessage,
@@ -27,6 +29,7 @@ import {
   type ConsoleMode,
 } from './components/AudioNarrationBar';
 import { BenchmarkView } from './components/BenchmarkView';
+import { IpcLabView } from './components/IpcLabView';
 import { NodeDeck } from './components/NodeDeck';
 import { SourceDrawer } from './components/SourceDrawer';
 import {
@@ -37,7 +40,7 @@ import { TopologyGraph } from './components/TopologyGraph';
 import { VolumeExplorer } from './components/VolumeExplorer';
 import { connectConsoleWs, consoleApi } from './lib/api';
 
-export type ActiveTab = 'topology' | 'volumes' | 'benchmark';
+export type ActiveTab = 'topology' | 'volumes' | 'benchmark' | 'ipc_lab';
 
 interface ToastState {
   level: 'info' | 'success' | 'warn' | 'error';
@@ -51,13 +54,18 @@ export function App() {
   const [selectedNode, setSelectedNode] =
     useState<SelectableNodeId>('virtio_diskd');
   const [pulses, setPulses] = useState<PulseEvent[]>([]);
+  const [latestRelayPulse, setLatestRelayPulse] = useState<PulseEvent | null>(null);
   const [recoverySteps, setRecoverySteps] = useState<
     Partial<Record<ServiceId, number>>
   >({});
   const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
-  const [sourceDrawerMode, setSourceDrawerMode] = useState<'node' | 'topo'>(
+  const [sourceDrawerMode, setSourceDrawerMode] = useState<'node' | 'topo' | 'custom'>(
     'node'
   );
+  const [customSourceSpec, setCustomSourceSpec] = useState<{
+    title: string;
+    links: SourceLink[];
+  } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [liveBench, setLiveBench] = useState<
     Partial<Record<`${Arch}:${VolumeId}`, BenchResult>>
@@ -67,6 +75,10 @@ export function App() {
   >({});
   const [runningInvariant, setRunningInvariant] =
     useState<InvariantTestId | null>(null);
+  const [ipcLabResults, setIpcLabResults] = useState<
+    Partial<Record<`${Arch}:${IpcLabCaseId}`, IpcLabCaseResult>>
+  >({});
+  const [runningIpcLab, setRunningIpcLab] = useState<IpcLabCaseId | 'all' | null>(null);
   const [avalancheRunning, setAvalancheRunning] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode>('explore');
   const [interruptSeq, setInterruptSeq] = useState(0);
@@ -103,6 +115,10 @@ export function App() {
   );
 
   const pushPulse = useCallback((pulse: PulseEvent) => {
+    if (pulse.hops && pulse.hops.length > 0) {
+      setLatestRelayPulse(pulse);
+      return;
+    }
     setPulses((prev) => [...prev.slice(-8), pulse]);
     window.setTimeout(() => {
       setPulses((prev) => prev.filter((p) => p.id !== pulse.id));
@@ -127,6 +143,7 @@ export function App() {
           case 'terminal_reset':
             clearAllStepTimers();
             setRecoverySteps({});
+            setLatestRelayPulse(null);
             termRef.current?.reset(
               `# [HN-xv6] 启动干净隔离副本 (${
                 msg.arch === 'riscv' ? 'RV64' : 'LA64'
@@ -364,23 +381,64 @@ export function App() {
     await handleRunInvariant('svcrecovertest');
   };
 
+  const handleRunIpcLab = async (target: IpcLabCaseId | 'all') => {
+    setRunningIpcLab(target);
+    const runArch = arch;
+    try {
+      showToast(
+        'info',
+        target === 'all'
+          ? '正在实机运行全部 5 项 IPC 机制攻防与对比实验...'
+          : `正在实机运行 ipcdemo ${target}...`
+      );
+      const { results } = await consoleApi.runIpcLab(target);
+      setIpcLabResults((prev) => {
+        const next = { ...prev };
+        for (const r of results) {
+          next[`${runArch}:${r.id}`] = r;
+        }
+        return next;
+      });
+      const passed = results.filter((r) => r.passed).length;
+      showToast(
+        passed === results.length ? 'success' : 'error',
+        `ipcdemo ${target} 完成：${passed}/${results.length} 项通过`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningIpcLab(null);
+    }
+  };
+
+  const handleOpenCustomSource = useCallback((title: string, links: SourceLink[]) => {
+    setCustomSourceSpec({ title, links });
+    setSourceDrawerMode('custom');
+    setSourceDrawerOpen(true);
+  }, []);
+
   const drawerLinks: SourceLink[] = useMemo(() => {
+    if (sourceDrawerMode === 'custom' && customSourceSpec) {
+      return customSourceSpec.links;
+    }
     if (sourceDrawerMode === 'topo') {
       return [TOPO_SOURCE_LINK, ...SERVICE_CATALOG.init.sources(arch)];
     }
     if (selectedNode === 'sh') return SH_SOURCES;
     if (selectedNode === 'kernel') return KERNEL_SOURCES(arch);
     return SERVICE_CATALOG[selectedNode].sources(arch);
-  }, [sourceDrawerMode, selectedNode, arch]);
+  }, [sourceDrawerMode, customSourceSpec, selectedNode, arch]);
 
   const drawerTitle =
-    sourceDrawerMode === 'topo'
-      ? 'EIPC_TOPO 单向拓扑截断源码'
-      : selectedNode === 'sh'
-        ? 'sh（用户态 Shell）核心源码'
-        : selectedNode === 'kernel'
-          ? `纯机制微内核 TCB（${profile.shortLabel}）核心源码`
-          : `${SERVICE_CATALOG[selectedNode].displayName} 核心源码`;
+    sourceDrawerMode === 'custom' && customSourceSpec
+      ? customSourceSpec.title
+      : sourceDrawerMode === 'topo'
+        ? 'EIPC_TOPO 单向拓扑截断源码'
+        : selectedNode === 'sh'
+          ? 'sh（用户态 Shell）核心源码'
+          : selectedNode === 'kernel'
+            ? `纯机制微内核 TCB（${profile.shortLabel}）核心源码`
+            : `${SERVICE_CATALOG[selectedNode].displayName} 核心源码`;
 
   const hasFusedService = useMemo(() => {
     if (!snapshot) return false;
@@ -433,6 +491,16 @@ export function App() {
             }}
           >
             03 双架构性能基准
+          </button>
+          <button
+            type="button"
+            className={`view-tab ${activeTab === 'ipc_lab' ? 'active' : ''}`}
+            onClick={() => {
+              interruptTheater();
+              setActiveTab('ipc_lab');
+            }}
+          >
+            04 IPC 机制实验
           </button>
         </nav>
 
@@ -495,6 +563,7 @@ export function App() {
                 arch={arch}
                 selectedNode={selectedNode}
                 activePulses={pulses}
+                latestRelayPulse={latestRelayPulse}
                 onSelectNode={(node) => {
                   interruptTheater();
                   setSelectedNode(node);
@@ -536,14 +605,8 @@ export function App() {
                   setSourceDrawerMode('topo');
                   setSourceDrawerOpen(true);
                 }}
+                onOpenCustomSource={handleOpenCustomSource}
                 onSelectNode={(node) => setSelectedNode(node)}
-              />
-
-              <SourceDrawer
-                open={sourceDrawerOpen}
-                title={drawerTitle}
-                links={drawerLinks}
-                onClose={() => setSourceDrawerOpen(false)}
               />
             </>
           )}
@@ -583,6 +646,27 @@ export function App() {
               }}
             />
           )}
+
+          {activeTab === 'ipc_lab' && (
+            <IpcLabView
+              arch={arch}
+              snapshot={snapshot}
+              results={ipcLabResults}
+              runningTarget={runningIpcLab}
+              onRunTarget={(target) => {
+                interruptTheater();
+                return handleRunIpcLab(target);
+              }}
+              onOpenSources={handleOpenCustomSource}
+            />
+          )}
+
+          <SourceDrawer
+            open={sourceDrawerOpen}
+            title={drawerTitle}
+            links={drawerLinks}
+            onClose={() => setSourceDrawerOpen(false)}
+          />
         </section>
 
         <TerminalPane
