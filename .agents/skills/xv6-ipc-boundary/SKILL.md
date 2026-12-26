@@ -31,7 +31,7 @@ Keep IPC transport clean, decoupled, and fault-isolated while enforcing strict s
 
 - **No blind RPC replay**: Never silently replay uncertain non-idempotent writes across a service restart.
 - **Generation invalidation**: Invalidate stale endpoints/handles across service restarts so old sessions fail cleanly instead of silently re-opening reused paths, and drain in-flight requests before a restarted service resumes I/O.
-- **Fail-stop DMA page quarantine**: Return pinned device-DMA physical pages to the allocator or restart a DMA-capable service only after the architecture HAL confirms hardware DMA quiescence; otherwise fail-stop the device and quarantine those pages permanently.
+- **Per-device DMA exit quiescence & fail-stop (`SYSCALL_MASK_PMEM` decoupling)**: Keep `pmem` (`SYSCALL_MASK_PMEM`) pure pinned physical memory with zero device coupling or deferred quarantine (freeing pages immediately in `sys_pmem_free` and `pmem_cleanup`). On process exit/abort, quiesce hardware DMA per owned `dev_id` via `hal_dev_quiesce_dma(dev_id)` and unmap `devmaps[]` strictly before freeing process memory (`pmem_cleanup` and `releaseproc_mem`); if `hal_dev_quiesce_dma(dev_id) < 0`, permanently retain `(1U << dev_id)` in `claimed_devs` to fail-stop that broken device so no service can restart on it.
 - **Valid fault-injection triggers**: Because xv6 maps user `.text` readable at VA `0x0`, fault-injection tests must provoke an illegal **write** (e.g., write to VA `0x0` or an unmapped address), not a NULL read.
 
 ## Verification

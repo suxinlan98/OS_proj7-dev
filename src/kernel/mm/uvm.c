@@ -751,8 +751,8 @@ uvm_reset_user(struct proc *p)
   acquire(&p->mm_lock);
   pagetable_t pt = p->pagetable;
   uint64 oldsz = p->sz;
-  pmem_cleanup(p, pt);
   devmap_cleanup(p, pt);
+  pmem_cleanup(p, pt);
   if(pt != 0){
     if(oldsz > 0)
       uvmunmap(p, pt, 0, PGROUNDUP(oldsz) / PGSIZE, 1);

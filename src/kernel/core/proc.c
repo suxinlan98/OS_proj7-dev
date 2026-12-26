@@ -75,15 +75,17 @@ unlock_proc_pair(struct proc *a, struct proc *b)
   }
 }
 
-// Release any global exclusive privilege claims held by p and clear p->priv.
+// Release any global exclusive privilege claims held by p (permanently
+// retaining any bits in failed_devs whose DMA quiescence failed so broken
+// hardware devices remain fail-stopped) and clear p->priv.
 // Caller must hold p->lock and must have already completed IRQ teardown and
 // DMA quiescence for p.
 static void
-priv_release_locked(struct proc *p)
+priv_release_locked(struct proc *p, uint32 failed_devs)
 {
   uint64 rel_pm = (p->priv.syscall_mask & SYSCALL_MASK_PM) != 0;
   uint64 rel_irqs = p->priv.irq_mask;
-  uint32 rel_devs = p->priv.dev_mask;
+  uint32 rel_devs = p->priv.dev_mask & ~failed_devs;
 
   if(rel_pm || rel_irqs != 0 || rel_devs != 0){
     acquire(&priv_lock);
@@ -341,10 +343,10 @@ freeproc(struct proc *p)
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
 
-  pmem_cleanup(p, pt);
+  uint32 failed_devs = devmap_exit_cleanup(p);
   devmap_cleanup(p, pt);
-  devmap_exit_cleanup(p);
-  priv_release_locked(p);
+  pmem_cleanup(p, pt);
+  priv_release_locked(p, failed_devs);
   uvm_invalidate_proc_slot(p);
   p->trapframe = 0;
   p->pagetable = 0;
@@ -839,9 +841,6 @@ kproc_set_priv(int pid, uint64 upriv)
     return -1;
   if(req.dev_mask != 0 && (req.syscall_mask & SYSCALL_MASK_DEV) == 0)
     return -1;
-  if((req.syscall_mask & SYSCALL_MASK_DMA) != 0 &&
-     (req.dev_mask & (1U << DEV_ID_BLK0)) == 0)
-    return -1;
 
   for(int irq = 0; irq < 64; irq++){
     if(req.irq_mask & (1ULL << irq)){
@@ -979,11 +978,12 @@ kproc_abort(int pid)
 
     ipc_proc_close_caps(p);
     irq_proc_exit(p);
-    pmem_cleanup(p, p->pagetable);
+    uint32 failed_devs = devmap_exit_cleanup(p);
     devmap_cleanup(p, p->pagetable);
-    devmap_exit_cleanup(p);
+    pmem_cleanup(p, p->pagetable);
 
     acquire(&p->lock);
+    priv_release_locked(p, failed_devs);
     freeproc(p);
     release(&p->lock);
     return 0;
@@ -1027,7 +1027,8 @@ kproc_vm_reset(uint64 rcvid)
             target->ipc_replier == self &&
             target->ipc_caller_gen == gen &&
             !target->killed &&
-            target->ipc_grant_in_use == 0);
+            target->ipc_grant_in_use == 0 &&
+            target->priv.dev_mask == 0);
   if(ok){
     target->ipc_replier = 0;
     target->ipc_caller_gen = 0;
@@ -1125,18 +1126,14 @@ kexit(int status)
   ipc_proc_close_caps(p);
 
   irq_proc_exit(p);
-  pmem_cleanup(p, p->pagetable);
-  devmap_cleanup(p, p->pagetable);
-  devmap_exit_cleanup(p);
-
-  acquire(&p->lock);
-  priv_release_locked(p);
-  release(&p->lock);
+  uint32 failed_devs = devmap_exit_cleanup(p);
 
   acquire(&p->mm_lock);
   struct trapframe *tf = p->trapframe;
   pagetable_t pt = p->pagetable;
   uint64 sz = p->sz;
+  devmap_cleanup(p, pt);
+  pmem_cleanup(p, pt);
   uvm_invalidate_proc_slot(p);
   p->trapframe = 0;
   p->pagetable = 0;
@@ -1145,6 +1142,10 @@ kexit(int status)
   p->mm_gen = 0;
   release(&p->mm_lock);
   releaseproc_mem(tf, pt, sz);
+
+  acquire(&p->lock);
+  priv_release_locked(p, failed_devs);
+  release(&p->lock);
 
   // Keep interrupts disabled across dead_queue insertion, non-blocking
   // ipc_ep_notify(), and transition to ZOMBIE so no timer preemption can occur

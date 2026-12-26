@@ -193,17 +193,16 @@ int             proc_irq_authorized(struct proc *, int);
 int             dev_delegatable(int);
 void            devmap_init(struct proc *);
 void            devmap_cleanup(struct proc *, pagetable_t);
-void            devmap_exit_cleanup(struct proc *);
+uint32          devmap_exit_cleanup(struct proc *);
 int             proc_dev_authorized(struct proc *, int);
 int             hal_dev_mmio_allowed(uint64, uint64);
 int             hal_dev_info(int, struct dev_info *);
+int             hal_dev_quiesce_dma(int);
 
 // pmem.c
-void            pmeminit(void);
 void            pmem_init(struct proc *);
 void            pmem_cleanup(struct proc *, pagetable_t);
 uint64          hal_kva_to_bus_pa(void *);
-int             hal_dev_quiesce_dma(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))

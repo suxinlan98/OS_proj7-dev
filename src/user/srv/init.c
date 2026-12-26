@@ -498,7 +498,7 @@ launch_service(enum svc_id id)
     need_priv = 1;
   } else if(m->dev_id > 0){
     priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_IRQ | SYSCALL_MASK_DEV |
-                        (m->dev_id == DEV_ID_BLK0 ? SYSCALL_MASK_DMA : 0);
+                        (m->dev_id == DEV_ID_BLK0 ? SYSCALL_MASK_PMEM : 0);
     priv.irq_mask = (1ULL << irq);
     priv.dev_mask = (1U << m->dev_id);
     need_priv = 1;

@@ -192,7 +192,7 @@ struct proc {
 
   // Per-process address-space lock serializing live user pagetable, sz,
   // devmaps[], and pmem_maps[] mutations/faults against cross-process copies.
-  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> pmem_q_lock / kmem.lock
+  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> kmem.lock
   // (when locking two processes' mm_lock, always lock lower proc address first).
   struct spinlock mm_lock;
 
