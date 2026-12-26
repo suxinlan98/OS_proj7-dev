@@ -559,7 +559,7 @@ test_privilege_isolation(void)
   req.data[1] = getpid();
   if(ipc_call(vcap, &req, &resp) != EIPC_OK || resp.status != -1)
     fail("spoofed VFS_OP_PM_FORK was not rejected");
-  if(ipc_notify(vcap, VFS_NOTIFY_CONSOLE_RX) != EIPC_PERM)
+  if(ipc_notify(vcap, VFS_NOTIFY_CONSOLE_DOWN) != EIPC_PERM)
     fail("ordinary process allowed ipc_notify() on CAP_W-only CAP_NAME_VFSD");
 
   // Verify unknown/removed opcodes on procd and srvd are rejected cleanly.

@@ -20,8 +20,10 @@
 #include "user/lib/ipc_loop.h"
 #include "user/lib/upool.h"
 
-#define STAGE_SZ               16384
-#define VFS_DEFERRED           (-0x40000000)
+#define STAGE_SZ                     16384
+#define VFS_DEFERRED                 (-0x40000000)
+#define VFS_ASYNC_COOKIE_CONSOLE_RX  0xfeULL
+#define VFS_ASYNC_COOKIE_CONSOLE_TX  0xffULL
 
 #define DFLAGS_UNBACKED        0x01
 #define DFLAGS_ROOT            0x02
@@ -334,8 +336,11 @@ int              pipe_step_write(struct vfs_pipe *pi, uint64 rcvid, uint32 n, ui
 void             pump_pipe(int pipe_id);
 int              console_step_read(uint64 rcvid, uint32 len);
 void             pump_console_waiters(void);
-int              console_step_write(uint64 rcvid, uint32 len, uint32 *io_off);
 void             pump_console_write_waiters(void);
+void             vfs_console_on_rx_done(const struct ipc_async_done *done);
+void             vfs_console_on_tx_done(const struct ipc_async_done *done);
+void             vfs_notify_console_down(void);
+void             vfs_notify_console_restart(void);
 int              handle_hook_fork(const struct ipc_request_msg *req);
 int              handle_hook_exit(const struct ipc_request_msg *req);
 

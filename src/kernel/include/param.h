@@ -21,7 +21,7 @@
 #define NIPC_EP_MAX         (NPROC * NOIPC) // max active IPC endpoints system-wide
 #define NIPC_EP_STATIC      32             // static boot/OOM reserve IPC endpoints (chunk 0)
 #define NIPC_EP_SVC_RSV     8              // static endpoints reserved for init/services under OOM
-#define NIPC_ASYNC_PER_PROC 16             // max concurrent AsyncCall slots per process
+#define NIPC_ASYNC_PER_PROC 20             // max concurrent AsyncCall slots per process
 #define NIPC_ASYNC_MAX      (NPROC * NIPC_ASYNC_PER_PROC) // max system-wide AsyncCall slots
 #define NIPC_ASYNC_STATIC   16             // static boot/OOM reserve AsyncCall slots (chunk 0)
 #define NIPC_ASYNC_SVC_RSV  8              // static AsyncCall slots reserved for init/services under OOM

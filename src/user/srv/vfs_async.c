@@ -14,6 +14,11 @@
 
 #define VFS_MAX_ASYNC    16
 
+_Static_assert(VFS_MAX_ASYNC <= 0xfd,
+               "FS async slot indices must not collide with console cookie tags");
+_Static_assert(NIPC_ASYNC_PER_PROC >= VFS_MAX_ASYNC + 2,
+               "NIPC_ASYNC_PER_PROC must reserve dedicated console RX/TX slots");
+
 enum vfs_async_kind {
   VFS_ASYNC_NONE = 0,
   VFS_ASYNC_READ,
@@ -687,11 +692,19 @@ on_fstat_done(struct vfs_async_req *r, const struct ipc_async_done *done)
 void
 vfs_async_pump_completions(void)
 {
-  struct ipc_async_done done[VFS_MAX_ASYNC];
+  struct ipc_async_done done[NIPC_ASYNC_PER_PROC];
   int n;
-  while((n = ipc_areap(vfs_recv_cap, done, VFS_MAX_ASYNC)) > 0){
+  while((n = ipc_areap(vfs_recv_cap, done, NIPC_ASYNC_PER_PROC)) > 0){
     for(int i = 0; i < n; i++){
       uint slot = (uint)(done[i].cookie & 0xffULL);
+      if(slot == VFS_ASYNC_COOKIE_CONSOLE_RX){
+        vfs_console_on_rx_done(&done[i]);
+        continue;
+      }
+      if(slot == VFS_ASYNC_COOKIE_CONSOLE_TX){
+        vfs_console_on_tx_done(&done[i]);
+        continue;
+      }
       if(slot >= VFS_MAX_ASYNC)
         continue;
       struct vfs_async_req *r = &async_reqs[slot];

@@ -229,11 +229,17 @@ handle_read(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
+    int probe = ipc_grant_write(req->rcvid, 0, 0, vfs_stage, 0);
+    if(probe == EIPC_DEAD)
+      return VFS_DEFERRED;
+    if(probe != EIPC_OK)
+      return -1;
     if(!has_console_waiters() && console_step_read(req->rcvid, (uint32)n))
       return VFS_DEFERRED;
     if(park_waiter(WAIT_CONSOLE_READ, req->sender_pid, -1,
                    req->rcvid, (uint32)n, 0) < 0)
       return -1;
+    pump_console_waiters();
     return VFS_DEFERRED;
   }
 
@@ -294,13 +300,10 @@ handle_write(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
-    uint32 off = 0;
-    if(oldest_waiter(WAIT_CONSOLE_WRITE, -1) == 0 &&
-       console_step_write(req->rcvid, (uint32)n, &off))
-      return VFS_DEFERRED;
     if(park_waiter(WAIT_CONSOLE_WRITE, req->sender_pid, -1,
-                   req->rcvid, (uint32)n, off) < 0)
-      return (off > 0) ? (int)off : -1;
+                   req->rcvid, (uint32)n, 0) < 0)
+      return -1;
+    pump_console_write_waiters();
     return VFS_DEFERRED;
   }
 
@@ -828,22 +831,23 @@ main(void)
       continue;
     }
     if(req.tag == IPC_TAG_NOTIFY){
+      vfs_async_pump_completions();
       if(req.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_DOWN)
         vfs_notify_fs_down(FS_EXT2);
       if(req.notify & VFS_NOTIFY_FAT32_DOWN)
         vfs_notify_fs_down(FS_FAT32);
+      if(req.notify & VFS_NOTIFY_CONSOLE_DOWN)
+        vfs_notify_console_down();
       if(req.notify & VFS_NOTIFY_ROOT_RESTART)
         vfs_async_recover_fstype(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_RESTART)
         vfs_async_recover_fstype(FS_EXT2);
       if(req.notify & VFS_NOTIFY_FAT32_RESTART)
         vfs_async_recover_fstype(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_CONSOLE_RX)
-        pump_console_waiters();
-      if(req.notify & VFS_NOTIFY_CONSOLE_TX)
-        pump_console_write_waiters();
+      if(req.notify & VFS_NOTIFY_CONSOLE_RESTART)
+        vfs_notify_console_restart();
       vfs_async_pump_pending();
       continue;
     }

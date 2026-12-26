@@ -428,6 +428,80 @@ pump_pipe(int pipe_id)
   }
 }
 
+#define CONSOLE_RX_BUFSZ 512U
+#define CONSOLE_TX_BUFSZ 1024U
+
+static char   console_rx_buf[CONSOLE_RX_BUFSZ];
+static uint32 console_rx_off;
+static uint32 console_rx_len;
+static int    console_rx_ready;
+static int    console_rx_inflight;
+static uint64 console_rx_cookie;
+
+static char   console_tx_buf[CONSOLE_TX_BUFSZ];
+static int    console_tx_inflight;
+static uint64 console_tx_cookie;
+static uint64 console_tx_rcvid;
+static uint32 console_tx_chunk;
+
+static uint64 console_cookie_seq;
+
+static uint64
+alloc_console_cookie(uint64 tag)
+{
+  uint64 seq = ++console_cookie_seq;
+  if(seq == 0)
+    seq = ++console_cookie_seq;
+  return (seq << 8) | (tag & 0xffULL);
+}
+
+static void
+fail_console_read_waiters(void)
+{
+  for(;;){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
+    if(w == 0)
+      break;
+    uint64 rcvid = w->rcvid;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, -1, 0);
+  }
+}
+
+static void
+fail_console_write_waiters(void)
+{
+  for(;;){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_WRITE, -1);
+    if(w == 0)
+      break;
+    uint64 rcvid = w->rcvid;
+    uint32 off = w->off;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+  }
+}
+
+void
+vfs_notify_console_down(void)
+{
+  console_rx_ready = 0;
+  console_rx_off = 0;
+  console_rx_len = 0;
+  fail_console_read_waiters();
+  fail_console_write_waiters();
+}
+
+void
+vfs_notify_console_restart(void)
+{
+  pump_console_waiters();
+  pump_console_write_waiters();
+}
+
+// Serve a console read directly out of console_rx_buf when a committed line
+// (1..512 bytes) or 0-byte Ctrl-D EOF is already buffered. Probes caller
+// liveness first so a killed waiter never drops typed characters or an EOF.
 int
 console_step_read(uint64 rcvid, uint32 len)
 {
@@ -435,9 +509,10 @@ console_step_read(uint64 rcvid, uint32 len)
     vfs_reply_status(rcvid, 0, 0);
     return 1;
   }
+  if(!console_rx_ready)
+    return 0;
 
-  // Probe caller liveness before polling consoled so a killed waiter never drops input.
-  int probe = ipc_grant_write(rcvid, 0, 0, vfs_stage, 0);
+  int probe = ipc_grant_write(rcvid, 0, 0, console_rx_buf, 0);
   if(probe == EIPC_DEAD)
     return 1;
   if(probe != EIPC_OK){
@@ -445,145 +520,240 @@ console_step_read(uint64 rcvid, uint32 len)
     return 1;
   }
 
-  uint32 ask = len < STAGE_SZ ? len : STAGE_SZ;
-  struct ipc_request_msg creq;
-  struct ipc_reply_msg cresp;
-  struct ipc_grant cgrant;
-
-  memset(&creq, 0, sizeof(creq));
-  memset(&cresp, 0, sizeof(cresp));
-  creq.tag = CONSOLE_OP_READ_POLL;
-  creq.data[0] = 1; // peek first; consume only after caller copy succeeds
-  cgrant.va = (uint64)vfs_stage;
-  cgrant.len = ask;
-  cgrant.flags = IPC_GRANT_W;
-
-  if(ipc_call_grant(vfs_console_cap, &creq, &cresp, &cgrant, 1) != EIPC_OK){
-    vfs_reply_status(rcvid, -1, 0);
+  if(console_rx_len == 0){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    vfs_reply_status(rcvid, 0, 0);
     return 1;
   }
-  if(cresp.status == CONSOLE_AGAIN)
-    return 0;
-  if(cresp.status < 0 || (uint32)cresp.status > ask){
+
+  uint32 avail = console_rx_len - console_rx_off;
+  uint32 take = (len < avail) ? len : avail;
+  int rc = ipc_grant_write(rcvid, 0, 0, console_rx_buf + console_rx_off, take);
+  if(rc == EIPC_DEAD)
+    return 1;
+  if(rc != EIPC_OK){
     vfs_reply_status(rcvid, -1, 0);
     return 1;
   }
 
-  uint32 got = (uint32)cresp.status;
-  uint64 raw_consumed = cresp.data[0];
-  if(got > 0){
-    int rc = ipc_grant_write(rcvid, 0, 0, vfs_stage, got);
-    if(rc == EIPC_DEAD)
-      return 1;
-    if(rc != EIPC_OK){
-      vfs_reply_status(rcvid, -1, 0);
-      return 1;
-    }
+  console_rx_off += take;
+  if(console_rx_off >= console_rx_len){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    console_rx_len = 0;
   }
-
-  if(raw_consumed > 0){
-    struct ipc_request_msg ack_req;
-    struct ipc_reply_msg ack_rep;
-    memset(&ack_req, 0, sizeof(ack_req));
-    memset(&ack_rep, 0, sizeof(ack_rep));
-    ack_req.tag = CONSOLE_OP_READ_CONSUME;
-    ack_req.data[0] = raw_consumed;
-    (void)ipc_call(vfs_console_cap, &ack_req, &ack_rep);
-  }
-
-  vfs_reply_status(rcvid, (int)got, 0);
+  vfs_reply_status(rcvid, (int)take, 0);
   return 1;
 }
 
 void
 pump_console_waiters(void)
 {
+  while(console_rx_ready){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
+    if(w == 0)
+      return;
+    struct io_waiter cur = *w;
+    memset(w, 0, sizeof(*w));
+    (void)console_step_read(cur.rcvid, cur.len);
+  }
+
   for(;;){
     struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
     if(w == 0)
-      break;
-    if(console_step_read(w->rcvid, w->len)){
+      return;
+    int probe = ipc_grant_write(w->rcvid, 0, 0, console_rx_buf, 0);
+    if(probe == EIPC_DEAD){
       memset(w, 0, sizeof(*w));
-    } else {
-      break;
+      continue;
     }
+    if(probe != EIPC_OK){
+      uint64 rcvid = w->rcvid;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, -1, 0);
+      continue;
+    }
+    break;
+  }
+
+  if(console_rx_inflight)
+    return;
+  if(vfs_console_cap < 0){
+    vfs_notify_console_down();
+    return;
+  }
+
+  uint64 cookie = alloc_console_cookie(VFS_ASYNC_COOKIE_CONSOLE_RX);
+  struct ipc_request_msg creq;
+  struct ipc_grant cgrant;
+  memset(&creq, 0, sizeof(creq));
+  creq.tag = CONSOLE_OP_READ;
+  cgrant.va = (uint64)console_rx_buf;
+  cgrant.len = CONSOLE_RX_BUFSZ;
+  cgrant.flags = IPC_GRANT_W;
+
+  int rc = ipc_acall(vfs_console_cap, vfs_recv_cap, cookie, &creq, &cgrant, 1);
+  if(rc == EIPC_OK){
+    console_rx_inflight = 1;
+    console_rx_cookie = cookie;
+  } else if(rc == EIPC_DEAD){
+    vfs_notify_console_down();
+  } else {
+    fail_console_read_waiters();
   }
 }
 
-#define CONSOLE_WRITE_CHUNK 1024U
-
-int
-console_step_write(uint64 rcvid, uint32 len, uint32 *io_off)
+void
+vfs_console_on_rx_done(const struct ipc_async_done *done)
 {
-  if(len == 0){
-    vfs_reply_status(rcvid, 0, 0);
-    return 1;
+  if(!console_rx_inflight || done == 0 || done->cookie != console_rx_cookie)
+    return;
+
+  console_rx_inflight = 0;
+  console_rx_cookie = 0;
+
+  if(done->ipc_ret == EIPC_DEAD){
+    vfs_notify_console_down();
+    return;
+  }
+  if(done->ipc_ret != EIPC_OK ||
+     done->reply.status < 0 ||
+     (uint32)done->reply.status > CONSOLE_RX_BUFSZ){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    console_rx_len = 0;
+    fail_console_read_waiters();
+    return;
   }
 
-  uint32 off = *io_off;
-  while(off < len){
-    uint32 chunk = len - off;
-    if(chunk > CONSOLE_WRITE_CHUNK)
-      chunk = CONSOLE_WRITE_CHUNK;
+  console_rx_off = 0;
+  console_rx_len = (uint32)done->reply.status;
+  console_rx_ready = 1;
+  pump_console_waiters();
+}
 
-    int rc = ipc_grant_read(rcvid, 0, vfs_stage, off, chunk);
-    if(rc == EIPC_DEAD){
-      *io_off = off;
-      return 1;
-    }
-    if(rc != EIPC_OK){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-
-    struct ipc_request_msg creq;
-    struct ipc_reply_msg cresp;
-    struct ipc_grant cgrant;
-    memset(&creq, 0, sizeof(creq));
-    memset(&cresp, 0, sizeof(cresp));
-    creq.tag = CONSOLE_OP_WRITE;
-    cgrant.va = (uint64)vfs_stage;
-    cgrant.len = chunk;
-    cgrant.flags = IPC_GRANT_R;
-
-    if(ipc_call_grant(vfs_console_cap, &creq, &cresp, &cgrant, 1) != EIPC_OK){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-    if(cresp.status == CONSOLE_AGAIN){
-      *io_off = off;
-      return 0;
-    }
-    if(cresp.status <= 0 || (uint32)cresp.status > chunk){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-    off += (uint32)cresp.status;
+static struct io_waiter *
+find_console_write_waiter(uint64 rcvid)
+{
+  if(rcvid == 0)
+    return 0;
+  for(int i = 0; i < NPROC; i++){
+    if(waiters[i].kind == WAIT_CONSOLE_WRITE && waiters[i].rcvid == rcvid)
+      return &waiters[i];
   }
-
-  *io_off = off;
-  vfs_reply_status(rcvid, (int)len, 0);
-  return 1;
+  return 0;
 }
 
 void
 pump_console_write_waiters(void)
 {
+  if(console_tx_inflight)
+    return;
+
   for(;;){
     struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_WRITE, -1);
     if(w == 0)
-      break;
-    uint32 off = w->off;
-    if(console_step_write(w->rcvid, w->len, &off)){
+      return;
+
+    if(w->off >= w->len){
+      uint64 rcvid = w->rcvid;
+      uint32 total = w->len;
       memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, (int)total, 0);
+      continue;
+    }
+
+    uint32 chunk = w->len - w->off;
+    if(chunk > CONSOLE_TX_BUFSZ)
+      chunk = CONSOLE_TX_BUFSZ;
+
+    int grc = ipc_grant_read(w->rcvid, 0, console_tx_buf, w->off, chunk);
+    if(grc == EIPC_DEAD){
+      memset(w, 0, sizeof(*w));
+      continue;
+    }
+    if(grc != EIPC_OK){
+      uint64 rcvid = w->rcvid;
+      uint32 off = w->off;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+      continue;
+    }
+
+    if(vfs_console_cap < 0){
+      vfs_notify_console_down();
+      return;
+    }
+
+    uint64 cookie = alloc_console_cookie(VFS_ASYNC_COOKIE_CONSOLE_TX);
+    struct ipc_request_msg creq;
+    struct ipc_grant cgrant;
+    memset(&creq, 0, sizeof(creq));
+    creq.tag = CONSOLE_OP_WRITE;
+    cgrant.va = (uint64)console_tx_buf;
+    cgrant.len = chunk;
+    cgrant.flags = IPC_GRANT_R;
+
+    int arc = ipc_acall(vfs_console_cap, vfs_recv_cap, cookie, &creq, &cgrant, 1);
+    if(arc == EIPC_OK){
+      console_tx_inflight = 1;
+      console_tx_cookie = cookie;
+      console_tx_rcvid = w->rcvid;
+      console_tx_chunk = chunk;
+      return;
+    }
+    if(arc == EIPC_DEAD){
+      vfs_notify_console_down();
+      return;
+    }
+
+    uint64 rcvid = w->rcvid;
+    uint32 off = w->off;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+  }
+}
+
+void
+vfs_console_on_tx_done(const struct ipc_async_done *done)
+{
+  if(!console_tx_inflight || done == 0 || done->cookie != console_tx_cookie)
+    return;
+
+  uint64 target_rcvid = console_tx_rcvid;
+  uint32 req_chunk = console_tx_chunk;
+  console_tx_inflight = 0;
+  console_tx_cookie = 0;
+  console_tx_rcvid = 0;
+  console_tx_chunk = 0;
+
+  if(done->ipc_ret == EIPC_DEAD){
+    vfs_notify_console_down();
+    return;
+  }
+
+  struct io_waiter *w = find_console_write_waiter(target_rcvid);
+  if(w != 0){
+    if(done->ipc_ret != EIPC_OK ||
+       done->reply.status <= 0 ||
+       (uint32)done->reply.status > req_chunk){
+      uint64 rcvid = w->rcvid;
+      uint32 off = w->off;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
     } else {
-      w->off = off;
-      break;
+      w->off += (uint32)done->reply.status;
+      if(w->off >= w->len){
+        uint64 rcvid = w->rcvid;
+        uint32 total = w->len;
+        memset(w, 0, sizeof(*w));
+        vfs_reply_status(rcvid, (int)total, 0);
+      }
     }
   }
+
+  pump_console_write_waiters();
 }
 
 // ---- Process Manager coordination (req->badge == VFS_BADGE_PM strictly enforced) ----

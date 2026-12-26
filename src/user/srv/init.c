@@ -81,8 +81,6 @@ enum svc_state {
 #define SVC_FLAG_STDIO_DEP       (1U << 2) // reopen init stdio once console stack recovers
 #define SVC_FLAG_GRANT_TIMER     (1U << 3) // grant exclusive SYSCALL_MASK_TIMER authority
 
-#define VFS_NOTIFY_CONSOLE_IO    (VFS_NOTIFY_CONSOLE_RX | VFS_NOTIFY_CONSOLE_TX)
-
 struct svc_cap_tmpl {
   const char *name;
   enum svc_id ep_id;
@@ -99,6 +97,7 @@ struct svc_manifest {
   uint64              ping_op;
   uint32              open_deps;
   uint32              ready_deps;
+  enum svc_id         notify_svc;
   uint64              down_notify;
   uint64              restart_notify;
   int                 ncaps;
@@ -137,8 +136,9 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .flags          = SVC_FLAG_STDIO_DEP,
     .ping_op        = UART_OP_PING,
     .open_deps      = SVC_BIT(SVC_CONSOLE),
-    .down_notify    = VFS_NOTIFY_CONSOLE_IO,
-    .restart_notify = VFS_NOTIFY_CONSOLE_IO,
+    .notify_svc     = SVC_CONSOLE,
+    .down_notify    = CONSOLE_NOTIFY_UART_DOWN,
+    .restart_notify = CONSOLE_NOTIFY_UART_RESTART,
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF,     SVC_UART,    CAP_R, 0, 0 },
@@ -150,15 +150,15 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .tier           = SVC_TIER_CONSOLE,
     .flags          = SVC_FLAG_STDIO_DEP,
     .ping_op        = CONSOLE_OP_PING,
-    .open_deps      = SVC_BIT(SVC_UART) | SVC_BIT(SVC_VFS),
+    .open_deps      = SVC_BIT(SVC_UART),
     .ready_deps     = SVC_BIT(SVC_UART),
-    .down_notify    = VFS_NOTIFY_CONSOLE_IO,
-    .restart_notify = VFS_NOTIFY_CONSOLE_IO,
-    .ncaps          = 3,
+    .notify_svc     = SVC_VFS,
+    .down_notify    = VFS_NOTIFY_CONSOLE_DOWN,
+    .restart_notify = VFS_NOTIFY_CONSOLE_RESTART,
+    .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF,  SVC_CONSOLE, CAP_R, 0, 0 },
       { CAP_NAME_UARTD, SVC_UART,    CAP_W, 0, 0 },
-      { CAP_NAME_VFSD,  SVC_VFS,     CAP_N, 0, 0 },
     },
   },
   [SVC_BLK] = {
@@ -179,6 +179,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ping_op        = FS_OP_PING,
     .open_deps      = SVC_BIT(SVC_BLK),
     .ready_deps     = SVC_BIT(SVC_BLK),
+    .notify_svc     = SVC_VFS,
     .down_notify    = VFS_NOTIFY_ROOT_DOWN,
     .restart_notify = VFS_NOTIFY_ROOT_RESTART,
     .ncaps          = 2,
@@ -193,6 +194,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ping_op        = FS_OP_PING,
     .open_deps      = SVC_BIT(SVC_BLK),
     .ready_deps     = SVC_BIT(SVC_BLK),
+    .notify_svc     = SVC_VFS,
     .down_notify    = VFS_NOTIFY_EXT2_DOWN,
     .restart_notify = VFS_NOTIFY_EXT2_RESTART,
     .ncaps          = 2,
@@ -207,6 +209,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ping_op        = FS_OP_PING,
     .open_deps      = SVC_BIT(SVC_BLK),
     .ready_deps     = SVC_BIT(SVC_BLK),
+    .notify_svc     = SVC_VFS,
     .down_notify    = VFS_NOTIFY_FAT32_DOWN,
     .restart_notify = VFS_NOTIFY_FAT32_RESTART,
     .ncaps          = 2,
@@ -328,11 +331,12 @@ console_alive(void)
 }
 
 static void
-notify_vfs(uint64 bits)
+notify_service(enum svc_id target, uint64 bits)
 {
-  if(bits == 0 || svc_eps[SVC_VFS] < 0 || svc_state[SVC_VFS] != SVC_READY)
+  if(bits == 0 || (uint)target >= SVC_COUNT ||
+     svc_eps[target] < 0 || svc_state[target] != SVC_READY)
     return;
-  int ncap = ipc_cap_mint(svc_eps[SVC_VFS], CAP_N, 0);
+  int ncap = ipc_cap_mint(svc_eps[target], CAP_N, 0);
   if(ncap >= 0){
     ipc_notify(ncap, bits);
     ipc_close(ncap);
@@ -353,8 +357,8 @@ close_svc_endpoint(enum svc_id id)
   svc_probe_cookie[id] = 0;
   if(id == SVC_VFS)
     init_stdio_ok = 0;
-  if(was_ready)
-    notify_vfs(svcs[id].down_notify);
+  if(was_ready && svcs[id].down_notify != 0)
+    notify_service(svcs[id].notify_svc, svcs[id].down_notify);
 }
 
 static void
@@ -394,8 +398,8 @@ note_service_exit(int wpid)
         return;
 
       svc_state[i] = SVC_DOWN;
-      if(was_ready)
-        notify_vfs(svcs[i].down_notify);
+      if(was_ready && svcs[i].down_notify != 0)
+        notify_service(svcs[i].notify_svc, svcs[i].down_notify);
 
       uint now = (uint)uptime();
       if(svc_crash_streak[i] > 0 &&
@@ -797,16 +801,22 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
   if(id == SVC_TIMER)
     timer_has_target = 0;
 
-  if(svc_state[SVC_VFS] == SVC_READY){
-    uint64 bits = m->restart_notify;
-    if(id == SVC_BLK){
-      for(int j = 0; j < SVC_COUNT; j++){
-        if((svcs[j].ready_deps & SVC_BIT(SVC_BLK)) &&
-           svc_state[j] == SVC_READY)
-          bits |= svcs[j].restart_notify;
-      }
+  if(m->restart_notify != 0)
+    notify_service(m->notify_svc, m->restart_notify);
+  if(id == SVC_BLK){
+    uint64 fanout[SVC_COUNT];
+    memset(fanout, 0, sizeof(fanout));
+    for(int j = 0; j < SVC_COUNT; j++){
+      if((svcs[j].ready_deps & SVC_BIT(SVC_BLK)) &&
+         svc_state[j] == SVC_READY &&
+         svcs[j].restart_notify != 0 &&
+         (uint)svcs[j].notify_svc < SVC_COUNT)
+        fanout[svcs[j].notify_svc] |= svcs[j].restart_notify;
     }
-    notify_vfs(bits);
+    for(int t = 0; t < SVC_COUNT; t++){
+      if(fanout[t] != 0)
+        notify_service((enum svc_id)t, fanout[t]);
+    }
   }
 
   if((id == SVC_VFS ||

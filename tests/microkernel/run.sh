@@ -34,7 +34,7 @@ python3 "$ROOT_DIR/tests/runner/run_qemu_case.py" \
   --expect "[14/15] testing IPC dependency topology tier truncation... OK" \
   --expect "[15/15] testing capability name table & fork/exec inheritance... OK" \
   --expect "[16/16] testing AsyncCall (ipc_acall/ipc_areap) & grant safety... OK" \
-  --expect "[17/17] testing dynamic page-chunked endpoint & AsyncCall pools... OK (eps=124 acalls=192 sum=319584)" \
+  --expect "[17/17] testing dynamic page-chunked endpoint & AsyncCall pools... OK (eps=124 acalls=240 sum=497400)" \
   --expect "[18/18] testing IPC_RECV_EVENTS_ONLY filter & sendq preservation... OK (sum=42845)" \
   --expect "[19/19] testing timerd (SYS_timer_ctl, min-heap sbrk reclaim) & wait_nohang... OK" \
   --expect "=== ALL IPC TESTS PASSED! ===" \
