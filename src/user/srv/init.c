@@ -643,26 +643,25 @@ recover_one_service(enum svc_id id)
     return;
 
   uint now = uptime();
+  int next_streak = 1;
   if(svc_crash_streak[id] > 0 &&
      (now - svc_last_restart[id]) < SVC_RAPID_WINDOW_TICKS){
-    svc_crash_streak[id]++;
-  } else {
-    svc_crash_streak[id] = 1;
+    next_streak = svc_crash_streak[id] + 1;
   }
-  svc_last_restart[id] = now;
 
-  if(svc_crash_streak[id] > SVC_MAX_RAPID_RESTARTS){
+  if(next_streak > SVC_MAX_RAPID_RESTARTS){
     close_svc_endpoint(id);
     if(console_alive())
       printf("init: %s crash loop detected, endpoint closed\n", svc_names[id]);
     return;
   }
 
-  if(svc_crash_streak[id] > 1)
-    sleep_and_reap((svc_crash_streak[id] - 1) * 2);
+  if(next_streak > 1)
+    sleep_and_reap((next_streak - 1) * 2);
 
   // If a lower-layer dependency in this service's subtree crashed during
-  // backoff, let the outer topological pass recover it first.
+  // backoff, let the outer topological pass recover it first without
+  // consuming this service's crash_streak.
   if(!service_deps_ready(id))
     return;
   if(!service_deps_open(id)){
@@ -674,10 +673,18 @@ recover_one_service(enum svc_id id)
 
   int npid = launch_service_by_id(id);
   if(npid < 0){
-    // Leave svc_pids[id] == -1 so transient failures (e.g. concurrent lower
-    // service crash not yet reaped) retry with backoff under svc_crash_streak.
+    // Only charge crash_streak when dependencies are still up; if a lower
+    // dependency died and was reaped concurrently during spawn/PING, defer
+    // to the outer topological pass without prematurely circuit-breaking.
+    if(service_deps_ready(id)){
+      svc_crash_streak[id] = next_streak;
+      svc_last_restart[id] = uptime();
+    }
     return;
   }
+
+  svc_crash_streak[id] = next_streak;
+  svc_last_restart[id] = uptime();
 
   if(id == SVC_BLK && svc_pids[SVC_VFS] > 0){
     // Re-trigger recovery for any mount whose FS daemon restarted while
