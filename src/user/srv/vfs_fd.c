@@ -8,13 +8,60 @@
 
 _Static_assert(PIPESIZE > 0 && (PIPESIZE & (PIPESIZE - 1)) == 0,
                "PIPESIZE must be a power of two");
+_Static_assert(PIPESIZE == UPAGE_SIZE,
+               "PIPESIZE must match 4 KiB UPAGE_SIZE");
+_Static_assert(sizeof(struct vfs_file) <= 64,
+               "64 vfs_file objects must fit in one 4 KiB upool chunk");
+_Static_assert(sizeof(struct vfs_pipe) <= 64,
+               "64 vfs_pipe descriptors must fit in one 4 KiB upool chunk");
+_Static_assert(NFILE_MAX <= 32767,
+               "NFILE_MAX must fit in signed short ofile[]");
+_Static_assert(NPIPE_MAX <= 32767,
+               "NPIPE_MAX must fit in signed short pipe_id");
+
+#define VFILE_MAX_CHUNKS UPOOL_MAX_CHUNKS(NFILE_MAX, NFILE_STATIC, sizeof(struct vfs_file))
+#define PIPE_MAX_CHUNKS  UPOOL_MAX_CHUNKS(NPIPE_MAX, NPIPE_STATIC, sizeof(struct vfs_pipe))
 
 struct vfs_proc  procs[NPROC];
-struct vfs_file  vfiles[NFILE];
-struct vfs_pipe  pipes[NPIPE];
+struct upool     vfile_pool;
+struct upool     pipe_pool;
 struct io_waiter waiters[NPROC];
 
+static struct vfs_file vfiles_static[NFILE_STATIC];
+static void           *vfile_chunks[VFILE_MAX_CHUNKS];
+static uint64          vfile_used_mask[VFILE_MAX_CHUNKS];
+
+static struct vfs_pipe pipes_static[NPIPE_STATIC];
+static char            pipe_static_bufs[NPIPE_STATIC][PIPESIZE];
+static void           *pipe_chunks[PIPE_MAX_CHUNKS];
+static uint64          pipe_used_mask[PIPE_MAX_CHUNKS];
+static int             vfs_pools_ready;
+
 static uint64 wait_seq_gen;
+
+static void
+vfile_init_slot(void *obj, int id)
+{
+  (void)id;
+  struct vfs_file *vf = (struct vfs_file *)obj;
+  vf->pipe_id = -1;
+}
+
+void
+vfs_pools_init(void)
+{
+  if(vfs_pools_ready)
+    return;
+  upool_init(&vfile_pool, sizeof(struct vfs_file),
+             vfiles_static, NFILE_STATIC, NFILE_MAX,
+             vfile_chunks, vfile_used_mask, VFILE_MAX_CHUNKS,
+             vfile_init_slot);
+  upool_init(&pipe_pool, sizeof(struct vfs_pipe),
+             pipes_static, NPIPE_STATIC, NPIPE_MAX,
+             pipe_chunks, pipe_used_mask, PIPE_MAX_CHUNKS,
+             0);
+  vfs_pools_ready = 1;
+}
 
 void
 vfs_reply_status2(uint64 rcvid, int status, uint64 d0, uint64 d1)
@@ -85,35 +132,73 @@ alloc_fd(struct vfs_proc *vp, int vf_idx)
   return -1;
 }
 
+struct vfs_file *
+vfile_get(int vf_idx)
+{
+  return (struct vfs_file *)upool_get(&vfile_pool, vf_idx);
+}
+
 int
 alloc_vfile(void)
 {
-  for(int i = 0; i < NFILE; i++){
-    if(vfiles[i].refcnt == 0 && vfiles[i].type == VF_NONE){
-      memset(&vfiles[i], 0, sizeof(vfiles[i]));
-      vfiles[i].refcnt = 1;
-      vfiles[i].pipe_id = -1;
-      vfiles[i].vp = 0;
-      return i;
-    }
-  }
-  return -1;
+  vfs_pools_init();
+  int id = -1;
+  struct vfs_file *vf = (struct vfs_file *)upool_alloc(&vfile_pool, &id);
+  if(vf == 0)
+    return -1;
+  vf->type = VF_NONE;
+  vf->refcnt = 1;
+  vf->pipe_id = -1;
+  vf->vp = 0;
+  return id;
+}
+
+struct vfs_pipe *
+pipe_get(int pipe_id)
+{
+  return (struct vfs_pipe *)upool_get(&pipe_pool, pipe_id);
 }
 
 int
 alloc_pipe_slot(void)
 {
-  for(int i = 0; i < NPIPE; i++){
-    if(!pipes[i].used){
-      pipes[i].used = 1;
-      pipes[i].readopen = 1;
-      pipes[i].writeopen = 1;
-      pipes[i].nread = 0;
-      pipes[i].nwrite = 0;
-      return i;
+  vfs_pools_init();
+  int id = -1;
+  struct vfs_pipe *pi = (struct vfs_pipe *)upool_alloc(&pipe_pool, &id);
+  if(pi == 0)
+    return -1;
+
+  if(id < NPIPE_STATIC){
+    pi->data = pipe_static_bufs[id];
+  } else {
+    char *buf = (char *)upage_alloc();
+    if(buf == 0){
+      upool_free(&pipe_pool, id);
+      return -1;
     }
+    pi->data = buf;
   }
-  return -1;
+
+  pi->used = 1;
+  pi->readopen = 1;
+  pi->writeopen = 1;
+  pi->nread = 0;
+  pi->nwrite = 0;
+  return id;
+}
+
+void
+pipe_free_slot(int pipe_id)
+{
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0)
+    return;
+  char *dyn_buf = (pipe_id >= NPIPE_STATIC) ? pi->data : 0;
+  pi->data = 0;
+  pi->used = 0;
+  upool_free(&pipe_pool, pipe_id);
+  if(dyn_buf != 0)
+    upage_free(dyn_buf);
 }
 
 int
@@ -164,10 +249,10 @@ oldest_waiter(enum wait_kind kind, int pipe_id)
 static void
 pipe_close_end(int pipe_id, int writable)
 {
-  if(pipe_id < 0 || pipe_id >= NPIPE || !pipes[pipe_id].used)
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0 || !pi->used)
     return;
 
-  struct vfs_pipe *pi = &pipes[pipe_id];
   if(writable)
     pi->writeopen = 0;
   else
@@ -175,28 +260,21 @@ pipe_close_end(int pipe_id, int writable)
 
   pump_pipe(pipe_id);
 
-  if(!pi->readopen && !pi->writeopen){
-    pi->used = 0;
-    pi->nread = 0;
-    pi->nwrite = 0;
-  }
+  if(!pi->readopen && !pi->writeopen)
+    pipe_free_slot(pipe_id);
 }
 
 void
 vfile_close(int vf_idx)
 {
-  if(vf_idx < 0 || vf_idx >= NFILE)
-    return;
-  struct vfs_file *vf = &vfiles[vf_idx];
-  if(vf->refcnt <= 0)
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0 || vf->refcnt <= 0)
     return;
   if(--vf->refcnt > 0)
     return;
 
   struct vfs_file copy = *vf;
-  memset(vf, 0, sizeof(*vf));
-  vf->pipe_id = -1;
-  vf->vp = 0;
+  upool_free(&vfile_pool, vf_idx);
 
   if(copy.type == VF_PIPE){
     pipe_close_end(copy.pipe_id, copy.writable);
@@ -309,9 +387,9 @@ pipe_step_write(struct vfs_pipe *pi, uint64 rcvid, uint32 n, uint32 *io_off)
 void
 pump_pipe(int pipe_id)
 {
-  if(pipe_id < 0 || pipe_id >= NPIPE || !pipes[pipe_id].used)
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0 || !pi->used)
     return;
-  struct vfs_pipe *pi = &pipes[pipe_id];
 
   for(;;){
     int progressed = 0;
@@ -552,9 +630,14 @@ handle_hook_fork(const struct ipc_request_msg *req)
   if(parent != 0){
     for(int fd = 0; fd < NOFILE; fd++){
       short vf_idx = parent->ofile[fd];
-      child->ofile[fd] = vf_idx;
-      if(vf_idx >= 0)
-        vfiles[vf_idx].refcnt++;
+      child->ofile[fd] = -1;
+      if(vf_idx >= 0){
+        struct vfs_file *vf = vfile_get(vf_idx);
+        if(vf != 0){
+          child->ofile[fd] = vf_idx;
+          vf->refcnt++;
+        }
+      }
     }
     child->cwd = (parent->cwd != 0) ? dget(parent->cwd) : vfs_root_dentry();
   } else {
