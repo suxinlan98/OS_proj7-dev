@@ -55,6 +55,7 @@ export function App() {
     useState<SelectableNodeId>('virtio_diskd');
   const [pulses, setPulses] = useState<PulseEvent[]>([]);
   const [latestRelayPulse, setLatestRelayPulse] = useState<PulseEvent | null>(null);
+  const [latestRelayReceivedAt, setLatestRelayReceivedAt] = useState<number | null>(null);
   const [recoverySteps, setRecoverySteps] = useState<
     Partial<Record<ServiceId, number>>
   >({});
@@ -117,6 +118,7 @@ export function App() {
   const pushPulse = useCallback((pulse: PulseEvent) => {
     if (pulse.hops && pulse.hops.length > 0) {
       setLatestRelayPulse(pulse);
+      setLatestRelayReceivedAt(Date.now());
       return;
     }
     setPulses((prev) => [...prev.slice(-8), pulse]);
@@ -144,6 +146,7 @@ export function App() {
             clearAllStepTimers();
             setRecoverySteps({});
             setLatestRelayPulse(null);
+            setLatestRelayReceivedAt(null);
             termRef.current?.reset(
               `# [HN-xv6] 启动干净隔离副本 (${
                 msg.arch === 'riscv' ? 'RV64' : 'LA64'
@@ -564,6 +567,7 @@ export function App() {
                 selectedNode={selectedNode}
                 activePulses={pulses}
                 latestRelayPulse={latestRelayPulse}
+                latestRelayReceivedAt={latestRelayReceivedAt}
                 onSelectNode={(node) => {
                   interruptTheater();
                   setSelectedNode(node);
@@ -657,6 +661,7 @@ export function App() {
                 interruptTheater();
                 return handleRunIpcLab(target);
               }}
+              onReset={() => void handleReset()}
               onOpenSources={handleOpenCustomSource}
             />
           )}

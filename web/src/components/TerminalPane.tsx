@@ -212,6 +212,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         : `${profile.coldBootRefSec.toFixed(2)}s`;
     const busy = Boolean(snapshot?.busy);
     const ready = Boolean(snapshot?.ready);
+    const consoleFused =
+      snapshot?.services.vfsd?.status === 'fused' ||
+      snapshot?.services.consoled?.status === 'fused' ||
+      snapshot?.services.uartd?.status === 'fused';
 
     return (
       <section className="mod-b" aria-label="QEMU 实时串口终端">
@@ -251,36 +255,36 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             <button
               type="button"
               className="keycap"
-              disabled={!ready || busy}
+              disabled={!ready || busy || consoleFused}
               onClick={onQuickMountAll}
-              title="挂载 /mnt (ext2) 与 /fat (FAT32)"
+              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '挂载 /mnt (ext2) 与 /fat (FAT32)'}
             >
               mount 三卷
             </button>
             <button
               type="button"
               className="keycap"
-              disabled={!ready || busy}
+              disabled={!ready || busy || consoleFused}
               onClick={onQuickFsck}
-              title="运行 fsck ext2 验证一致性保护"
+              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '运行 fsck ext2 验证一致性保护'}
             >
               fsck
             </button>
             <button
               type="button"
               className="keycap"
-              disabled={!ready || busy}
+              disabled={!ready || busy || consoleFused}
               onClick={onQuickSvcRecover}
-              title="实机执行 svcrecovertest 全 7 服务崩溃恢复与并发故障回归"
+              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '实机执行 svcrecovertest 全 7 服务崩溃恢复与并发故障回归'}
             >
               svcrecovertest
             </button>
             <button
               type="button"
               className="keycap"
-              disabled={!ready || busy}
+              disabled={!ready || busy || consoleFused}
               onClick={onCtrlP}
-              title="空闲时发送 Ctrl-P 查看内核实时 procdump() 进程表"
+              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '空闲时发送 Ctrl-P 查看内核实时 procdump() 进程表'}
             >
               Ctrl-P
             </button>

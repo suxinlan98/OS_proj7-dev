@@ -119,7 +119,11 @@ export function VolumeExplorer({
       ? 'vfsd'
       : snapshot?.services.virtio_diskd?.status === 'fused'
         ? 'virtio_diskd'
-        : null;
+        : snapshot?.services.consoled?.status === 'fused'
+          ? 'consoled'
+          : snapshot?.services.uartd?.status === 'fused'
+            ? 'uartd'
+            : null;
   const activeFusedService: ServiceId | null =
     snapshot?.services[activeServiceId]?.status === 'fused'
       ? activeServiceId

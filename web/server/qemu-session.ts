@@ -838,6 +838,10 @@ export class QemuSession extends EventEmitter {
         if (this.generation === enqueueGen) {
           this.busy = false;
           this.busyLabel = null;
+          // Trim rawLog safely when completely idle so long-running sessions never grow unboundedly.
+          if (this.eventWaiters.length === 0 && this.rawLog.length > 256 * 1024) {
+            this.rawLog = this.rawLog.slice(-32 * 1024);
+          }
           this.emitSnapshot();
         }
       }
@@ -916,6 +920,17 @@ export class QemuSession extends EventEmitter {
     throw new Error(`Timed out waiting for xv6 shell prompt (${timeoutMs}ms)`);
   }
 
+  private assertConsolePlaneAlive(): void {
+    const dead = (['vfsd', 'consoled', 'uartd'] as const).filter(
+      (id) => this.services[id].status === 'fused'
+    );
+    if (dead.length > 0) {
+      throw new Error(
+        `${dead.join(', ')} 端点已熔断关闭，终端会话不可用，请点击右下角 RESET 恢复`
+      );
+    }
+  }
+
   async execCommand(
     command: string,
     opts?: {
@@ -933,6 +948,7 @@ export class QemuSession extends EventEmitter {
       throw new Error('Empty command');
     }
     return this.enqueue(opts?.label ?? cleanCmd, async () => {
+      this.assertConsolePlaneAlive();
       await this.clearDirtyStdinLine();
       this.emitCommandRelay(cleanCmd);
       const t0 = performance.now();
@@ -989,6 +1005,7 @@ export class QemuSession extends EventEmitter {
     }
 
     return this.enqueue(`写入 ${pathStr}`, async () => {
+      this.assertConsolePlaneAlive();
       await this.clearDirtyStdinLine();
       this.emitCommandRelay(`cat > ${pathStr}`);
       const t0 = performance.now();
@@ -1182,6 +1199,7 @@ export class QemuSession extends EventEmitter {
 
   async killShell(): Promise<KillResult> {
     return this.enqueue('终止 sh (用户态 Shell)', async () => {
+      this.assertConsolePlaneAlive();
       await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
       const oldPid = this.shPid;
@@ -1244,6 +1262,18 @@ export class QemuSession extends EventEmitter {
 
   async killService(service: ServiceId): Promise<KillResult> {
     return this.enqueue(`终止 ${service}`, async () => {
+      if (service !== 'init' && this.services[service].status === 'fused') {
+        return {
+          service,
+          outcome: 'fused',
+          oldPid: this.services[service].prevPid,
+          newPid: null,
+          recoveryMs: null,
+          message: `${service} 端点已熔断关闭，请点击 RESET 恢复`,
+          raw: '',
+        };
+      }
+      this.assertConsolePlaneAlive();
       await this.clearDirtyStdinLine();
       // Reconcile PIDs directly from kernel proc[] before killing so prior tests
       // or manual terminal commands can never cause a stale-PID kill.
@@ -1301,14 +1331,15 @@ export class QemuSession extends EventEmitter {
       this.pendingKillStart.set(service, performance.now());
       this.emitSnapshot();
 
+      const totalSteps = service === 'vfsd' || service === 'xv6fsd' ? 5 : 4;
       this.emitPulse(this.inboundEdgesFor(service), 'dead', 'EIPC_DEAD');
-      this.emitRecoveryStep(service, 0, 4, 'EIPC_DEAD');
+      this.emitRecoveryStep(service, 0, totalSteps, 'EIPC_DEAD');
       if (service === 'virtio_diskd') {
         this.emitPulse(['virtio-kernel'], 'dma', 'DMA 静默 ✓');
-        this.emitRecoveryStep(service, 1, 4, 'DMA 静默');
+        this.emitRecoveryStep(service, 1, totalSteps, 'DMA 静默');
       } else if (service === 'uartd') {
         this.emitPulse(['uartd-kernel'], 'dma', '回收 UART0_IRQ');
-        this.emitRecoveryStep(service, 1, 4, '回收 IRQ & MMIO');
+        this.emitRecoveryStep(service, 1, totalSteps, '回收 IRQ & MMIO');
       }
 
       const shStartedPromise: Promise<number | null> =
@@ -1352,8 +1383,6 @@ export class QemuSession extends EventEmitter {
           };
         }
 
-        const totalSteps =
-          service === 'vfsd' || service === 'xv6fsd' ? 5 : 4;
         this.emitRecoveryStep(service, 2, totalSteps, 'init 原位重启');
         await this.waitForConsoleShellSettle(service, startOff, shStartedPromise);
         this.emitRecoveryStep(
@@ -1405,6 +1434,18 @@ export class QemuSession extends EventEmitter {
     }
 
     return this.enqueue(`连杀熔断 ${service}`, async () => {
+      if (this.services[service].status === 'fused') {
+        return {
+          service,
+          fused: true,
+          attempts: 0,
+          pids: [],
+          elapsedMs: 0,
+          message: `${service} 端点已熔断关闭，请点击 RESET 恢复`,
+          raw: '',
+        };
+      }
+      this.assertConsolePlaneAlive();
       await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
 
@@ -1507,7 +1548,7 @@ export class QemuSession extends EventEmitter {
 
         return {
           service,
-          fused: this.services[service].status === 'fused',
+          fused: this.getSnapshot().services[service].status === 'fused',
           attempts,
           pids,
           elapsedMs: Math.round(performance.now() - t0),
@@ -1731,7 +1772,7 @@ export class QemuSession extends EventEmitter {
 
     if (/[\r\n\x15\x04]$/.test(safe)) {
       this.hasDirtyUserStdin = false;
-    } else {
+    } else if (safe !== '\x10') {
       this.hasDirtyUserStdin = true;
     }
     this.proc.stdin.write(safe);

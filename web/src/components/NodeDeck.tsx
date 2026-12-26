@@ -261,7 +261,14 @@ export function NodeDeck({
                     <code className="cap-name-code">{entry.capName}</code>
                     <span className="cap-ep-arrow">→</span>
                     <span className="cap-target">{entry.targetEndpoint}</span>
-                    {optOmitted && <span className="cap-omitted-tag">已熔断省略</span>}
+                    {optOmitted && (
+                      <span
+                        className="cap-omitted-tag"
+                        title="对端端点已关闭（调用即返回 EIPC_DEAD）；vfsd 下次重启时 init 将省略该能力槽"
+                      >
+                        端点已熔断
+                      </span>
+                    )}
                   </div>
                   <div className="contract-cap-right">
                     {entry.rights.map((r) => (

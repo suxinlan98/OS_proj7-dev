@@ -205,6 +205,14 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(benchCase.metrics[0].wallMs).toBeGreaterThan(0);
         expect(benchCase.metrics[1].wallMs).toBeGreaterThan(0);
 
+        // Verify ipcdemo leak-freedom across 3 consecutive runs (zero endpoint/proc/async leaks)
+        for (let r = 0; r < 2; r++) {
+          const repeatDemo = await session.execCommand('ipcdemo all', { timeoutMs: 35000 });
+          const repCases = parseIpcDemoOutput(repeatDemo.body, arch, undefined, repeatDemo.wallMs);
+          expect(repCases.length).toBe(5);
+          expect(repCases.every((c) => c.passed)).toBe(true);
+        }
+
         // 8. Rapid-kill crash-loop circuit breaker on ext2d
         const fuse = await session.crashLoopService('ext2d');
         expect(fuse.fused).toBe(true);
@@ -259,6 +267,11 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(vfsFuse.fused).toBe(true);
         expect(session.getSnapshot().services.vfsd.status).toBe('fused');
         expect(session.getSnapshot().services.vfsd.pid).toBeNull();
+
+        // Fail-fast check: execCommand must reject immediately (<1s), never hang 20s when vfsd is fused
+        const tFail = Date.now();
+        await expect(session.execCommand('echo SHOULD_FAIL_FAST')).rejects.toThrow(/熔断/);
+        expect(Date.now() - tFail).toBeLessThan(1000);
 
         // Avalanche must refuse cleanly while any service is fused
         await expect(session.avalancheKillAll()).rejects.toThrow();

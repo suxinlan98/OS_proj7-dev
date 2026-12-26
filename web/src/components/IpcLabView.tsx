@@ -25,6 +25,7 @@ interface IpcLabViewProps {
   results: Partial<Record<`${Arch}:${IpcLabCaseId}`, IpcLabCaseResult>>;
   runningTarget: IpcLabCaseId | 'all' | null;
   onRunTarget: (target: IpcLabCaseId | 'all') => Promise<void>;
+  onReset: () => void;
   onOpenSources: (title: string, links: SourceLink[]) => void;
 }
 
@@ -414,6 +415,14 @@ function buildSwimlaneSpec(
   }
 }
 
+function measureSvgBadgeWidth(text: string): number {
+  let w = 0;
+  for (const ch of text) {
+    w += ch.charCodeAt(0) > 0xff ? 10.4 : 6.2;
+  }
+  return Math.min(256, Math.max(96, Math.ceil(w) + 22));
+}
+
 function IpcSwimlaneSvg({
   caseId,
   result,
@@ -424,7 +433,7 @@ function IpcSwimlaneSvg({
   const spec = buildSwimlaneSpec(caseId, result);
   const laneX: [number, number, number] = [86, 280, 474];
   const rowStart = 84;
-  const rowStep = 50;
+  const rowStep = 52;
   const svgHeight = rowStart + spec.steps.length * rowStep + 14;
 
   const toneColor = (tone: SwimlaneStep['tone']) => {
@@ -573,7 +582,7 @@ function IpcSwimlaneSvg({
                 ? 'url(#sl-arrow-teal)'
                 : 'url(#sl-arrow-ink)';
         const pCol = pillColors(st.tone);
-        const badgeW = Math.min(220, Math.max(96, st.badge.length * 6.8 + 18));
+        const badgeW = measureSvgBadgeWidth(st.badge);
 
         return (
           <g key={`${idx}-${st.label}`}>
@@ -632,16 +641,16 @@ function IpcSwimlaneSvg({
                 <circle
                   cx={x2}
                   cy={y + 1}
-                  r={7.5}
+                  r={6.5}
                   fill="#DC2626"
                   stroke="#FFFFFF"
-                  strokeWidth={1.3}
+                  strokeWidth={1.2}
                 />
                 <text
                   x={x2}
-                  y={y + 4.5}
+                  y={y + 4}
                   textAnchor="middle"
-                  fontSize={10}
+                  fontSize={9}
                   fontWeight={800}
                   fill="#FFFFFF"
                 >
@@ -653,7 +662,7 @@ function IpcSwimlaneSvg({
             {/* Result badge below arrow */}
             <rect
               x={midX - badgeW / 2}
-              y={y + 7}
+              y={y + 10}
               width={badgeW}
               height={16}
               rx={8}
@@ -663,7 +672,7 @@ function IpcSwimlaneSvg({
             />
             <text
               x={midX}
-              y={y + 18}
+              y={y + 21}
               textAnchor="middle"
               fontFamily="var(--font-mono)"
               fontSize={9.5}
@@ -685,6 +694,7 @@ export function IpcLabView({
   results,
   runningTarget,
   onRunTarget,
+  onReset,
   onOpenSources,
 }: IpcLabViewProps) {
   const [selectedCase, setSelectedCase] = useState<IpcLabCaseId>('topo');
@@ -693,6 +703,10 @@ export function IpcLabView({
   const busy = Boolean(snapshot?.busy);
   const ready = Boolean(snapshot?.ready);
   const profile = ARCH_PROFILES[arch];
+  const fusedCoreServices = (
+    ['vfsd', 'xv6fsd', 'virtio_diskd', 'consoled', 'uartd'] as const
+  ).filter((s) => snapshot?.services[s]?.status === 'fused');
+  const coreBlocked = fusedCoreServices.length > 0;
 
   const passedCount = IPC_LAB_ORDER.filter(
     (id) => results[`${arch}:${id}`]?.passed
@@ -705,22 +719,22 @@ export function IpcLabView({
     if (res.metrics.length < 2) return null;
     const [a, b] = res.metrics;
     const maxWall = Math.max(1, a.wallMs, b.wallMs);
-    const faster =
+    const ratio =
       res.id === 'async'
         ? a.wallMs > 0 && b.wallMs > 0
-          ? (a.wallMs / b.wallMs).toFixed(1)
+          ? a.wallMs / b.wallMs
           : null
         : b.wallMs > 0 && a.wallMs > 0
-          ? (b.wallMs / a.wallMs).toFixed(1)
+          ? b.wallMs / a.wallMs
           : null;
 
     return (
       <div className="ipclab-compare-box">
         <div className="ipclab-compare-head">
           <span>实机耗时对比（宿主机实测 wallMs + 客户机 uptime ticks）</span>
-          {faster && (
-            <span className="status-pill protected">
-              实测提速 ~{faster}×
+          {ratio !== null && (
+            <span className={`status-pill ${ratio >= 1.1 ? 'protected' : ''}`}>
+              {ratio >= 1.1 ? `实测提速 ~${ratio.toFixed(1)}×` : `耗时比 ${ratio.toFixed(2)}×`}
             </span>
           )}
         </div>
@@ -769,7 +783,7 @@ export function IpcLabView({
             type="button"
             className="btn-kill"
             style={{ padding: '4px 11px', fontSize: 11.5 }}
-            disabled={!ready || busy}
+            disabled={!ready || busy || coreBlocked}
             onClick={() => void onRunTarget('all')}
           >
             <span>{runningTarget === 'all' ? '⏳' : '▶'}</span>
@@ -781,6 +795,23 @@ export function IpcLabView({
       </div>
 
       <div className="panel-scroll">
+        {coreBlocked && (
+          <div className="fuse-warning-banner">
+            <span>
+              <strong>核心服务已熔断：</strong>
+              <code>{fusedCoreServices.join(', ')}</code> 端点已关闭，无法加载运行 <code>/ipcdemo</code>，请冷重启恢复。
+            </span>
+            <button
+              type="button"
+              className="chip-btn primary"
+              disabled={busy}
+              onClick={onReset}
+            >
+              ↺ 点击 RESET 恢复
+            </button>
+          </div>
+        )}
+
         {/* Top 5 Interactive Experiment Cards */}
         <div className="ipclab-cards-grid">
           {IPC_LAB_ORDER.map((id) => {
@@ -828,7 +859,7 @@ export function IpcLabView({
                     type="button"
                     className="chip-btn primary"
                     style={{ padding: '2px 7px', fontSize: 10.5 }}
-                    disabled={!ready || busy}
+                    disabled={!ready || busy || coreBlocked}
                     onClick={(e) => {
                       e.stopPropagation();
                       setSelectedCase(id);
@@ -962,7 +993,7 @@ export function IpcLabView({
                   type="button"
                   className="btn-kill"
                   style={{ padding: '6px 14px', fontSize: 12 }}
-                  disabled={!ready || busy}
+                  disabled={!ready || busy || coreBlocked}
                   onClick={() => void onRunTarget(selectedCase)}
                 >
                   <span>▶</span>

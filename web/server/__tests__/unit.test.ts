@@ -194,19 +194,35 @@ describe('telemetry-parser', () => {
     });
 
     const consolePulses = inferCommandPulses('echo hello');
-    expect(consolePulses[0].hops.length).toBe(7);
+    expect(consolePulses[0].hops.length).toBe(8);
     expect(consolePulses[0].hops[4]).toMatchObject({
+      edge: 'uartd-kernel',
+      direction: 'up',
+      reversePath: true,
+      kind: 'notify',
+      fromNode: 'kernel',
+      toNode: 'uartd',
+    });
+    expect(consolePulses[0].hops[5]).toMatchObject({
       edge: 'uartd-consoled',
       direction: 'up',
       reversePath: false,
       kind: 'notify',
     });
-    expect(consolePulses[0].hops[5]).toMatchObject({
+    expect(consolePulses[0].hops[6]).toMatchObject({
       edge: 'consoled-vfsd',
       direction: 'up',
       reversePath: false,
       kind: 'notify',
     });
+
+    // Verify hop-to-hop topological continuity (every hop[i].toNode === hop[i+1].fromNode)
+    for (const cmd of ['ls /mnt', 'cat /fat/a.txt', 'ls /', 'echo hello']) {
+      const hops = inferCommandPulses(cmd)[0].hops;
+      for (let i = 0; i + 1 < hops.length; i++) {
+        expect(hops[i].toNode, `${cmd} hop ${i}->${i + 1}`).toBe(hops[i + 1].fromNode);
+      }
+    }
   });
 
   it('parses ipcdemo structured output and streaming phase wall-clock timings', () => {

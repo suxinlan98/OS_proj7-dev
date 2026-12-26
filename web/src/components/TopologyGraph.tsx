@@ -20,6 +20,7 @@ interface TopologyGraphProps {
   selectedNode: SelectableNodeId;
   activePulses: PulseEvent[];
   latestRelayPulse: PulseEvent | null;
+  latestRelayReceivedAt: number | null;
   onSelectNode: (node: SelectableNodeId) => void;
   onOpenTopoSource: () => void;
 }
@@ -193,6 +194,7 @@ export function TopologyGraph({
   selectedNode,
   activePulses,
   latestRelayPulse,
+  latestRelayReceivedAt,
   onSelectNode,
   onOpenTopoSource,
 }: TopologyGraphProps) {
@@ -225,9 +227,10 @@ export function TopologyGraph({
       return;
     }
 
-    // Avoid replaying stale pulses automatically when navigating back to View 01;
-    // explicit replay clicks always animate regardless of pulse age.
-    const isFresh = Date.now() - latestRelayPulse.ts < 3000;
+    // Compare against client-side receipt clock (immune to host/browser clock skew)
+    // so navigating back to View 01 never replays old pulses unexpectedly.
+    const refTs = latestRelayReceivedAt ?? Date.now();
+    const isFresh = Date.now() - refTs < 3000;
     if (!isFresh && replayNonce === 0) {
       setRelayAnim({
         pulseId: latestRelayPulse.id,
@@ -276,7 +279,7 @@ export function TopologyGraph({
         rafRef.current = null;
       }
     };
-  }, [latestRelayPulse, replayNonce]);
+  }, [latestRelayPulse, latestRelayReceivedAt, replayNonce]);
 
   const activeHops = latestRelayPulse?.hops ?? [];
   const isRelaying = Boolean(

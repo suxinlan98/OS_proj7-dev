@@ -484,6 +484,16 @@ function makeConsoleRelayHops(): PulseHop[] {
       isolation: '独占 DEV_ID_UART0 · UART0_IRQ',
     },
     {
+      edge: 'uartd-kernel',
+      direction: 'up',
+      reversePath: true,
+      kind: 'notify',
+      fromNode: 'kernel',
+      toNode: 'uartd',
+      protocol: 'UART0_IRQ → CAP_N 异步中断',
+      isolation: '默认拒绝 IRQ 路由 · 仅唤醒 uart_irq',
+    },
+    {
       edge: 'uartd-consoled',
       direction: 'up',
       reversePath: false,
