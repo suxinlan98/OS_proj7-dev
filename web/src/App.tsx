@@ -28,12 +28,16 @@ import type {
   VolumeId,
 } from '../shared/protocol';
 import { BenchmarkView } from './components/BenchmarkView';
-import { GuidedTourBar, GuidedTourCard } from './components/GuidedTour';
+import {
+  GuidedTourDeck,
+  GuideSpotlight,
+} from './components/GuidedTour';
 import { IpcLabView } from './components/IpcLabView';
 import { NodeDeck } from './components/NodeDeck';
 import { SourceDrawer } from './components/SourceDrawer';
 import {
   TerminalPane,
+  type QuickCommandAction,
   type TerminalPaneHandle,
 } from './components/TerminalPane';
 import { TopologyGraph } from './components/TopologyGraph';
@@ -88,17 +92,23 @@ export function App() {
   >({});
   const [runningIpcLab, setRunningIpcLab] = useState<IpcLabCaseId | 'all' | null>(null);
   const [avalancheRunning, setAvalancheRunning] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
+  const [slowMotion, setSlowMotion] = useState(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(true);
   const [guideStepIdx, setGuideStepIdx] = useState(0);
   const [guideOutcomes, setGuideOutcomes] = useState<
     Partial<Record<`${Arch}:${string}`, GuideActionOutcome>>
   >({});
   const [runningGuideStepId, setRunningGuideStepId] = useState<string | null>(null);
+  const [runningGuidePhase, setRunningGuidePhase] = useState<string | null>(null);
 
+  const modARef = useRef<HTMLElement | null>(null);
   const termRef = useRef<TerminalPaneHandle | null>(null);
   const wsRef = useRef<ReturnType<typeof connectConsoleWs> | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const stepClearTimersRef = useRef<Partial<Record<ServiceId, number>>>({});
+  const stepClearTimersRef = useRef<Partial<Record<ServiceId, number[]>>>({});
+  const stepQueueDepthRef = useRef<Partial<Record<ServiceId, number>>>({});
+  const slowMotionRef = useRef(slowMotion);
+  slowMotionRef.current = slowMotion;
   const runningInvariantRef = useRef<InvariantTestId | null>(null);
   runningInvariantRef.current = runningInvariant;
   const avalancheRunningRef = useRef(false);
@@ -106,12 +116,20 @@ export function App() {
   const runningGuideStepIdRef = useRef<string | null>(null);
   runningGuideStepIdRef.current = runningGuideStepId;
 
-  const clearAllStepTimers = useCallback(() => {
-    for (const timer of Object.values(stepClearTimersRef.current)) {
-      if (timer !== undefined) window.clearTimeout(timer);
+  const clearServiceStepTimers = useCallback((svc: ServiceId) => {
+    const list = stepClearTimersRef.current[svc];
+    if (list) {
+      for (const t of list) window.clearTimeout(t);
+      delete stepClearTimersRef.current[svc];
     }
-    stepClearTimersRef.current = {};
+    delete stepQueueDepthRef.current[svc];
   }, []);
+
+  const clearAllStepTimers = useCallback(() => {
+    for (const svc of Object.keys(stepClearTimersRef.current) as ServiceId[]) {
+      clearServiceStepTimers(svc);
+    }
+  }, [clearServiceStepTimers]);
 
   const showToast = useCallback(
     (level: ToastState['level'], text: string) => {
@@ -130,10 +148,11 @@ export function App() {
       setLatestRelayReceivedAt(Date.now());
       return;
     }
+    const lifetimeMs = slowMotionRef.current ? 1850 : 620;
     setPulses((prev) => [...prev.slice(-8), pulse]);
     window.setTimeout(() => {
       setPulses((prev) => prev.filter((p) => p.id !== pulse.id));
-    }, 560);
+    }, lifetimeMs);
   }, []);
 
   useEffect(() => {
@@ -156,6 +175,7 @@ export function App() {
             break;
           case 'terminal_reset':
             clearAllStepTimers();
+            setPulses([]);
             setRecoverySteps({});
             setLatestRelayPulse(null);
             setLatestRelayReceivedAt(null);
@@ -169,37 +189,52 @@ export function App() {
             pushPulse(msg.pulse);
             break;
           case 'recovery_step': {
-            const prevTimer = stepClearTimersRef.current[msg.service];
-            if (prevTimer !== undefined) {
-              window.clearTimeout(prevTimer);
-              delete stepClearTimersRef.current[msg.service];
-            }
-            setRecoverySteps((prev) => ({
-              ...prev,
-              [msg.service]: msg.stepIndex,
-            }));
-            // Once the final recovery step fires, hold orange briefly for visual
-            // feedback and then settle so all steps turn emerald `.done`.
-            if (msg.stepIndex >= msg.totalSteps - 1) {
-              stepClearTimersRef.current[msg.service] = window.setTimeout(() => {
-                delete stepClearTimersRef.current[msg.service];
-                setRecoverySteps((prev) => {
-                  const next = { ...prev };
-                  delete next[msg.service];
-                  return next;
-                });
-              }, 350);
+            const svc = msg.service;
+            const slow = slowMotionRef.current;
+            if (!slow) {
+              clearServiceStepTimers(svc);
+              setRecoverySteps((prev) => ({ ...prev, [svc]: msg.stepIndex }));
+              if (msg.stepIndex >= msg.totalSteps - 1) {
+                const t = window.setTimeout(() => {
+                  clearServiceStepTimers(svc);
+                  setRecoverySteps((prev) => {
+                    const next = { ...prev };
+                    delete next[svc];
+                    return next;
+                  });
+                }, 380);
+                stepClearTimersRef.current[svc] = [t];
+              }
+            } else {
+              // Slow-motion: visually pace rapid QEMU recovery stages at 520ms intervals
+              // without altering any real measured recoveryMs telemetry.
+              const slot = stepQueueDepthRef.current[svc] ?? 0;
+              stepQueueDepthRef.current[svc] = slot + 1;
+              const delayMs = slot * 520;
+              const timers = stepClearTimersRef.current[svc] ?? [];
+              const showTimer = window.setTimeout(() => {
+                setRecoverySteps((prev) => ({ ...prev, [svc]: msg.stepIndex }));
+              }, delayMs);
+              timers.push(showTimer);
+              if (msg.stepIndex >= msg.totalSteps - 1) {
+                const settleTimer = window.setTimeout(() => {
+                  clearServiceStepTimers(svc);
+                  setRecoverySteps((prev) => {
+                    const next = { ...prev };
+                    delete next[svc];
+                    return next;
+                  });
+                }, delayMs + 650);
+                timers.push(settleTimer);
+              }
+              stepClearTimersRef.current[svc] = timers;
             }
             break;
           }
           case 'service_event':
             if (msg.event === 'fused' && msg.service !== 'sh') {
               const svc = msg.service;
-              const prevTimer = stepClearTimersRef.current[svc];
-              if (prevTimer !== undefined) {
-                window.clearTimeout(prevTimer);
-                delete stepClearTimersRef.current[svc];
-              }
+              clearServiceStepTimers(svc);
               setRecoverySteps((prev) => {
                 const next = { ...prev };
                 delete next[svc];
@@ -245,12 +280,13 @@ export function App() {
       (connected) => setWsConnected(connected)
     );
     wsRef.current = conn;
+
     return () => {
       clearAllStepTimers();
       conn.close();
       wsRef.current = null;
     };
-  }, [pushPulse, showToast, clearAllStepTimers]);
+  }, [pushPulse, showToast, clearAllStepTimers, clearServiceStepTimers]);
 
   const handleRefreshMetrics = useCallback(
     async (silent = false) => {
@@ -465,10 +501,6 @@ export function App() {
     }
   };
 
-  const handleQuickSvcRecover = async () => {
-    await handleRunInvariant('svcrecovertest');
-  };
-
   const handleRunIpcLab = async (target: IpcLabCaseId | 'all') => {
     setRunningIpcLab(target);
     const runArch = arch;
@@ -542,34 +574,44 @@ export function App() {
     }
     return out;
   }, [arch, guideOutcomes]);
-  const guideVerifiedCount = useMemo(
-    () => GUIDE_STEPS.filter((s) => archGuideOutcomes[s.id]?.ok).length,
-    [archGuideOutcomes]
-  );
 
-  const navigateToGuideStep = useCallback((nextIdx: number, openCard?: boolean) => {
+  const navigateToGuideStep = useCallback((nextIdx: number) => {
     const clamped = Math.max(0, Math.min(GUIDE_STEPS.length - 1, nextIdx));
     const step = GUIDE_STEPS[clamped];
     setGuideStepIdx(clamped);
     setActiveTab(step.view);
     setSelectedNode(step.focusNode);
     setSourceDrawerMode('node');
-    if (openCard !== undefined) {
-      setGuideOpen(openCard);
-    }
   }, []);
 
+  const handleSkipGuide = useCallback(() => {
+    setGuideOpen(false);
+    showToast('info', '已切回自由验证模式，随时可在顶栏点击「架构导览」重新打开');
+  }, [showToast]);
+
   const handleToggleGuide = useCallback(() => {
-    setGuideOpen((prev) => {
+    if (guideOpen) {
+      handleSkipGuide();
+      return;
+    }
+    const step = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
+    setActiveTab(step.view);
+    setSelectedNode(step.focusNode);
+    setGuideOpen(true);
+  }, [guideOpen, guideStepIdx, handleSkipGuide]);
+
+  const handleToggleSlowMotion = useCallback(() => {
+    setSlowMotion((prev) => {
       const next = !prev;
-      if (next) {
-        const step = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
-        setActiveTab(step.view);
-        setSelectedNode(step.focusNode);
-      }
+      showToast(
+        'info',
+        next
+          ? '已开启 0.3× 慢动作：IPC 逐跳路径、恢复步骤与多阶段演示将放慢呈现（实机测量耗时保持原值）'
+          : '已恢复 1× 标准动画速度'
+      );
       return next;
     });
-  }, [guideStepIdx]);
+  }, [showToast]);
 
   const handleRunGuideStep = useCallback(async () => {
     const step = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
@@ -583,29 +625,37 @@ export function App() {
     }
 
     setRunningGuideStepId(step.id);
+    setRunningGuidePhase('正在准备实机演示…');
     const runArch = arch;
     try {
       if (step.requiresCleanServices && hasFusedService) {
-        showToast('info', '检测到已熔断服务，正在自动冷重启干净副本后执行本步演示...');
+        setRunningGuidePhase('检测到已熔断服务，正在冷重启干净副本…');
+        showToast('info', '检测到已熔断服务，正在自动冷重启干净副本后执行本项演示...');
         await consoleApi.resetSession();
       }
-      const outcome = await executeGuideStepAction(step.id, runArch, {
-        setActiveTab,
-        setSelectedNode,
-        onBenchResult: (r) =>
-          setLiveBench((prev) => ({ ...prev, [`${r.arch}:${r.volume}`]: r })),
-        onIpcLabResults: (results) =>
-          setIpcLabResults((prev) => {
-            const next = { ...prev };
-            for (const r of results) {
-              next[`${r.arch}:${r.id}`] = r;
-            }
-            return next;
-          }),
-        onKernelMetrics: (m) => setKernelMetrics(m),
-        onOpenSources: handleOpenCustomSource,
-        onToast: showToast,
-      });
+      const outcome = await executeGuideStepAction(
+        step.id,
+        runArch,
+        {
+          setActiveTab,
+          setSelectedNode,
+          onBenchResult: (r) =>
+            setLiveBench((prev) => ({ ...prev, [`${r.arch}:${r.volume}`]: r })),
+          onIpcLabResults: (results) =>
+            setIpcLabResults((prev) => {
+              const next = { ...prev };
+              for (const r of results) {
+                next[`${r.arch}:${r.id}`] = r;
+              }
+              return next;
+            }),
+          onKernelMetrics: (m) => setKernelMetrics(m),
+          onOpenSources: handleOpenCustomSource,
+          onToast: showToast,
+          onPhase: (label) => setRunningGuidePhase(label),
+        },
+        { isSlowMotion: () => slowMotionRef.current }
+      );
       setGuideOutcomes((prev) => ({ ...prev, [`${runArch}:${step.id}`]: outcome }));
       showToast(outcome.ok ? 'success' : 'warn', outcome.summary);
     } catch (err) {
@@ -614,9 +664,10 @@ export function App() {
         ...prev,
         [`${runArch}:${step.id}`]: { ok: false, summary: msg, at: Date.now() },
       }));
-      showToast('error', `导览演示执行失败：${msg}`);
+      showToast('error', `实机演示执行失败：${msg}`);
     } finally {
       setRunningGuideStepId(null);
+      setRunningGuidePhase(null);
     }
   }, [
     guideStepIdx,
@@ -629,8 +680,78 @@ export function App() {
     showToast,
   ]);
 
+  const handleQuickTerminalAction = async (action: QuickCommandAction) => {
+    switch (action.kind) {
+      case 'ctrl_p':
+        wsRef.current?.send({ type: 'ctrl_p' });
+        return;
+      case 'mount_all':
+        await handleQuickMountAll();
+        return;
+      case 'fsck_ext2':
+        await handleQuickFsck();
+        return;
+      case 'kill':
+        await handleKillTarget(action.target);
+        return;
+      case 'avalanche':
+        await handleAvalanche();
+        return;
+      case 'invariant':
+        await handleRunInvariant(action.test);
+        return;
+      case 'ipc_lab':
+        await handleRunIpcLab(action.target);
+        return;
+      case 'bench':
+        await handleRunBench(action.volume);
+        return;
+      case 'exec':
+        try {
+          showToast('info', `正在实机执行 ${action.command}…`);
+          const { result } = await consoleApi.execCommand(
+            action.command,
+            action.timeoutMs
+          );
+          const body = result.body ?? '';
+          if (/(?:^|\n)[^\n]*(?:FAIL:|FAILED|SOME TESTS FAILED|panic:|exec .+ failed)/i.test(body)) {
+            const firstErr =
+              body
+                .split('\n')
+                .map((s) => s.trim())
+                .find((s) => /(?:FAIL:|FAILED|panic:|exec .+ failed)/i.test(s)) ??
+              '命令返回错误';
+            showToast('error', `${action.command} 异常：${firstErr.slice(0, 96)}`);
+          } else if (/cannot open \/mnt\b|cannot open \/fat\b/i.test(body)) {
+            showToast(
+              'warn',
+              `${action.command}：目标卷尚未挂载，可先点击「一键挂载三卷」`
+            );
+          } else if (/cannot open /i.test(body)) {
+            const firstLine = body.trim().split('\n')[0] ?? '无法打开路径';
+            showToast('warn', `${action.command}：${firstLine.slice(0, 96)}`);
+          } else if (
+            /(?:ALL_OK|ALL TESTS PASSED|ALL COW TESTS PASSED|fork test OK)/i.test(body)
+          ) {
+            showToast(
+              'success',
+              `${action.command} 实机验证通过（${result.wallMs} ms）`
+            );
+          } else {
+            showToast(
+              'success',
+              `${action.command} 执行完成（${result.wallMs} ms）`
+            );
+          }
+        } catch (err) {
+          showToast('error', err instanceof Error ? err.message : String(err));
+        }
+        return;
+    }
+  };
+
   return (
-    <div className="console-shell">
+    <div className={`console-shell ${slowMotion ? 'slow-motion' : ''}`}>
       {toast && (
         <div className={`toast-float ${toast.level}`} role="status">
           {toast.text}
@@ -677,6 +798,38 @@ export function App() {
         </nav>
 
         <div className="top-right">
+          <div className="speed-switch" role="group" aria-label="动画演示速度切换">
+            <button
+              type="button"
+              className={`speed-btn ${!slowMotion ? 'active' : ''}`}
+              onClick={() => slowMotion && handleToggleSlowMotion()}
+              title="1× 标准演示速度"
+            >
+              1×
+            </button>
+            <button
+              type="button"
+              className={`speed-btn slow ${slowMotion ? 'active' : ''}`}
+              onClick={() => !slowMotion && handleToggleSlowMotion()}
+              title="0.3× 慢动作：放慢 IPC 逐跳、脉冲高亮、恢复步骤与多阶段演练节奏（实机测量耗时保持原值）"
+            >
+              0.3× 慢
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={`guide-top-btn ${guideOpen ? 'active' : ''}`}
+            onClick={handleToggleGuide}
+            title={
+              guideOpen
+                ? '收起架构导览，切回节点控制与自由验证模式'
+                : '展开 8 项交互式架构导览（聚焦高亮、SVG 原理图与实机演示）'
+            }
+          >
+            {guideOpen ? `架构导览 0${guideStepIdx + 1}/0${GUIDE_STEPS.length}` : '▸ 架构导览'}
+          </button>
+
           <div className="arch-switch" role="group" aria-label="目标架构切换">
             <button
               type="button"
@@ -730,7 +883,7 @@ export function App() {
 
       {/* ====== Core Dual-Module Workspace ====== */}
       <main className="workspace">
-        <section className="mod-a" aria-label="主视图工作区">
+        <section className="mod-a" ref={modARef} aria-label="主视图工作区">
           {activeTab === 'topology' && (
             <>
               <div className="mod-header">
@@ -765,6 +918,8 @@ export function App() {
                 activePulses={pulses}
                 latestRelayPulse={latestRelayPulse}
                 latestRelayReceivedAt={latestRelayReceivedAt}
+                slowMotion={slowMotion}
+                onToggleSlowMotion={handleToggleSlowMotion}
                 onSelectNode={(node) => {
                   setSelectedNode(node);
                   setSourceDrawerMode('node');
@@ -775,36 +930,38 @@ export function App() {
                 }}
               />
 
-              <NodeDeck
-                arch={arch}
-                selectedNode={selectedNode}
-                snapshot={snapshot}
-                kernelMetrics={kernelMetrics}
-                activeStepIndex={
-                  selectedNode !== 'sh' && selectedNode !== 'kernel'
-                    ? (recoverySteps[selectedNode] ?? null)
-                    : null
-                }
-                busy={Boolean(snapshot?.busy)}
-                ready={Boolean(snapshot?.ready)}
-                hasFusedService={hasFusedService}
-                avalancheRunning={avalancheRunning}
-                onKill={(target) => void handleKillTarget(target)}
-                onCrashLoop={(svc) => void handleCrashLoop(svc)}
-                onAvalanche={() => void handleAvalanche()}
-                onReset={() => void handleReset()}
-                onRunKernelGuardCheck={() => void handleRunInvariant('dvmmap_pmem')}
-                onOpenSource={() => {
-                  setSourceDrawerMode('node');
-                  setSourceDrawerOpen(true);
-                }}
-                onOpenTopoSource={() => {
-                  setSourceDrawerMode('topo');
-                  setSourceDrawerOpen(true);
-                }}
-                onOpenCustomSource={handleOpenCustomSource}
-                onSelectNode={(node) => setSelectedNode(node)}
-              />
+              {!guideOpen && (
+                <NodeDeck
+                  arch={arch}
+                  selectedNode={selectedNode}
+                  snapshot={snapshot}
+                  kernelMetrics={kernelMetrics}
+                  activeStepIndex={
+                    selectedNode !== 'sh' && selectedNode !== 'kernel'
+                      ? (recoverySteps[selectedNode] ?? null)
+                      : null
+                  }
+                  busy={Boolean(snapshot?.busy)}
+                  ready={Boolean(snapshot?.ready)}
+                  hasFusedService={hasFusedService}
+                  avalancheRunning={avalancheRunning}
+                  onKill={(target) => void handleKillTarget(target)}
+                  onCrashLoop={(svc) => void handleCrashLoop(svc)}
+                  onAvalanche={() => void handleAvalanche()}
+                  onReset={() => void handleReset()}
+                  onRunKernelGuardCheck={() => void handleRunInvariant('dvmmap_pmem')}
+                  onOpenSource={() => {
+                    setSourceDrawerMode('node');
+                    setSourceDrawerOpen(true);
+                  }}
+                  onOpenTopoSource={() => {
+                    setSourceDrawerMode('topo');
+                    setSourceDrawerOpen(true);
+                  }}
+                  onOpenCustomSource={handleOpenCustomSource}
+                  onSelectNode={(node) => setSelectedNode(node)}
+                />
+              )}
             </>
           )}
 
@@ -852,18 +1009,25 @@ export function App() {
             />
           )}
 
-          <GuidedTourCard
+          <GuideSpotlight
+            open={guideOpen}
+            activeTab={activeTab}
+            step={currentGuideStep}
+            containerRef={modARef}
+          />
+
+          <GuidedTourDeck
             open={guideOpen}
             arch={arch}
-            step={currentGuideStep}
-            totalSteps={GUIDE_STEPS.length}
-            verifiedCount={guideVerifiedCount}
-            outcome={archGuideOutcomes[currentGuideStep.id]}
+            stepIndex={guideStepIdx}
+            outcomes={archGuideOutcomes}
+            runningPhase={runningGuidePhase}
             running={runningGuideStepId === currentGuideStep.id}
             ready={Boolean(snapshot?.ready)}
             busy={Boolean(snapshot?.busy)}
-            onPrev={() => navigateToGuideStep(guideStepIdx - 1, true)}
-            onNext={() => navigateToGuideStep(guideStepIdx + 1, true)}
+            slowMotion={slowMotion}
+            onSelectStep={navigateToGuideStep}
+            onToggleSlowMotion={handleToggleSlowMotion}
             onRunStep={() => void handleRunGuideStep()}
             onOpenSource={() =>
               handleOpenCustomSource(
@@ -871,7 +1035,7 @@ export function App() {
                 currentGuideStep.sources(arch)
               )
             }
-            onClose={() => setGuideOpen(false)}
+            onSkip={handleSkipGuide}
           />
 
           <SourceDrawer
@@ -888,25 +1052,10 @@ export function App() {
           arch={arch}
           wsConnected={wsConnected}
           onUserStdin={(data) => wsRef.current?.send({ type: 'stdin', data })}
-          onQuickMountAll={() => void handleQuickMountAll()}
-          onQuickFsck={() => void handleQuickFsck()}
-          onQuickSvcRecover={() => void handleQuickSvcRecover()}
-          onCtrlP={() => wsRef.current?.send({ type: 'ctrl_p' })}
+          onQuickAction={(action) => void handleQuickTerminalAction(action)}
           onReset={() => void handleReset()}
         />
       </main>
-
-      <GuidedTourBar
-        open={guideOpen}
-        stepIndex={guideStepIdx}
-        outcomes={archGuideOutcomes}
-        runningStepId={runningGuideStepId}
-        ready={Boolean(snapshot?.ready)}
-        busy={Boolean(snapshot?.busy)}
-        onToggleOpen={handleToggleGuide}
-        onSelectStep={navigateToGuideStep}
-        onRunCurrent={() => void handleRunGuideStep()}
-      />
     </div>
   );
 }

@@ -152,7 +152,7 @@ export function BenchmarkView({
 
       <div className="panel-scroll">
         {/* Top Live TCB Summary (read directly from src/kernel and build/<arch>/kernel/kernel ELF) */}
-        <div className="tcb-summary-grid">
+        <div className="tcb-summary-grid" data-guide-target="tcb-live-grid">
           <div className="metric-tile" title={sourceTooltip}>
             <span className="metric-label">纯内核源码 (src/kernel)</span>
             <span className="metric-main">

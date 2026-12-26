@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Self-paced 8-step Interactive Guided Tour curriculum and live QEMU action runner.
-// Zero audio / zero auto-advance timers: users read friendly explanations + SVG schematics
-// at their own pace and trigger real QEMU verification on demand.
+// Self-paced 8-step Architectural Walkthrough & live QEMU demonstration runner.
+// Peer-to-peer systems engineering briefing tone with optional slow-motion visual pacing
+// (never alters genuine QEMU wallMs / recoveryMs / tick measurements).
 
 import {
   ARCH_PROFILES,
@@ -23,6 +23,16 @@ import { consoleApi } from '../lib/api';
 
 export type GuideTab = 'topology' | 'volumes' | 'benchmark' | 'ipc_lab';
 
+export type GuideSpotlightTargetId =
+  | 'topo-dag'
+  | 'topo-fs-tier'
+  | 'topo-ext2d'
+  | 'topo-dma-zone'
+  | 'topo-init-vfsd'
+  | 'ipc-lab-cards'
+  | 'tcb-live-grid'
+  | 'topo-avalanche-zone';
+
 export type GuideDiagramId =
   | 'dag_topo'
   | 'badge_volumes'
@@ -41,12 +51,12 @@ export interface GuideStep {
   badge: string;
   view: GuideTab;
   focusNode: SelectableNodeId;
-  focusCue: string;
+  spotlightTarget: GuideSpotlightTargetId;
+  spotlightLabel: string;
   diagramId: GuideDiagramId;
   diagramCaption: string;
   summary: string;
   keyPoints: Array<{ label: string; text: string }>;
-  tip: string;
   actionLabel: string;
   actionHint: string;
   requiresCleanServices?: boolean;
@@ -62,6 +72,7 @@ export interface GuideHostCallbacks {
   onKernelMetrics: (metrics: KernelMetrics) => void;
   onOpenSources: (title: string, links: SourceLink[]) => void;
   onToast: (level: 'info' | 'success' | 'warn' | 'error', text: string) => void;
+  onPhase?: (label: string) => void;
 }
 
 export interface GuideActionOutcome {
@@ -70,33 +81,40 @@ export interface GuideActionOutcome {
   at: number;
 }
 
+const SLOW_PHASE_BEAT_MS = 1100;
+
+function pauseIfSlow(isSlow: () => boolean): Promise<void> {
+  if (!isSlow()) return Promise.resolve();
+  return new Promise((resolve) => window.setTimeout(resolve, SLOW_PHASE_BEAT_MS));
+}
+
 export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_01_dag',
     index: 1,
-    shortTitle: '四层拓扑与防死锁',
-    title: '为什么把驱动和文件系统迁出内核？',
-    badge: '架构总览',
+    shortTitle: '四层 DAG 与防死锁',
+    title: '四层用户态 DAG 隔离与 EIPC_TOPO 单向截断',
+    badge: '架构边界',
     view: 'topology',
     focusNode: 'vfsd',
-    focusCue: '观察上方 4 层拓扑带、特权边界虚线与右侧 EIPC_TOPO 标尺',
+    spotlightTarget: 'topo-dag',
+    spotlightLabel: '4 层用户态地址空间与 EIPC_TOPO 约束',
     diagramId: 'dag_topo',
-    diagramCaption: '同步调用只能从上往下走，反向/同层调用会被内核直接拦下，异步事件用 CAP_N 向上提醒',
+    diagramCaption: '同步调用严格单向下行，同层/逆向调用在内核态即时截断；硬件事件经 CAP_N 异步上行',
     summary:
-      '传统宏内核把文件系统和外设驱动全塞在内核里，一个驱动崩了整台机器就宕机。HN-xv6 把它们拆成 8 个独立的用户态进程按 4 层排布，内核只保留调度、虚存和纯 IPC 转发。',
+      '全部文件系统与外设驱动已迁出内核，作为 8 个独立用户态进程分布在 4 层 DAG 中；内核仅保留调度、COW 虚存、纯 IPC 传输与默认拒绝设备/中断授权。',
     keyPoints: [
       {
-        label: '4 层单向结构',
-        text: '从上到下依次是 Tier 0（Shell / init）→ Tier 110（vfsd）→ Tier 120（三大文件系统 + 终端）→ Tier 130（块/串口驱动），每一层都在独立地址空间里运行。',
+        label: '内核态无环约束',
+        text: '服务 Tier 由 init 在启动冻结窗一次性锁定，内核强制校验 caller_tier >= recv_tier → EIPC_TOPO (-7)，从机制上根除跨服务循环等待死锁。',
       },
       {
-        label: '根除循环死锁',
-        text: '内核强制检查调用层级（EIPC_TOPO）：只能高层等低层，禁止低层反过来同步等高层；底层有硬件中断或按键到达时，改用非阻塞的 CAP_N 异步通知向上汇报。',
+        label: '异步事件解耦',
+        text: 'UART 中断与终端行就绪通过非阻塞 CAP_N 向上合并唤醒，不构成同步逆向依赖；可执行下方命令观察分层逐跳 IPC 路径。',
       },
     ],
-    tip: '点击拓扑图里任意卡片，底部诊断区还能切到「能力与权限契约」查看 init.c 为它分配的最小权限清单。',
-    actionLabel: '在实机发送一条命令，观察分层逐跳 IPC 路径',
-    actionHint: '执行 echo 并实时点亮分层接力路径',
+    actionLabel: '实机执行命令并观察逐跳 IPC 路径',
+    actionHint: '执行 echo 并沿 Tier 0 → 110 → 120 → 130 → TCB 逐跳示意',
     requiresCleanServices: true,
     sourceTitle: () => 'EIPC_TOPO 单向拓扑截断核心源码',
     sources: () => [TOPO_SOURCE_LINK],
@@ -104,29 +122,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_02_volumes',
     index: 2,
-    shortTitle: '三卷隔离与 Badge',
-    title: '三个文件系统共用一块盘，怎么防止越界乱写？',
-    badge: '分区隔离',
+    shortTitle: '三卷 Badge 隔离',
+    title: '多文件系统共盘与内核盖戳 Badge 分区隔离',
+    badge: '存储隔离',
     view: 'topology',
     focusNode: 'ext2d',
-    focusCue: '观察 vfsd → ext2d / fat32d → virtio_diskd 上的 Badge 标签与逐跳动画',
+    spotlightTarget: 'topo-fs-tier',
+    spotlightLabel: '三卷独立后端与内核不可伪造 Badge',
     diagramId: 'badge_volumes',
-    diagramCaption: '每次请求到达块驱动时，内核自动盖上不可伪造的分区 Badge，彻底锁死各卷扇区范围',
+    diagramCaption: '每次 blk_abi 请求到达块驱动时，由内核附带不可伪造分区 Badge，扇区范围硬裁剪隔离',
     summary:
-      'HN-xv6 同时支持 xv6fs（/）、ext2（/mnt）和 FAT32（/fat，支持长文件名）。三套文件系统分别跑在独立进程里，都不直接碰磁盘硬件，而是通过同一个块驱动 virtio_diskd 读写。',
+      'xv6fs（/）、ext2（/mnt）与 FAT32（/fat，含 LFN）分别运行在独立地址空间并维护 128 块私有 LRU bcache，统一通过单一无缓存块驱动 virtio_diskd 访问底层磁盘。',
     keyPoints: [
       {
-        label: '内核盖戳防伪造',
-        text: 'init 在启动三个文件系统时，分别授予带有固定标识（Badge：XV6 / EXT2 / FAT32）的通信能力；这个标识由内核在 IPC 转发时写入，发送方无法自行篡改。',
+        label: '不可伪造分区身份',
+        text: 'init 为各 FS 后端注入携带固定 Badge（BLK_VOL_XV6 / EXT2 / FAT32）的 CAP_W；Badge 由内核在 IPC 转发阶段盖戳，客户端无法越权读写其他分区。',
       },
       {
-        label: '逐跳接力透明可见',
-        text: '点击下方按钮挂载三卷并把文件从 ext2 复制到 FAT32，可以看到上方拓扑图按 Tier 0 → 110 → 120 → 130 → TCB 逐跳推进并回传。',
+        label: '跨卷联动验证',
+        text: '实机挂载 /mnt 与 /fat，写入校验文件并跨卷复制至 /fat/copy.txt，可配合「0.3× 慢动作」清晰观察同步 IPC 逐跳接力与回传。',
       },
     ],
-    tip: '你也可以随时切到顶部「02 三卷文件系统」像图形文件管理器一样直接浏览、编辑和跨卷复制文件。',
-    actionLabel: '挂载 /mnt 与 /fat，写入校验文件并跨卷复制',
-    actionHint: 'mount 三卷 → 写入 /mnt/proof.txt → 复制到 /fat/copy.txt',
+    actionLabel: '挂载三卷、写入校验文件并跨卷复制',
+    actionHint: 'mount /mnt & /fat → 写 /mnt/proof.txt → 跨卷复制至 /fat/copy.txt',
     requiresCleanServices: true,
     sourceTitle: () => 'virtio_diskd 三卷 Badge 分区隔离源码',
     sources: (arch) => SERVICE_CATALOG.virtio_diskd.sources(arch).slice(1),
@@ -134,28 +152,28 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_03_ext2',
     index: 3,
-    shortTitle: '单服务故障自愈',
-    title: '在线强杀 ext2d：故障如何被关在“隔离舱”里？',
-    badge: '隔离自愈',
+    shortTitle: '单卷故障自愈',
+    title: '单文件系统崩溃隔离、自动重挂与脏位 fsck 自愈',
+    badge: '故障隔离',
     view: 'topology',
     focusNode: 'ext2d',
-    focusCue: '留意 ext2d 卡片的 PID 跳变（橙色徽章）以及右侧实机终端的恢复日志',
+    spotlightTarget: 'topo-ext2d',
+    spotlightLabel: '实机故障注入目标：ext2d (/mnt)',
     diagramId: 'ext2_isolation',
-    diagramCaption: 'ext2d 崩溃后只有 /mnt 短暂受影响，FAT32 照常读写；init 拉起新进程后 vfsd 自动重挂并自愈',
+    diagramCaption: '唯一 CAP_R 关闭即时收口故障，无关卷零中断；init 拉起新 PID 后自动重挂并经 s_state 自愈',
     summary:
-      '微内核最直观的价值就是“坏一个模块，不拖垮全局”。接下来我们直接把管理 /mnt 的 ext2d 进程杀掉，亲眼验证其他磁盘卷零中断，且 /mnt 自己爬起来恢复完好。',
+      '在线强杀 ext2d 后，内核立即撤销其全局唯一 CAP_R 使上层快速获知 EIPC_DEAD，故障半径严格收敛在 /mnt 单卷，根卷与 FAT32 读写全程零中断。',
     keyPoints: [
       {
-        label: '即时隔离，无关卷不受影响',
-        text: 'ext2d 退出瞬间，内核关闭其唯一接收权限（CAP_R），调用方立即收到 EIPC_DEAD，不会死等；此时先读取 /fat/copy.txt 依然秒级成功。',
+        label: '无关卷零中断',
+        text: '强杀 ext2d 后立刻读取 /fat/copy.txt 验证独立进程与缓存隔离效果，随后再回读 /mnt/proof.txt 验证自动恢复闭环。',
       },
       {
-        label: '原位重启 + 脏位自愈',
-        text: 'PID 1（init）感知崩溃后原位拉起新 PID 的 ext2d，并通知 vfsd 自动重挂 /mnt；ext2d 检测到超级块脏位（s_state）后自动跑一遍一致性检查，原文件内容一字不差。',
+        label: '原位重建与一致性修复',
+        text: 'init 监测退出后原位拉起新 PID 的 ext2d 并通知 vfsd 重挂 /mnt，超级块 s_state 脏位自动触发 ext2_fsck 修复，原数据字节级一致。',
       },
     ],
-    tip: '实机验证完成后，不妨看一眼底部节点栏的「Gen 2 · 重启×1」代次变化和实时毫秒耗时。',
-    actionLabel: '实机强杀 ext2d，验证 FAT32 零中断与 /mnt 自动自愈',
+    actionLabel: '实机强杀 ext2d，验证 FAT32 零中断与 /mnt 自愈',
     actionHint: 'kill ext2d → 读 /fat 零中断 → 回读 /mnt 校验字节一致',
     requiresCleanServices: true,
     sourceTitle: () => 'ext2d 自动重挂与恢复源码',
@@ -164,28 +182,28 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_04_dma',
     index: 4,
-    shortTitle: '硬件 DMA 安全静默',
-    title: '没有 IOMMU 时，强杀磁盘驱动为什么不会写坏内存？',
+    shortTitle: '硬件 DMA 静默',
+    title: '无 IOMMU 下的双架构硬件 DMA 静默回读门禁',
     badge: '硬件安全',
     view: 'topology',
     focusNode: 'virtio_diskd',
-    focusCue: '观察 Tier 130 virtio_diskd 与底部内核 TCB 之间的「dvmmap · pmem · DMA 静默」通路',
+    spotlightTarget: 'topo-dma-zone',
+    spotlightLabel: 'Tier 130 块驱动与 HAL DMA 静默边界',
     diagramId: 'dma_quiesce',
-    diagramCaption: '驱动崩溃时内核先关停硬件总线主控并回读确认，再回收固定物理内存页，杜绝野 DMA 写坏新进程',
+    diagramCaption: 'kexit() 先经双架构 HAL 关停设备 DMA 并回读确认，再回收固定 pmem 页，杜绝悬空写内存',
     summary:
-      '磁盘驱动会直接把物理内存地址交给外设做 DMA 传输。如果驱动突然崩溃、内存页被回收分配给别人，而网卡/磁盘还在往旧地址写数据，就会酿成严重的内存破坏。',
+      '在无硬件 IOMMU 的虚拟平台上，用户态块驱动异常退出前必须先确认外设彻底停止 DMA，才能回收其固定物理页（pmem），否则在途写事务会破坏后续进程内存。',
     keyPoints: [
       {
-        label: '先停硬件、再收内存',
-        text: '进程退出进入内核 kexit() 时，双架构 HAL 会先强制停掉硬件 DMA（RV64 写 VirtIO-MMIO Status=0；LA64 清 PCI Bus Master 位）并执行内存屏障回读确认停机。',
+        label: '双架构停机回读确认',
+        text: 'RV64 写 VirtIO-MMIO Status=0 并经 io_fence() 回读确认；LA64 通过 ECAM 清除 PCI_COMMAND_MASTER 位并回读验证，失败则永久隔离该物理页。',
       },
       {
-        label: '静默确认后透明重启',
-        text: '确认硬件彻底安静后，内核才安全释放固定物理页（pmem）和中断授权；init 随后原位拉起新的 virtio_diskd，上层文件系统几乎无感地恢复读写。',
+        label: '三卷透明恢复',
+        text: '资源安全回收后，init 原位重启 virtio_diskd 并经 PING 门控上线，上层三卷文件系统无需重启即可透明恢复块读写。',
       },
     ],
-    tip: '试着切换右上角的 RV64 / LA64 开关，可以直观对比 VirtIO-MMIO 与 VirtIO-PCI Modern 两种硬件静默实现。',
-    actionLabel: '实机强杀 virtio_diskd，验证 DMA 静默与三卷透明恢复',
+    actionLabel: '实机强杀 virtio_diskd，验证 DMA 静默与透明恢复',
     actionHint: 'kill virtio_diskd → HAL DMA 静默回收 → 回读 /mnt/proof.txt',
     requiresCleanServices: true,
     sourceTitle: (arch) => `hal.c (${ARCH_PROFILES[arch].shortLabel}) 硬件 DMA 静默与块驱动源码`,
@@ -194,29 +212,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_05_boundary',
     index: 5,
-    shortTitle: 'PID 1 防杀与跨代重建',
-    title: '如果连监管进程 init 或核心 vfsd 都被强杀会怎样？',
-    badge: '诚实边界',
+    shortTitle: '信任根与跨代重建',
+    title: 'PID 1 监管根防杀边界与 vfsd 单调 Epoch 重建',
+    badge: '恢复边界',
     view: 'topology',
     focusNode: 'vfsd',
-    focusCue: '留意 /boot/init 的「防杀 ✓」状态，以及 vfsd 与 sh 同时换新 PID 的重建闭环',
+    spotlightTarget: 'topo-init-vfsd',
+    spotlightLabel: 'PID 1 硬保护与 vfsd 代次 Epoch 递增',
     diagramId: 'init_vfsd_boundary',
-    diagramCaption: 'PID 1 由内核硬保护拒绝终止；vfsd 是有状态中枢，重启时递增代次 Epoch 让旧会话安全退出并拉起新 Shell',
+    diagramCaption: '内核 kkill() 显式拒绝终止 initproc；vfsd 崩溃时递增 vfs_client_epoch 隔离旧会话并重启 sh',
     summary:
-      '好的工程设计不回避边界：有些服务能无感重启，而另一些则是必须守住的底线。本步同时演示「内核硬拒绝杀 PID 1」与「有状态核心 vfsd 的诚实重建边界」。',
+      '清晰区分无状态可透明恢复服务与有状态核心中枢：PID 1 受内核硬保护不可终止，而维护全局 FD 表的 vfsd 采用“代次递增 + 会话重建 + 孤儿回收”的诚实恢复契约。',
     keyPoints: [
       {
-        label: '监管根 PID 1 不可杀',
-        text: '执行 kill 1 时，内核 kkill() 明确拦截并拒绝终止 /boot/init，保证整套用户态服务永远有“守夜人”兜底。',
+        label: 'PID 1 硬保护',
+        text: '执行 kill 1 时，内核 kkill() 判定 p == initproc 直接返回 -1，确保监管根进程常驻不丢失。',
       },
       {
-        label: 'vfsd 重建与代次隔离',
-        text: '强杀持有全局 FD 表的 vfsd 后，旧 Shell 感知连接断开自然退出；init 自动递增 vfs_client_epoch 重启 vfsd，下层文件系统识别新代次后回收旧孤儿块，再拉起全新 Shell。',
+        label: '单调 Epoch 隔离旧状态',
+        text: '强杀 vfsd 后内核解绑 exec_bind 与 proc_hook，旧 sh 退出；init 递增 vfs_client_epoch 重启 vfsd，各 FS 后端据此回收旧会话孤儿块并拉起新 sh。',
       },
     ],
-    tip: '你可以观察到 vfsd 的重启代次 Gen 递增，这也是底层文件系统识别“上一代会话已作废”的依据。',
-    actionLabel: '先试杀 kill 1（被内核拒绝），再强杀 vfsd 观察重建',
-    actionHint: 'kill 1 (拒绝) → kill vfsd → 递增 Epoch 重启 → 新 sh 上线',
+    actionLabel: '实机验证 kill 1 防杀保护，再强杀 vfsd 观察重建',
+    actionHint: 'kill 1 (拒绝) → kill vfsd → Epoch+1 重启 → 拉起新 sh',
     requiresCleanServices: true,
     sourceTitle: () => 'PID 1 防杀边界与 launch_vfsd 代次递增源码',
     sources: (arch) => [SERVICE_CATALOG.init.sources(arch)[1], SERVICE_CATALOG.vfsd.sources(arch)[3]],
@@ -224,29 +242,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_06_ipc_lab',
     index: 6,
-    shortTitle: 'IPC 攻防与并发实验',
-    title: '亲眼验证 IPC 的安全边界与 AsyncCall 并发提速',
-    badge: 'IPC 实验室',
+    shortTitle: 'IPC 攻防与并发',
+    title: 'IPC 权限边界实机攻防与 AsyncCall 并发管线',
+    badge: '机制实证',
     view: 'ipc_lab',
     focusNode: 'kernel',
-    focusCue: '查看「04 IPC 机制实验」的 5 张实机攻防卡片、耗时对比柱与下方交互泳道图',
+    spotlightTarget: 'ipc-lab-cards',
+    spotlightLabel: '5 项零内核修改 /ipcdemo 实机实验',
     diagramId: 'ipc_lab_mechanisms',
-    diagramCaption: '通过用户态测试程序 /ipcdemo 实机演练：防伪造 Badge、EIPC_TOPO 拦截、临时 Grant 越权防御与 AsyncCall 并发',
+    diagramCaption: '调用现有 syscall 实测 Badge 防伪造、EIPC_TOPO、Grant 越权拦截、AsyncCall 并发与 Pipe 对比',
     summary:
-      '前面看到的隔离机制并不是 PPT 概念，而是由内核 IPC 原语一条条强制执行的。我们用轻量用户态程序 /ipcdemo（零内核改动）在实机跑 5 项攻防与对比实验。',
+      '在零内核改动、零新增 syscall 前提下，通过独立用户态程序 /ipcdemo 实机运行 5 项机制验证，将真实内核返回码、客机 ticks 与宿主机 wallMs 呈现在卡片与泳道图中。',
     keyPoints: [
       {
-        label: '三项安全攻防',
-        text: '实测伪造 Badge 被内核覆写、逆向/同层调用即时返回 EIPC_TOPO (-7)、零拷贝内存授权（Grant）越界/越权写被拒且回复后自动失效（EIPC_DEAD）。',
+        label: '三项隔离攻防',
+        text: '实测伪造 Badge 遭内核覆写、逆向/同层同步调用返回 EIPC_TOPO (-7)、临时 Grant 越权写/越界读被拒及回复后自动撤销（EIPC_DEAD）。',
       },
       {
-        label: '两项性能对比',
-        text: '实测单线程非阻塞并发管线（AsyncCall）相比同步串行的并发加速，以及内核直连 IPC 相比经由 vfsd 转发的 POSIX Pipe 的延迟差异。',
+        label: '两项并发与延迟对比',
+        text: '实测单线程 AsyncCall 并发管线（peak=6、乱序收割、服务崩溃 1:1 EIPC_DEAD）与同步串行差异，以及直连 IPC 与经 vfsd 转发 Pipe 的 2000 轮往返对比。',
       },
     ],
-    tip: '跑完实验后，点击 5 张卡片里的任意一张，就能切换查看对应机制的实时 PID 泳道图与内核源码。',
-    actionLabel: '在实机运行全部 5 项 IPC 机制攻防与对比实验',
-    actionHint: '执行 ipcdemo all（约 2–4 秒，实时渲染卡片与泳道图）',
+    actionLabel: '实机运行全部 5 项 IPC 机制实验',
+    actionHint: '执行 ipcdemo all 并实时填充卡片、耗时柱与 PID 泳道图',
     requiresCleanServices: true,
     sourceTitle: () => 'ipcdemo.c 与内核 AsyncCall 源码',
     sources: () => IPC_LAB_CATALOG.async.sources,
@@ -254,29 +272,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_07_benchmark',
     index: 7,
-    shortTitle: '实时体量与性能对比',
-    title: '拆成微内核之后，代码更干净了，性能反而更慢吗？',
-    badge: '量化证据',
+    shortTitle: '实读体量与基准',
+    title: '磁盘动态实读 ELF/LOC 与双架构性能对比',
+    badge: '量化实证',
     view: 'benchmark',
     focusNode: 'kernel',
-    focusCue: '查看顶部动态实读的 ELF/LOC 卡片，以及 ext2 对比条上叠加的橙色实机标记',
+    spotlightTarget: 'tcb-live-grid',
+    spotlightLabel: '实时解析磁盘 ELF .text/.symtab 与源码 LOC',
     diagramId: 'benchmark_tcb',
-    diagramCaption: '实时解析磁盘内核 ELF 验证 8/8 符号门禁清零，并实测 vfsbench 叠加展示微内核端到端性能优势',
+    diagramCaption: '零静态伪造数据：直接解析 build/*/kernel/kernel ELF64 与 src/kernel，并实测 vfsbench 叠加对比',
     summary:
-      '很多人担心微内核跨进程 IPC 会拖慢速度。借助 COW 虚存、本地核 IPC 直移交、三卷独立 128 块缓存与 16 KiB 批量 I/O，HN-xv6 在双架构实测中端到端性能反而领先重构前宏内核基线 2.3×–5.5×。',
+      '顶部体量卡实时扫描当前仓库 src/kernel 源码行数并解析双架构内核 ELF64 .text 与 8 类禁用符号门禁；结合 COW、本地核 IPC 直移交与独立 128b bcache，端到端吞吐领先宏内核基线 2.3×–5.5×。',
     keyPoints: [
       {
-        label: '拒绝静态假数，动态实读磁盘',
-        text: '上方 4 块体量卡直接从当前仓库 src/kernel 与已编译内核 ELF 实读 .text 字节数、源码行数与 8 类禁用符号门禁，随代码变化实时更新。',
+        label: '零过时静态数字',
+        text: '服务端直接解析 ELF64 节表与 .symtab/.strtab，与 check_repo.py 8 项规则 1:1 对齐；重编内核后点「↻ 实读 ELF/LOC」立即同步。',
       },
       {
-        label: '实机跑分当场验真',
-        text: '点击下方按钮在当前 QEMU 实机执行 ext2 顺序读写基准（vfsbench），实测成绩会以醒目的橙色标线直接叠加在对比图上。',
+        label: '实机 vfsbench 叠加对照',
+        text: '运行 ext2 顺序读写基准（3 × 256 KiB）后，本次实机壁钟耗时与 ticks 会以橙色标线直接叠加至与 c4efc2f 宏内核基线的对比条上。',
       },
     ],
-    tip: '下方还内置了 ipctest / svcrecovertest / fscktest / dvmmap+pmem 四项硬核不变量测试，随时可以一键验真。',
-    actionLabel: '在当前实机运行 ext2 性能基准 vfsbench 并刷新 ELF 实读',
-    actionHint: '执行 vfsbench /mnt/b.tmp 3 256（约 2–4 秒）',
+    actionLabel: '运行实机 ext2 vfsbench 并刷新 ELF/LOC 实读',
+    actionHint: '执行 vfsbench /mnt/b.tmp 3 256 并同步刷新磁盘 ELF 指标',
     requiresCleanServices: true,
     sourceTitle: () => 'AsyncCall 与双架构性能关键路径源码',
     sources: (arch) => [SERVICE_CATALOG.vfsd.sources(arch)[1], TOPO_SOURCE_LINK],
@@ -284,29 +302,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_08_avalanche',
     index: 8,
-    shortTitle: '全员雪崩与自由探索',
-    title: '终极压力测试：一条命令同时干掉全部 7 个服务！',
-    badge: '极限挑战',
+    shortTitle: '全员雪崩与熔断',
+    title: '7 服务全员雪崩按层重建与 5 秒窗崩溃熔断',
+    badge: '极限压测',
     view: 'topology',
     focusNode: 'init',
-    focusCue: '观察右侧终端一条 kill 杀光 7 个服务后，init 按依赖层级全员自动重建',
+    spotlightTarget: 'topo-avalanche-zone',
+    spotlightLabel: '7 个用户态守护服务（仅留内核与 PID 1 幸存）',
     diagramId: 'avalanche_fuse',
-    diagramCaption: '7 个守护服务同时清零，仅剩内核与 PID 1；init 按底层驱动 → 文件系统 → VFS → Shell 顺序自动拉起全栈',
+    diagramCaption: '一条 kill 同时终止全部 7 个守护服务，init 依依赖拓扑由底向上全员拉起；连崩超限则单点熔断隔离',
     summary:
-      '前面都是单个服务故障——如果最极端的情况发生，7 个用户态核心服务在同一瞬间全部崩溃，系统还能救回来吗？点击下方按钮亲眼见证“雪崩全员自愈”。',
+      '验证最极端故障场景：一条命令同时强杀全部 7 个用户态常驻服务，仅保留内核 TCB 与 PID 1；同时支持单服务 5 秒窗连崩超 5 次自动熔断关闭端点，避免死循环拖垮系统。',
     keyPoints: [
       {
-        label: '只留内核和 PID 1，全栈自动复活',
-        text: 'init 会严格检查依赖顺序：先拉起底层串口与块驱动，再拉起三大文件系统和终端行规程，最后重启 vfsd 并重新给出可用的 Shell 提示符。',
+        label: '按依赖层自底向上全栈重建',
+        text: 'init 依次恢复 Tier 130（uartd / virtio_diskd）→ Tier 120（三卷 FS / consoled）→ Tier 110（vfsd），随后重建交互 Shell，期间仅消耗数百毫秒。',
       },
       {
-        label: '接下来完全交给你自由探索',
-        text: '你还可以任选 ext2d / fat32d 点击「连杀测试崩溃熔断」体验 5 秒窗防死循环保护，点「</> 源码」核对每一行实现，或直接在右侧终端敲任何命令！',
+        label: '自由验证入口',
+        text: '完成导览后可点击任意拓扑节点进行单点 kill、5 秒连杀熔断实验、核对「能力与权限契约」与源码，或在右侧实时终端自由键入命令。',
       },
     ],
-    tip: '如果做熔断实验把终端或全部服务玩坏了，随时点右下角「RESET」，0.3 秒内就能冷重启出一个干净副本。',
-    actionLabel: '实机触发「全服务雪崩自愈」（一条命令杀全部 7 服务）',
-    actionHint: '同时 kill 全部 7 个用户态服务 → 见证 init 全员重建',
+    actionLabel: '实机触发全服务雪崩自愈（一条命令杀全 7 服务）',
+    actionHint: '同时 kill 全部 7 个守护服务 → 观察 init 全员换新 PID 重建',
     requiresCleanServices: true,
     sourceTitle: () => 'init.c 监管重建与崩溃熔断主循环源码',
     sources: (arch) => SERVICE_CATALOG.init.sources(arch),
@@ -316,19 +334,24 @@ export const GUIDE_STEPS: GuideStep[] = [
 export async function executeGuideStepAction(
   stepId: string,
   arch: Arch,
-  host: GuideHostCallbacks
+  host: GuideHostCallbacks,
+  opts?: { isSlowMotion?: () => boolean }
 ): Promise<GuideActionOutcome> {
+  const isSlow = opts?.isSlowMotion ?? (() => false);
+  const phase = (label: string) => host.onPhase?.(label);
+
   switch (stepId) {
     case 'step_01_dag': {
       host.setActiveTab('topology');
       host.setSelectedNode('vfsd');
+      phase('发送实机命令并播放分层 IPC 路径…');
       const { result, snapshot } = await consoleApi.execCommand('echo HN-XV6_MICROKERNEL_READY');
       const alive = Object.values(snapshot.services).filter(
         (s) => s.status === 'healthy' || s.status === 'protected'
       ).length;
       return {
         ok: true,
-        summary: `实机响应完成 (${result.wallMs} ms) · ${ARCH_PROFILES[arch].shortLabel} 当前 ${alive}/8 核心服务在线 · 顶部已播放分层逐跳 IPC 路径`,
+        summary: `实机响应完成 (${result.wallMs} ms) · ${ARCH_PROFILES[arch].shortLabel} 当前 ${alive}/8 核心服务在线 · 已触发分层逐跳 IPC 路径`,
         at: Date.now(),
       };
     }
@@ -336,16 +359,21 @@ export async function executeGuideStepAction(
     case 'step_02_volumes': {
       host.setActiveTab('topology');
       host.setSelectedNode('ext2d');
+      phase('[1/3] 挂载 /mnt (ext2) 与 /fat (FAT32)…');
       const m = await consoleApi.mountAll();
       if (!m.result.ext2 || !m.result.fat32) {
         throw new Error('挂载 /mnt 或 /fat 失败，请先点击 RESET 恢复干净副本');
       }
+      await pauseIfSlow(isSlow);
+      phase('[2/3] 写入校验文件 /mnt/proof.txt…');
       await consoleApi.writeFile('/mnt/proof.txt', 'badge-isolation-ok\n');
+      await pauseIfSlow(isSlow);
+      phase('[3/3] 跨卷复制到 /fat/copy.txt 并回读校验…');
       await consoleApi.copyFile('/mnt/proof.txt', '/fat/copy.txt');
       const back = await consoleApi.readFile('/fat/copy.txt');
       return {
         ok: back.content.trim() === 'badge-isolation-ok',
-        summary: `三卷已挂载 · 已写入 /mnt/proof.txt 并跨卷复制至 /fat/copy.txt（回读校验 ${back.content.length} B 一致）`,
+        summary: `三卷已就绪 · 已写入 /mnt/proof.txt 并跨卷复制至 /fat/copy.txt（回读校验 ${back.content.length} B 一致）`,
         at: Date.now(),
       };
     }
@@ -353,17 +381,27 @@ export async function executeGuideStepAction(
     case 'step_03_ext2': {
       host.setActiveTab('topology');
       host.setSelectedNode('ext2d');
+      phase('[1/4] 准备三卷测试文件…');
       const m = await consoleApi.mountAll();
       if (!m.result.ext2 || !m.result.fat32) {
         throw new Error('挂载 /mnt 或 /fat 失败，请先点击 RESET 恢复干净副本');
       }
       await consoleApi.writeFile('/mnt/proof.txt', 'ext2-heal-proof-ok\n');
       await consoleApi.copyFile('/mnt/proof.txt', '/fat/copy.txt');
+      await pauseIfSlow(isSlow);
+
+      phase('[2/4] 实机强杀 ext2d…');
       const { result: killRes } = await consoleApi.killService('ext2d');
       if (killRes.outcome !== 'restarted') {
         throw new Error(killRes.message);
       }
+      await pauseIfSlow(isSlow);
+
+      phase('[3/4] 读取 /fat/copy.txt 验证无关卷零中断…');
       const fatRead = await consoleApi.readFile('/fat/copy.txt');
+      await pauseIfSlow(isSlow);
+
+      phase('[4/4] 回读 /mnt/proof.txt 验证自动重挂与脏位自愈…');
       const ext2Read = await consoleApi.readFile('/mnt/proof.txt');
       const matched =
         fatRead.content.trim() === 'ext2-heal-proof-ok' &&
@@ -380,15 +418,22 @@ export async function executeGuideStepAction(
     case 'step_04_dma': {
       host.setActiveTab('topology');
       host.setSelectedNode('virtio_diskd');
+      phase('[1/3] 挂载 /mnt 并写入验证文件…');
       const m = await consoleApi.mountAll();
       if (!m.result.ext2) {
         throw new Error('挂载 /mnt 失败，请先点击 RESET 恢复干净副本');
       }
       await consoleApi.writeFile('/mnt/proof.txt', 'dma-quiesce-ok\n');
+      await pauseIfSlow(isSlow);
+
+      phase('[2/3] 强杀 virtio_diskd 触发 HAL 硬件 DMA 静默…');
       const { result: killRes } = await consoleApi.killService('virtio_diskd');
       if (killRes.outcome !== 'restarted') {
         throw new Error(killRes.message);
       }
+      await pauseIfSlow(isSlow);
+
+      phase('[3/3] 透明回读 /mnt/proof.txt 校验完整性…');
       const readBack = await consoleApi.readFile('/mnt/proof.txt');
       return {
         ok: readBack.content.trim() === 'dma-quiesce-ok',
@@ -404,12 +449,19 @@ export async function executeGuideStepAction(
     case 'step_05_boundary': {
       host.setActiveTab('topology');
       host.setSelectedNode('init');
+      phase('[1/3] 尝试 kill 1 验证内核 kkill() 硬保护…');
       const { result: initRes } = await consoleApi.killService('init');
+      await pauseIfSlow(isSlow);
+
       host.setSelectedNode('vfsd');
+      phase('[2/3] 强杀 vfsd 触发单调 Epoch 递增与新 sh 重建…');
       const { result: vfsRes, snapshot } = await consoleApi.killService('vfsd');
       if (vfsRes.outcome !== 'restarted') {
         throw new Error(vfsRes.message);
       }
+      await pauseIfSlow(isSlow);
+
+      phase('[3/3] 在新 Shell 会话执行校验命令…');
       await consoleApi.execCommand('echo NEW_SH_SESSION_READY');
       return {
         ok: initRes.outcome === 'protected' && vfsRes.outcome === 'restarted',
@@ -424,6 +476,7 @@ export async function executeGuideStepAction(
 
     case 'step_06_ipc_lab': {
       host.setActiveTab('ipc_lab');
+      phase('实机运行 ipcdemo all (5 项攻防与对比)…');
       const { results } = await consoleApi.runIpcLab('all');
       host.onIpcLabResults(results);
       const passed = results.filter((r) => r.passed).length;
@@ -437,6 +490,7 @@ export async function executeGuideStepAction(
 
     case 'step_07_benchmark': {
       host.setActiveTab('benchmark');
+      phase('实机执行 ext2 vfsbench 并刷新 ELF/LOC 指标…');
       const [{ kernelMetrics }, { results }] = await Promise.all([
         consoleApi.getMetrics(),
         consoleApi.runBench('ext2'),
@@ -463,6 +517,7 @@ export async function executeGuideStepAction(
     case 'step_08_avalanche': {
       host.setActiveTab('topology');
       host.setSelectedNode('init');
+      phase('一条 kill 同时终止全部 7 个守护服务，等待 init 全员重建…');
       const { result } = await consoleApi.avalancheKillAll();
       return {
         ok: result.recoveredCount === result.killedCount,

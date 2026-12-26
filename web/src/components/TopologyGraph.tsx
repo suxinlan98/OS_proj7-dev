@@ -27,11 +27,14 @@ interface TopologyGraphProps {
   activePulses: PulseEvent[];
   latestRelayPulse: PulseEvent | null;
   latestRelayReceivedAt: number | null;
+  slowMotion: boolean;
+  onToggleSlowMotion: () => void;
   onSelectNode: (node: SelectableNodeId) => void;
   onOpenTopoSource: () => void;
 }
 
-const HOP_DURATION_MS = 250;
+const HOP_DURATION_MS = 280;
+const HOP_DURATION_SLOW_MS = 900;
 
 const EDGE_PATHS: Record<string, string> = {
   'sh-vfsd': 'M 366 78 L 366 125',
@@ -202,6 +205,8 @@ export function TopologyGraph({
   activePulses,
   latestRelayPulse,
   latestRelayReceivedAt,
+  slowMotion,
+  onToggleSlowMotion,
   onSelectNode,
   onOpenTopoSource,
 }: TopologyGraphProps) {
@@ -214,6 +219,9 @@ export function TopologyGraph({
     running: boolean;
   } | null>(null);
   const rafRef = useRef<number | null>(null);
+  const slowMotionRef = useRef(slowMotion);
+  slowMotionRef.current = slowMotion;
+  const lastPlayedKeyRef = useRef<string | null>(null);
 
   const profile = ARCH_PROFILES[arch];
   const highlightedEdges = useMemo(
@@ -234,11 +242,15 @@ export function TopologyGraph({
       return;
     }
 
+    const playKey = `${latestRelayPulse.id}:${replayNonce}`;
     // Compare against client-side receipt clock (immune to host/browser clock skew)
-    // so navigating back to View 01 never replays old pulses unexpectedly.
+    // and track played keys so navigating back to View 01 or toggling 0.3x while idle
+    // never replays stale pulses unexpectedly.
     const refTs = latestRelayReceivedAt ?? Date.now();
     const isFresh = Date.now() - refTs < 3000;
-    if (!isFresh && replayNonce === 0) {
+    const isExplicitReplay =
+      replayNonce > 0 && lastPlayedKeyRef.current !== playKey;
+    if (!isFresh && !isExplicitReplay) {
       setRelayAnim({
         pulseId: latestRelayPulse.id,
         hopIndex: hops.length - 1,
@@ -247,18 +259,32 @@ export function TopologyGraph({
       });
       return;
     }
+    lastPlayedKeyRef.current = playKey;
 
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const perHopMs = reducedMotion ? 160 : HOP_DURATION_MS;
-    const totalMs = hops.length * perHopMs;
-    const startTs = performance.now();
     const pulseId = latestRelayPulse.id;
+    let lastTs = performance.now();
+    let hopIndex = 0;
+    let hopProgress = 0;
 
     const tick = (now: number) => {
-      const elapsed = now - startTs;
-      if (elapsed >= totalMs) {
+      const dt = Math.max(0, Math.min(120, now - lastTs));
+      lastTs = now;
+      const perHopMs = reducedMotion
+        ? slowMotionRef.current
+          ? 450
+          : 160
+        : slowMotionRef.current
+          ? HOP_DURATION_SLOW_MS
+          : HOP_DURATION_MS;
+      hopProgress += dt / perHopMs;
+      while (hopProgress >= 1 && hopIndex < hops.length) {
+        hopProgress -= 1;
+        hopIndex += 1;
+      }
+      if (hopIndex >= hops.length) {
         setRelayAnim({
           pulseId,
           hopIndex: hops.length - 1,
@@ -268,17 +294,21 @@ export function TopologyGraph({
         rafRef.current = null;
         return;
       }
-      const hopIndex = Math.min(hops.length - 1, Math.floor(elapsed / perHopMs));
-      const progress = (elapsed - hopIndex * perHopMs) / perHopMs;
       setRelayAnim({
         pulseId,
         hopIndex,
-        progress: reducedMotion ? 0.5 : progress,
+        progress: reducedMotion ? 0.5 : hopProgress,
         running: true,
       });
       rafRef.current = window.requestAnimationFrame(tick);
     };
 
+    setRelayAnim({
+      pulseId,
+      hopIndex: 0,
+      progress: reducedMotion ? 0.5 : 0,
+      running: true,
+    });
     rafRef.current = window.requestAnimationFrame(tick);
     return () => {
       if (rafRef.current !== null) {
@@ -501,12 +531,26 @@ export function TopologyGraph({
             </span>
           </div>
         )}
-        <span
-          className="relay-disclaimer"
-          title="由真实 QEMU 命令触发的微内核分层架构调用路径示意，展示所经协议层与隔离边界；不虚构微秒延迟或假抓包数据。"
-        >
-          架构路径示意 · 非抓包
-        </span>
+        <div className="relay-strip-right">
+          <button
+            type="button"
+            className={`relay-slow-chip ${slowMotion ? 'active' : ''}`}
+            onClick={onToggleSlowMotion}
+            title={
+              slowMotion
+                ? '当前为 0.3× 慢动作（每跳 900 ms，点击恢复 1× 标准速度）'
+                : '切换 0.3× 慢动作逐跳观察 IPC 协议与隔离边界（不影响实机真实耗时）'
+            }
+          >
+            {slowMotion ? '0.3× 慢动作' : '1× 动画'}
+          </button>
+          <span
+            className="relay-disclaimer"
+            title="由真实 QEMU 命令触发的微内核分层架构调用路径示意，展示所经协议层与隔离边界；不虚构微秒延迟或假抓包数据。"
+          >
+            架构路径示意 · 非抓包
+          </span>
+        </div>
       </div>
 
       <div className="topology-stage">
@@ -1565,6 +1609,15 @@ export function TopologyGraph({
                 </g>
               );
             })()}
+          </g>
+          {/* Transparent SVG bounding anchors for GuideSpotlight target tracking */}
+          <g pointerEvents="none">
+            <rect data-guide-target="topo-dag" x={46} y={10} width={864} height={416} fill="transparent" />
+            <rect data-guide-target="topo-fs-tier" x={136} y={230} width={548} height={110} fill="transparent" />
+            <rect data-guide-target="topo-ext2d" x={322} y={232} width={176} height={70} fill="transparent" />
+            <rect data-guide-target="topo-dma-zone" x={136} y={350} width={550} height={178} fill="transparent" />
+            <rect data-guide-target="topo-init-vfsd" x={138} y={18} width={730} height={168} fill="transparent" />
+            <rect data-guide-target="topo-avalanche-zone" x={136} y={122} width={734} height={304} fill="transparent" />
           </g>
         </svg>
       </div>

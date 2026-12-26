@@ -1,93 +1,257 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Self-paced Interactive Illustrated Guided Tour (Floating/Docked Callout Card + Bottom Stepper Bar).
-// Replaces audio TTS theater with friendly Chinese text, bespoke SVG schematics, source jumps,
-// and user-triggered live QEMU verification.
+// Proactive, self-paced Architectural Walkthrough Deck (in-flow inside MOD.A, zero diagram overlap)
+// + live animated GuideSpotlight ring tracking exact SVG/DOM [data-guide-target] regions.
 
+import { useEffect, useState, type RefObject } from 'react';
 import type { Arch } from '../../shared/protocol';
 import {
   GUIDE_STEPS,
   type GuideActionOutcome,
   type GuideStep,
+  type GuideTab,
 } from '../scenarios/guide';
 import { GuideDiagram } from './GuideDiagram';
 
-interface GuidedTourCardProps {
+interface SpotlightRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  beaconPos: 'above-left' | 'above-right' | 'straddle-right';
+}
+
+interface GuideSpotlightProps {
+  open: boolean;
+  activeTab: GuideTab;
+  step: GuideStep;
+  containerRef: RefObject<HTMLElement | null>;
+}
+
+/**
+ * Tracks `[data-guide-target="<step.spotlightTarget>"]` inside `.mod-a` and renders
+ * a non-blocking (`pointer-events: none`) pulsing Braun-orange focus ring + beacon pill.
+ */
+export function GuideSpotlight({
+  open,
+  activeTab,
+  step,
+  containerRef,
+}: GuideSpotlightProps) {
+  const [rect, setRect] = useState<SpotlightRect | null>(null);
+
+  useEffect(() => {
+    if (!open || activeTab !== step.view) {
+      setRect(null);
+      return;
+    }
+
+    const container = containerRef.current;
+    if (!container) return;
+
+    const pad = 4;
+    let rafId: number | null = null;
+
+    const measure = () => {
+      const target = container.querySelector(
+        `[data-guide-target="${step.spotlightTarget}"]`
+      );
+      if (!target) {
+        setRect(null);
+        return;
+      }
+      const cBox = container.getBoundingClientRect();
+      const tBox = target.getBoundingClientRect();
+      if (tBox.width < 4 || tBox.height < 4) {
+        setRect(null);
+        return;
+      }
+
+      // Clamp inside the upper canvas area above the in-flow deck so the ring never spills over it
+      const deckEl = container.querySelector('.guide-deck');
+      const maxBottom = deckEl
+        ? Math.max(80, deckEl.getBoundingClientRect().top - cBox.top - 4)
+        : cBox.height - 4;
+
+      const rawLeft = tBox.left - cBox.left - pad;
+      const rawTop = tBox.top - cBox.top - pad;
+      const left = Math.max(4, Math.min(cBox.width - 24, rawLeft));
+      const top = Math.max(40, Math.min(maxBottom - 24, rawTop));
+      const width = Math.max(
+        20,
+        Math.min(cBox.width - left - 4, tBox.width + pad * 2 - (left - rawLeft))
+      );
+      const height = Math.max(
+        20,
+        Math.min(maxBottom - top, tBox.height + pad * 2 - (top - rawTop))
+      );
+
+      const nearRight = left > cBox.width - 270;
+      const beaconPos: SpotlightRect['beaconPos'] =
+        top < 96 ? 'straddle-right' : nearRight ? 'above-right' : 'above-left';
+      setRect({ left, top, width, height, beaconPos });
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
+    scheduleMeasure();
+    const settleTimer = window.setTimeout(scheduleMeasure, 90);
+
+    const ro = new ResizeObserver(scheduleMeasure);
+    ro.observe(container);
+    const targetEl = container.querySelector(
+      `[data-guide-target="${step.spotlightTarget}"]`
+    );
+    if (targetEl) ro.observe(targetEl);
+
+    window.addEventListener('resize', scheduleMeasure);
+    container.addEventListener('scroll', scheduleMeasure, true);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
+      ro.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
+      container.removeEventListener('scroll', scheduleMeasure, true);
+    };
+  }, [open, activeTab, step.id, step.view, step.spotlightTarget, containerRef]);
+
+  if (!open || activeTab !== step.view || !rect) return null;
+
+  return (
+    <div className="guide-spotlight-layer" aria-hidden="true">
+      <div
+        className="guide-spotlight-ring"
+        style={{
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        }}
+      >
+        <div className={`guide-spotlight-beacon ${rect.beaconPos}`}>
+          <span className="guide-beacon-dot" />
+          <span>
+            0{step.index} · {step.spotlightLabel}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface GuidedTourDeckProps {
   open: boolean;
   arch: Arch;
-  step: GuideStep;
-  totalSteps: number;
-  verifiedCount: number;
-  outcome?: GuideActionOutcome;
+  stepIndex: number;
+  outcomes: Partial<Record<string, GuideActionOutcome>>;
+  runningPhase: string | null;
   running: boolean;
   ready: boolean;
   busy: boolean;
-  onPrev: () => void;
-  onNext: () => void;
+  slowMotion: boolean;
+  onSelectStep: (idx: number) => void;
+  onToggleSlowMotion: () => void;
   onRunStep: () => void;
   onOpenSource: () => void;
-  onClose: () => void;
+  onSkip: () => void;
 }
 
-export function GuidedTourCard({
+/**
+ * In-flow Architectural Walkthrough Deck docked naturally at the bottom of MOD.A
+ * (replaces NodeDeck while active so 100% of all 4 topology tiers & views remain unobstructed).
+ */
+export function GuidedTourDeck({
   open,
   arch,
-  step,
-  totalSteps,
-  verifiedCount,
-  outcome,
+  stepIndex,
+  outcomes,
+  runningPhase,
   running,
   ready,
   busy,
-  onPrev,
-  onNext,
+  slowMotion,
+  onSelectStep,
+  onToggleSlowMotion,
   onRunStep,
   onOpenSource,
-  onClose,
-}: GuidedTourCardProps) {
+  onSkip,
+}: GuidedTourDeckProps) {
   if (!open) return null;
 
-  const isFirst = step.index === 1;
-  const isLast = step.index === totalSteps;
+  const step = GUIDE_STEPS[stepIndex] ?? GUIDE_STEPS[0];
+  const outcome = outcomes[step.id];
+  const totalSteps = GUIDE_STEPS.length;
+  const isFirst = stepIndex === 0;
+  const isLast = stepIndex === totalSteps - 1;
+  const progressPct = Math.round(((stepIndex + 1) / totalSteps) * 100);
+  const verifiedCount = GUIDE_STEPS.filter((s) => outcomes[s.id]?.ok).length;
 
   return (
-    <aside
-      className="guide-callout"
-      role="region"
-      aria-label={`交互图文导览：步骤 ${step.index}/${totalSteps}`}
+    <section
+      className="guide-deck"
+      aria-label={`架构导览：第 ${step.index} / ${totalSteps} 项`}
     >
-      <div className="guide-callout-head">
-        <div className="guide-callout-title-row">
-          <span className="guide-step-badge">
-            STEP 0{step.index} / 0{totalSteps}
-          </span>
+      <div className="guide-progress-rail" aria-hidden="true">
+        <div className="guide-progress-fill" style={{ width: `${progressPct}%` }} />
+      </div>
+
+      {/* Header: Stepper + Title + Source + Skip */}
+      <div className="guide-deck-head">
+        <div className="guide-deck-head-left">
+          <span className="guide-step-badge">架构导览</span>
+          <div className="guide-stepper" role="tablist" aria-label="架构导览步骤">
+            {GUIDE_STEPS.map((s, idx) => {
+              const done = Boolean(outcomes[s.id]?.ok);
+              const active = idx === stepIndex;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`guide-step-pill ${active ? 'active' : ''} ${done ? 'done' : ''}`}
+                  title={`0${s.index} · ${s.shortTitle}${done ? '（已实机验证）' : ''}`}
+                  onClick={() => onSelectStep(idx)}
+                >
+                  {done && !active ? '✓' : s.index}
+                </button>
+              );
+            })}
+          </div>
           <span className="guide-cat-pill">{step.badge}</span>
           <h3 className="guide-callout-title">{step.title}</h3>
         </div>
+
         <div className="guide-head-actions">
           <button
             type="button"
             className="chip-btn"
             onClick={onOpenSource}
-            title="打开右侧源码抽屉核对本步对应的真实内核/服务实现"
+            title="打开源码抽屉核对本项对应的真实内核/服务实现"
           >
-            &lt;/&gt; 看对应源码
+            &lt;/&gt; 源码
           </button>
           <button
             type="button"
-            className="guide-collapse-btn"
-            onClick={onClose}
-            title="收起引导框（进度与实机验证记录会保留在底部导览栏）"
+            className="guide-skip-btn"
+            onClick={onSkip}
+            title="退出架构导览并切回节点诊断与自由验证模式（随时可在顶栏重新打开）"
           >
-            ▾ 收起引导
+            跳过导览 ✕
           </button>
         </div>
       </div>
 
-      <div className="guide-callout-body">
-        {/* Left: Friendly structured explanation */}
+      {/* Body: Concise technical briefing + bespoke SVG schematic */}
+      <div className="guide-deck-body">
         <div className="guide-text-col">
           <p className="guide-summary">{step.summary}</p>
-
           <ul className="guide-points">
             {step.keyPoints.map((pt) => (
               <li key={pt.label}>
@@ -97,25 +261,22 @@ export function GuidedTourCard({
             ))}
           </ul>
 
-          <div className="guide-focus-cue">
-            <span className="guide-cue-tag">👀 观察焦点</span>
-            <span>{step.focusCue}</span>
-          </div>
+          {running && runningPhase && (
+            <div className="guide-phase-banner">
+              <span className="guide-phase-dot" />
+              <span>{runningPhase}</span>
+              {slowMotion && <span className="guide-phase-slow-tag">慢动作观察模式</span>}
+            </div>
+          )}
 
-          <div className="guide-tip">
-            <span className="guide-tip-tag">小贴士</span>
-            <span>{step.tip}</span>
-          </div>
-
-          {outcome && (
+          {!running && outcome && (
             <div className={`guide-outcome ${outcome.ok ? 'ok' : 'warn'}`}>
-              <strong>{outcome.ok ? '✓ 本步实机验证通过' : '⚠ 执行完成（请查看终端）'}：</strong>
+              <strong>{outcome.ok ? '✓ 实机验证通过' : '⚠ 执行完成'}：</strong>
               <span>{outcome.summary}</span>
             </div>
           )}
         </div>
 
-        {/* Right: Bespoke inline SVG schematic */}
         <div className="guide-diagram-col">
           <div className="guide-diagram-frame">
             <GuideDiagram id={step.diagramId} arch={arch} />
@@ -124,22 +285,32 @@ export function GuidedTourCard({
         </div>
       </div>
 
-      <div className="guide-callout-foot">
+      {/* Footer: Navigation + Slow-Motion control + On-demand QEMU Demo CTA */}
+      <div className="guide-deck-foot">
         <div className="guide-foot-left">
           <button
             type="button"
             className="guide-nav-btn"
             disabled={isFirst}
-            onClick={onPrev}
+            onClick={() => onSelectStep(stepIndex - 1)}
           >
-            ← 上一步
+            ← 上一项
           </button>
           <span className="guide-progress-text">
-            已实机验证 <strong>{verifiedCount}</strong> / {totalSteps} 步 · 完全由你掌控节奏
+            已实测 <strong>{verifiedCount}</strong>/{totalSteps} · ←/→ 切步 · Esc 自由验证
           </span>
         </div>
 
         <div className="guide-foot-right">
+          <button
+            type="button"
+            className={`guide-slow-btn ${slowMotion ? 'active' : ''}`}
+            onClick={onToggleSlowMotion}
+            title="开启慢动作：将 IPC 逐跳动画、脉冲高亮与多阶段演示放慢至 0.3×，不改变实机测量耗时"
+          >
+            {slowMotion ? '● 慢动作 0.3×' : '○ 慢动作'}
+          </button>
+
           <button
             type="button"
             className={`guide-run-btn ${outcome?.ok ? 'rerun' : ''}`}
@@ -150,9 +321,9 @@ export function GuidedTourCard({
             <span>{running ? '⏳' : outcome?.ok ? '↻' : '▶'}</span>
             <span>
               {running
-                ? '正在右侧实机执行...'
+                ? '右侧实机执行中…'
                 : outcome?.ok
-                  ? '重新运行本步演示'
+                  ? '重新实机演示'
                   : step.actionLabel}
             </span>
           </button>
@@ -161,135 +332,21 @@ export function GuidedTourCard({
             <button
               type="button"
               className="guide-nav-btn primary"
-              onClick={onClose}
+              onClick={onSkip}
             >
-              完成导览 · 自由探索 ✓
+              进入自由验证 ✓
             </button>
           ) : (
             <button
               type="button"
               className="guide-nav-btn primary"
-              onClick={onNext}
+              onClick={() => onSelectStep(stepIndex + 1)}
             >
-              下一步 →
+              下一项 →
             </button>
           )}
         </div>
       </div>
-    </aside>
-  );
-}
-
-interface GuidedTourBarProps {
-  open: boolean;
-  stepIndex: number;
-  outcomes: Partial<Record<string, GuideActionOutcome>>;
-  runningStepId: string | null;
-  ready: boolean;
-  busy: boolean;
-  onToggleOpen: () => void;
-  onSelectStep: (idx: number, openCard?: boolean) => void;
-  onRunCurrent: () => void;
-}
-
-export function GuidedTourBar({
-  open,
-  stepIndex,
-  outcomes,
-  runningStepId,
-  ready,
-  busy,
-  onToggleOpen,
-  onSelectStep,
-  onRunCurrent,
-}: GuidedTourBarProps) {
-  const current = GUIDE_STEPS[stepIndex] ?? GUIDE_STEPS[0];
-  const currentOutcome = outcomes[current.id];
-  const isRunning = runningStepId === current.id;
-  const verifiedCount = GUIDE_STEPS.filter((s) => outcomes[s.id]?.ok).length;
-
-  return (
-    <footer className="bottom-bar" aria-label="底部交互式图文导览栏">
-      <div className="guide-bar-left">
-        <button
-          type="button"
-          className={`guide-toggle-btn ${open ? 'open' : ''}`}
-          onClick={onToggleOpen}
-          title={open ? '收起图文引导框，回到完整视图' : '展开交互式图文导览（配 SVG 原理图与实机一键演示）'}
-        >
-          <span aria-hidden="true">{open ? '▾' : '🧭'}</span>
-          <span>{open ? '收起引导' : '图文导览'}</span>
-        </button>
-
-        <div className="guide-stepper" role="tablist" aria-label="导览步骤快速跳转">
-          {GUIDE_STEPS.map((s, idx) => {
-            const done = Boolean(outcomes[s.id]?.ok);
-            const active = idx === stepIndex;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`guide-step-pill ${active ? 'active' : ''} ${done ? 'done' : ''}`}
-                title={`步骤 0${s.index} · ${s.shortTitle}${done ? '（已实机验证）' : ''}`}
-                onClick={() => onSelectStep(idx, true)}
-              >
-                {done && !active ? '✓' : s.index}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <button
-        type="button"
-        className="guide-bar-preview"
-        onClick={onToggleOpen}
-        title="点击展开/收起本步图文与 SVG 原理配图"
-      >
-        <span className="guide-preview-step">
-          0{current.index}/0{GUIDE_STEPS.length} · {current.shortTitle}
-        </span>
-        <span className="guide-preview-text">
-          {currentOutcome?.ok
-            ? `✓ ${currentOutcome.summary}`
-            : `${current.title} — 点击展开配图讲解`}
-        </span>
-      </button>
-
-      <div className="guide-bar-right">
-        <span className="guide-bar-count" title="已完成实机验证的导览步骤数">
-          已验 {verifiedCount}/{GUIDE_STEPS.length}
-        </span>
-        <button
-          type="button"
-          className="guide-bar-btn"
-          disabled={stepIndex <= 0}
-          onClick={() => onSelectStep(stepIndex - 1, open)}
-          title="上一步"
-        >
-          ←
-        </button>
-        <button
-          type="button"
-          className="guide-bar-btn"
-          disabled={stepIndex >= GUIDE_STEPS.length - 1}
-          onClick={() => onSelectStep(stepIndex + 1, open)}
-          title="下一步"
-        >
-          →
-        </button>
-        <button
-          type="button"
-          className="guide-bar-run"
-          disabled={!ready || busy || isRunning}
-          onClick={onRunCurrent}
-          title={current.actionHint}
-        >
-          {isRunning ? '执行中…' : '▶ 演示本步'}
-        </button>
-      </div>
-    </footer>
+    </section>
   );
 }

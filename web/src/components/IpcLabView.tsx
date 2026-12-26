@@ -813,7 +813,7 @@ export function IpcLabView({
         )}
 
         {/* Top 5 Interactive Experiment Cards */}
-        <div className="ipclab-cards-grid">
+        <div className="ipclab-cards-grid" data-guide-target="ipc-lab-cards">
           {IPC_LAB_ORDER.map((id) => {
             const c = IPC_LAB_CATALOG[id];
             const res = results[`${arch}:${id}`];
