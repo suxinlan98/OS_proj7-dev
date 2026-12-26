@@ -597,14 +597,14 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .deck-selected-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -627,6 +627,8 @@ textarea {
   border: 1px solid var(--hairline-strong);
   background: #ffffff;
   color: var(--ink-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .status-pill.verified {
@@ -659,6 +661,8 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 120ms ease;
 }
 
@@ -676,15 +680,16 @@ textarea {
   border: 1px solid #3a3a35;
   background: #1a1a18;
   color: #f7f6f2;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 4px 11px;
+  padding: 4px 9px;
   border-radius: 6px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   white-space: nowrap;
+  flex-shrink: 0;
   box-shadow: 0 1px 2px rgba(26, 26, 24, 0.22);
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
@@ -1389,6 +1394,8 @@ textarea {
   padding: 3px 8px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chip-btn:hover:not(:disabled) {
@@ -2321,7 +2328,8 @@ textarea {
 
 .ipclab-table .detail-cell {
   color: var(--ink-secondary);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .rc-badge {
@@ -2408,7 +2416,8 @@ textarea {
     gap: 5px;
   }
 
-  .relay-cmd-tag {
+  .relay-cmd-tag,
+  .relay-meta-chip.iso {
     display: none;
   }
 

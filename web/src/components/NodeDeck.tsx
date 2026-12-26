@@ -125,7 +125,7 @@ export function NodeDeck({
         title={contract.generationNote}
       >
         Gen {liveGen}
-        {liveRestarts > 0 ? ` · 已重启 ${liveRestarts} 次` : ' · 初始代次'}
+        {liveRestarts > 0 ? ` · 重启×${liveRestarts}` : ' · 初始'}
       </span>
     );
 
@@ -168,7 +168,7 @@ export function NodeDeck({
       }
     >
       <span>{avalancheRunning ? '⏳' : '⚡'}</span>
-      <span>{avalancheRunning ? '7 服务雪崩重建中...' : '全服务雪崩自愈 (杀全 7 服务)'}</span>
+      <span>{avalancheRunning ? '7 服务雪崩重建中...' : '全服务雪崩自愈 (7 服务)'}</span>
     </button>
   );
 

@@ -110,7 +110,7 @@ function buildSwimlaneSpec(
           {
             from: 0,
             to: 1,
-            label: '工厂句柄直收 ipc_recv(master)',
+            label: '工厂句柄 ipc_recv(master)',
             badge: c1 ? `✕ ${fmtRc(c1.rc)}` : '✕ EIPC_PERM (-4)',
             tone: 'blocked',
           },
@@ -124,14 +124,14 @@ function buildSwimlaneSpec(
           {
             from: 0,
             to: 1,
-            label: 'scoped CAP_GRANT_W 篡改 Badge 0x9999',
+            label: 'scoped 篡改 Badge 0x9999',
             badge: c3 ? `✕ ${fmtRc(c3.rc)}` : '✕ EIPC_PERM (-4)',
             tone: 'blocked',
           },
           {
             from: 0,
             to: 1,
-            label: 'fork() 后子进程访问主控端点 (CLOFORK)',
+            label: 'fork() 后访问主控 (CLOFORK)',
             badge: c4 ? `✕ ${fmtRc(c4.rc)}` : '✕ EIPC_INVAL (-1)',
             tone: 'blocked',
           },
@@ -182,14 +182,14 @@ function buildSwimlaneSpec(
           {
             from: 0,
             to: 1,
-            label: '普通进程越权申请服务层 proc_set_tier(110)',
+            label: '越权申请服务层 set_tier(110)',
             badge: c1 ? `✕ rc=${c1.rc} (限 1..99)` : '✕ -1 (DENIED)',
             tone: 'blocked',
           },
           {
             from: 0,
             to: 1,
-            label: '同层横呼 Mid(20)→Sib(20) & 自呼(20→20)',
+            label: '同层(20→20) & 自呼截断',
             badge: c5 ? `✕ ${fmtRc(c5.rc)}` : '✕ EIPC_TOPO (-7)',
             tone: 'blocked',
           },
@@ -203,7 +203,7 @@ function buildSwimlaneSpec(
           {
             from: 2,
             to: 1,
-            label: '逆向上呼攻击 Leaf(30) → Mid(20) / Cli(0)',
+            label: '逆向上呼 Leaf(30) → Mid(20)',
             badge: c4 ? `✕ ${fmtRc(c4.rc)}` : '✕ EIPC_TOPO (-7)',
             tone: 'blocked',
           },
@@ -324,14 +324,14 @@ function buildSwimlaneSpec(
           {
             from: 0,
             to: 1,
-            label: '实验组：连续非阻塞压入 6 笔 ipc_acall (带 Grant)',
+            label: '非阻塞压入 6 笔 ipc_acall',
             badge: `peak=${mAsync?.extra?.peak ?? '6'} 并发零阻塞`,
             tone: 'ok',
           },
           {
             from: 1,
             to: 2,
-            label: 'Worker 一次性收齐 6 笔，共享 1 次 pause(1)',
+            label: '收齐 6 笔共享 1 次 pause(1)',
             badge: '消除队头阻塞',
             tone: 'ok',
           },
@@ -347,8 +347,8 @@ function buildSwimlaneSpec(
           {
             from: 2,
             to: 1,
-            label: '3 笔在途时 Worker 崩溃退出 → 1:1 确定性收割',
-            badge: cCrash ? `✕ EIPC_DEAD (-2) · ${cCrash.detail}` : '✕ EIPC_DEAD (3/3)',
+            label: '3 笔在途时 Worker 崩溃退出',
+            badge: cCrash ? `✕ EIPC_DEAD · ${cCrash.detail}` : '✕ EIPC_DEAD (3/3)',
             tone: 'blocked',
           },
         ],
@@ -424,7 +424,7 @@ function IpcSwimlaneSvg({
   const spec = buildSwimlaneSpec(caseId, result);
   const laneX: [number, number, number] = [86, 280, 474];
   const rowStart = 84;
-  const rowStep = 48;
+  const rowStep = 50;
   const svgHeight = rowStart + spec.steps.length * rowStep + 14;
 
   const toneColor = (tone: SwimlaneStep['tone']) => {
@@ -653,7 +653,7 @@ function IpcSwimlaneSvg({
             {/* Result badge below arrow */}
             <rect
               x={midX - badgeW / 2}
-              y={y + 6}
+              y={y + 7}
               width={badgeW}
               height={16}
               rx={8}
@@ -663,7 +663,7 @@ function IpcSwimlaneSvg({
             />
             <text
               x={midX}
-              y={y + 17}
+              y={y + 18}
               textAnchor="middle"
               fontFamily="var(--font-mono)"
               fontSize={9.5}
