@@ -57,9 +57,9 @@ fail(const char *msg)
 }
 
 static int
-must_findpid(const char *name)
+must_findsrvpid(const char *name)
 {
-  int pid = findpid(name);
+  int pid = findsrvpid(name);
   if(pid <= 0)
     fail("findpid failed");
   return pid;
@@ -69,7 +69,7 @@ static int
 wait_restart(const char *name, int old_pid)
 {
   for(int i = 0; i < 100; i++){
-    int pid = findpid(name);
+    int pid = findsrvpid(name);
     if(pid > 0 && pid != old_pid)
       return pid;
     pause(1);
@@ -111,7 +111,7 @@ restore_stdio(void)
 static int
 crash_vfsd(const char *label)
 {
-  int old_pid = must_findpid("vfsd");
+  int old_pid = must_findsrvpid("vfsd");
 
   stdio_stale = 1;
   if(kill(old_pid) < 0)

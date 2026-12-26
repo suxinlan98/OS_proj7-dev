@@ -166,11 +166,14 @@ vfs_mount_busy_ex(struct mount *mnt, int ignore_aborted)
       return 1;
   }
 
-  for(int i = 0; i < NFILE; i++){
-    if(vfiles[i].refcnt > 0 && vfiles[i].type == VF_INODE &&
-       vfiles[i].vp != 0 && vfiles[i].vp->mnt == mnt &&
-       vfiles[i].mnt_gen == mnt->gen){
-      if(!ignore_aborted || vfiles[i].refcnt > vfs_async_aborted_vf_refs(i))
+  int cur = 0;
+  struct vfs_file *vf;
+  while((vf = (struct vfs_file *)upool_next_used(&vfile_pool, &cur)) != 0){
+    int vf_idx = cur - 1;
+    if(vf->refcnt > 0 && vf->type == VF_INODE &&
+       vf->vp != 0 && vf->vp->mnt == mnt &&
+       vf->mnt_gen == mnt->gen){
+      if(!ignore_aborted || vf->refcnt > vfs_async_aborted_vf_refs(vf_idx))
         return 1;
     }
   }

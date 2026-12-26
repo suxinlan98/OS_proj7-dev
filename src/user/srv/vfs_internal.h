@@ -18,6 +18,7 @@
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 #include "user/lib/ipc_loop.h"
+#include "user/lib/upool.h"
 
 #define STAGE_SZ               16384
 #define VFS_DEFERRED           (-0x40000000)
@@ -127,12 +128,12 @@ struct vfs_proc {
 };
 
 struct vfs_pipe {
-  int  used;
-  int  readopen;
-  int  writeopen;
-  uint nread;
-  uint nwrite;
-  char data[PIPESIZE];
+  int   used;
+  int   readopen;
+  int   writeopen;
+  uint  nread;
+  uint  nwrite;
+  char *data;
 };
 
 enum wait_kind {
@@ -170,8 +171,8 @@ extern struct mount       mtable[NMOUNT];
 extern struct vnode       vtable[NVNODE];
 extern struct dentry      dtable[NDENTRY];
 extern struct vfs_proc    procs[NPROC];
-extern struct vfs_file    vfiles[NFILE];
-extern struct vfs_pipe    pipes[NPIPE];
+extern struct upool       vfile_pool;
+extern struct upool       pipe_pool;
 extern struct io_waiter   waiters[NPROC];
 extern struct exec_handle exec_slots[NEXEC_SLOT];
 
@@ -300,13 +301,17 @@ void          vfs_async_pump_pending(void);
 void          vfs_async_on_proc_exit(int pid);
 
 // vfs_fd.c: Process / FD / Pipe / Console pumps & lifecycle coordination
+void             vfs_pools_init(void);
 void             vfs_reply_status(uint64 rcvid, int status, uint64 d0);
 void             vfs_reply_status2(uint64 rcvid, int status, uint64 d0, uint64 d1);
 struct vfs_proc *find_proc(int pid);
 struct vfs_proc *find_or_alloc_proc(int pid);
 int              alloc_fd(struct vfs_proc *vp, int vf_idx);
+struct vfs_file *vfile_get(int vf_idx);
 int              alloc_vfile(void);
+struct vfs_pipe *pipe_get(int pipe_id);
 int              alloc_pipe_slot(void);
+void             pipe_free_slot(int pipe_id);
 int              park_waiter(enum wait_kind kind, int pid, int pipe_id,
                              uint64 rcvid, uint32 len, uint32 off);
 int              has_console_waiters(void);

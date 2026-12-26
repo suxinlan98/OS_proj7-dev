@@ -1,9 +1,12 @@
 // init: Non-blocking event-driven root capability supervisor (PID 1).
 // Cold-spawns and supervises the 9 resident microkernel services from a
-// declarative least-privilege manifest table, handles fault-isolated service
-// recovery with async readiness probing, linear backoff, and crash-loop
-// circuit breaking, reaps exited/orphaned children via procd's exit doorbell
-// + wait_nohang(), and maintains the interactive shell session.
+// declarative least-privilege manifest table, reaps exited services directly
+// from its per-supervisor kernel dead_queue via proc_reap(), serves the
+// read-only service directory (SRV_OP_FINDPID / SRV_OP_LIST), handles
+// fault-isolated service recovery with async readiness probing, linear
+// backoff, and crash-loop circuit breaking, reaps exited/orphaned user
+// children via procd's exit doorbell + wait_nohang(), and maintains the
+// interactive shell session.
 
 #include "kernel/include/types.h"
 #include "include/stat.h"
@@ -16,6 +19,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/timer_abi.h"
 #include "abi/uart_abi.h"
 #include "abi/console_abi.h"
@@ -180,7 +184,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_XV6FS, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_VOL_XV6 },
+      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_SLICE_BADGE(0, FSSIZE) },
     },
   },
   [SVC_EXT2] = {
@@ -194,7 +198,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_EXT2, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,  CAP_W, 0, BLK_VOL_EXT2 },
+      { CAP_NAME_BLKD, SVC_BLK,  CAP_W, 0, BLK_SLICE_BADGE(FSSIZE, EXT2SIZE) },
     },
   },
   [SVC_FAT32] = {
@@ -208,7 +212,7 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .ncaps          = 2,
     .caps           = {
       { CAP_NAME_SELF, SVC_FAT32, CAP_R, 0, 0 },
-      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_VOL_FAT32 },
+      { CAP_NAME_BLKD, SVC_BLK,   CAP_W, 0, BLK_SLICE_BADGE(FAT32START, 0) },
     },
   },
   [SVC_VFS] = {
@@ -253,6 +257,9 @@ static int            sh_ever_spawned;
 static uint           sh_last_spawn;
 static int            sh_has_due;
 static uint           sh_due_tick;
+static int            user_exit_pending;
+
+static struct pm_proc_info srv_list_scratch[1 + SVC_COUNT];
 
 static uint64         vfs_client_epoch;
 static uint64         init_cookie_seq;
@@ -351,7 +358,7 @@ close_svc_endpoint(enum svc_id id)
 }
 
 static void
-note_child_exit(int wpid)
+note_user_child_exit(int wpid)
 {
   if(wpid <= 0)
     return;
@@ -364,8 +371,14 @@ note_child_exit(int wpid)
     } else {
       sh_has_due = 0;
     }
-    return;
   }
+}
+
+static void
+note_service_exit(int wpid)
+{
+  if(wpid <= 0)
+    return;
 
   for(int i = 0; i < SVC_COUNT; i++){
     if(svc_pids[i] > 0 && svc_pids[i] == wpid){
@@ -408,53 +421,183 @@ note_child_exit(int wpid)
 }
 
 static int
-reap_all_zombies(void)
+reap_service_exits(void)
 {
   int reaped = 0;
-  int wpid;
-  while((wpid = wait_nohang((int *)0)) > 0){
-    note_child_exit(wpid);
-    reaped++;
+  struct proc_exit_event evs[SVC_COUNT];
+  int n;
+  while((n = proc_reap(evs, SVC_COUNT)) > 0){
+    for(int i = 0; i < n; i++){
+      note_service_exit(evs[i].pid);
+      reaped++;
+    }
   }
   return reaped;
 }
 
 static int
-pm_register_svc(int pid, int tier)
+reap_user_zombies(void)
 {
-  if(procd_cli_cap < 0)
-    return -1;
-  struct ipc_request_msg req;
-  struct ipc_reply_msg resp;
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_REGISTER_SVC;
-  req.data[0] = (uint64)pid;
-  req.data[1] = (uint64)tier;
-  if(ipc_call(procd_cli_cap, &req, &resp) != EIPC_OK || resp.status != 0)
-    return -1;
-  return 0;
+  if(!user_exit_pending || svc_state[SVC_PROC] != SVC_READY)
+    return 0;
+  int reaped = 0;
+  int wpid;
+  while((wpid = wait_nohang((int *)0)) > 0){
+    note_user_child_exit(wpid);
+    reaped++;
+  }
+  user_exit_pending = 0;
+  return reaped;
+}
+
+static void
+srv_strcopy(char *dst, const char *src, uint max)
+{
+  if(max == 0)
+    return;
+  uint i = 0;
+  while(i + 1 < max && src[i] != '\0'){
+    dst[i] = src[i];
+    i++;
+  }
+  dst[i] = '\0';
 }
 
 static int
-pm_publish_svc(int pid, const char *name)
+read_srv_cstr_grant(const struct ipc_request_msg *req, char *dst, uint32 cap_len)
 {
-  if(procd_cli_cap < 0 || name == 0)
+  if((req->grant_flags[0] & IPC_GRANT_R) == 0 ||
+     req->grant_len[0] == 0 || cap_len == 0)
     return -1;
-  struct ipc_request_msg req;
-  struct ipc_reply_msg resp;
-  struct ipc_grant g;
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_PUBLISH_SVC;
-  req.data[0] = (uint64)pid;
-  g.va = (uint64)name;
-  g.len = strlen(name) + 1;
-  g.flags = IPC_GRANT_R;
-  if(ipc_call_grant(procd_cli_cap, &req, &resp, &g, 1) != EIPC_OK ||
-     resp.status != 0)
-    return -1;
-  return 0;
+  uint32 max_len = (req->grant_len[0] < cap_len) ? req->grant_len[0] : cap_len;
+  uint32 off = 0;
+  uint32 step = 16;
+  while(off < max_len){
+    uint32 ask = max_len - off;
+    if(ask > step)
+      ask = step;
+    if(ipc_grant_read(req->rcvid, 0, dst + off, off, ask) == EIPC_OK){
+      for(uint32 i = 0; i < ask; i++){
+        if(dst[off + i] == '\0')
+          return 0;
+      }
+      off += ask;
+    } else {
+      if(ask == 1)
+        return -1;
+      step = ask >> 1;
+    }
+  }
+  return -1;
+}
+
+static void
+handle_srv_query(const struct ipc_request_msg *req)
+{
+  struct ipc_reply_msg rep;
+  memset(&rep, 0, sizeof(rep));
+
+  if(req->badge != SRV_BADGE_QUERY){
+    rep.status = EIPC_PERM;
+    (void)ipc_reply(req->rcvid, &rep);
+    return;
+  }
+
+  if(req->tag == SRV_OP_FINDPID){
+    char name[PM_PROC_NAME_MAX];
+    if(read_srv_cstr_grant(req, name, sizeof(name)) < 0 || name[0] == '\0'){
+      rep.status = -1;
+    } else if(strcmp(name, "init") == 0){
+      rep.status = 1;
+    } else {
+      rep.status = -1;
+      for(int i = 0; i < SVC_COUNT; i++){
+        if(svc_eps[i] >= 0 && svc_state[i] == SVC_READY &&
+           svc_pids[i] > 0 && strcmp(svcs[i].name, name) == 0){
+          rep.status = svc_pids[i];
+          break;
+        }
+      }
+    }
+    (void)ipc_reply(req->rcvid, &rep);
+    return;
+  }
+
+  if(req->tag == SRV_OP_LIST){
+    int max_n = (int)req->data[0];
+    if(max_n < 0){
+      rep.status = -1;
+      (void)ipc_reply(req->rcvid, &rep);
+      return;
+    }
+    if(max_n > 0){
+      uint64 need = (uint64)(uint32)max_n * sizeof(struct pm_proc_info);
+      if((req->grant_flags[0] & IPC_GRANT_W) == 0 ||
+         need > (uint64)req->grant_len[0]){
+        rep.status = -1;
+        (void)ipc_reply(req->rcvid, &rep);
+        return;
+      }
+    }
+
+    int total = 0;
+    struct pm_proc_info root_info;
+    memset(&root_info, 0, sizeof(root_info));
+    root_info.pid = 1;
+    root_info.ppid = 0;
+    root_info.tier = PROC_TIER_FREE;
+    root_info.state = PM_STATE_LIVE;
+    root_info.flags = PM_INFO_SVC;
+    srv_strcopy(root_info.name, "init", PM_PROC_NAME_MAX);
+    srv_list_scratch[total++] = root_info;
+
+    for(int i = 0; i < SVC_COUNT; i++){
+      if(svc_eps[i] < 0 || svc_state[i] != SVC_READY || svc_pids[i] <= 0)
+        continue;
+      struct pm_proc_info info;
+      memset(&info, 0, sizeof(info));
+      info.pid = svc_pids[i];
+      info.ppid = 1;
+      info.tier = svcs[i].tier;
+      info.state = PM_STATE_LIVE;
+      info.flags = PM_INFO_SVC;
+      srv_strcopy(info.name, svcs[i].name, PM_PROC_NAME_MAX);
+
+      int pos = total++;
+      while(pos > 0 && srv_list_scratch[pos - 1].pid > info.pid){
+        srv_list_scratch[pos] = srv_list_scratch[pos - 1];
+        pos--;
+      }
+      srv_list_scratch[pos] = info;
+    }
+
+    rep.data[0] = (uint64)total;
+    if(max_n == 0){
+      rep.status = total;
+      (void)ipc_reply(req->rcvid, &rep);
+      return;
+    }
+
+    int copy_n = (total < max_n) ? total : max_n;
+    if(copy_n > 0){
+      int grc = ipc_grant_write(req->rcvid, 0, 0, srv_list_scratch,
+                                (uint64)copy_n * sizeof(struct pm_proc_info));
+      if(grc == EIPC_DEAD)
+        return;
+      if(grc != EIPC_OK){
+        rep.status = -1;
+        rep.data[0] = 0;
+        (void)ipc_reply(req->rcvid, &rep);
+        return;
+      }
+    }
+    rep.status = copy_n;
+    (void)ipc_reply(req->rcvid, &rep);
+    return;
+  }
+
+  rep.status = EIPC_INVAL;
+  (void)ipc_reply(req->rcvid, &rep);
 }
 
 static int
@@ -622,11 +765,6 @@ spawn_service_process(enum svc_id id)
     }
   }
 
-  if(!is_pm && pm_register_svc(pid, m->tier) < 0){
-    (void)proc_abort(pid);
-    return -1;
-  }
-
   if(proc_resume(pid, &commit) < 0){
     (void)proc_abort(pid);
     return -1;
@@ -646,8 +784,7 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
   const struct svc_manifest *m = &svcs[id];
   int pid = svc_pids[id];
 
-  if(done->ipc_ret != EIPC_OK || done->reply.status != 0 ||
-     pm_publish_svc(pid, m->name) < 0){
+  if(done->ipc_ret != EIPC_OK || done->reply.status != 0){
     if(pid > 0)
       (void)proc_kill(pid);
     svc_has_due[id] = 0;
@@ -823,12 +960,13 @@ try_spawn_shell(void)
   sh_last_spawn = (uint)uptime();
   sh_ever_spawned = 1;
 
-  struct pm_cap_spec sh_caps[3] = {
-    { svc_eps[SVC_VFS],   CAP_W, 0, CAP_NAME_VFSD },
-    { svc_eps[SVC_PROC],  CAP_W, 0, CAP_NAME_PROCD },
-    { svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD },
+  struct pm_cap_spec sh_caps[4] = {
+    { svc_eps[SVC_VFS],   CAP_W, 0,               CAP_NAME_VFSD },
+    { svc_eps[SVC_PROC],  CAP_W, 0,               CAP_NAME_PROCD },
+    { svc_eps[SVC_TIMER], CAP_W, 0,               CAP_NAME_TIMERD },
+    { init_master_ep,     CAP_W, SRV_BADGE_QUERY, CAP_NAME_SRVD },
   };
-  int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 3);
+  int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 4);
   if(pid < 0){
     sh_has_due = 1;
     sh_due_tick = (uint)uptime() + 2U;
@@ -929,6 +1067,8 @@ bootstrap_core_services(void)
   init_recv_cap = ipc_cap_mint(init_master_ep, CAP_R, 0);
   if(init_recv_cap < 0)
     return -1;
+  if(pm_bind(init_recv_cap, PM_NOTIFY_EXIT) != EIPC_OK)
+    return -1;
 
   for(int i = 0; i < SVC_COUNT; i++){
     int dev_id = svcs[i].dev_id;
@@ -957,14 +1097,13 @@ bootstrap_core_services(void)
       return -1;
 
     if(m->flags & SVC_FLAG_GRANT_PM){
-      procd_cli_cap = ipc_cap_mint(svc_eps[i], CAP_W, PM_BADGE_INIT);
+      procd_cli_cap = ipc_cap_mint(svc_eps[i], CAP_W, 0);
       if(procd_cli_cap < 0 ||
          ipc_cap_set_name(procd_cli_cap, CAP_NAME_PROCD) != EIPC_OK ||
          call_service_ping(procd_cli_cap, m->ping_op) < 0)
         return -1;
     } else {
-      if(ping_service_sync(svc_eps[i], m->ping_op) < 0 ||
-         pm_publish_svc(pid, m->name) < 0)
+      if(ping_service_sync(svc_eps[i], m->ping_op) < 0)
         return -1;
     }
 
@@ -998,7 +1137,9 @@ main(void)
   for(;;){
     for(;;){
       int progressed = 0;
-      if(reap_all_zombies() > 0)
+      if(reap_service_exits() > 0)
+        progressed = 1;
+      if(reap_user_zombies() > 0)
         progressed = 1;
       if(drain_async_events() > 0)
         progressed = 1;
@@ -1013,7 +1154,7 @@ main(void)
     if(svc_state[SVC_TIMER] == SVC_DOWN && svc_eps[SVC_TIMER] >= 0){
       uint t0 = (uint)uptime();
       while((uint)uptime() == t0){
-        if(reap_all_zombies() > 0)
+        if(reap_service_exits() > 0)
           break;
       }
       continue;
@@ -1024,6 +1165,14 @@ main(void)
 
     struct ipc_request_msg ev;
     memset(&ev, 0, sizeof(ev));
-    (void)ipc_recv(init_recv_cap, &ev);
+    if(ipc_recv(init_recv_cap, &ev) != EIPC_OK)
+      continue;
+    if(ev.tag == IPC_TAG_NOTIFY){
+      if(ev.notify & INIT_NOTIFY_CHILD_EXIT)
+        user_exit_pending = 1;
+      continue;
+    }
+    if(ev.rcvid != 0)
+      handle_srv_query(&ev);
   }
 }

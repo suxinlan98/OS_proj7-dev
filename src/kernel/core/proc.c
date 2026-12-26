@@ -33,16 +33,11 @@ static void freeproc(struct proc *p);
 extern char trampoline[]; // trampoline.S
 #endif
 
-// Allocation-free Process Manager (procd) dead_queue & exclusive privilege masks.
+// Allocation-free per-supervisor dead_queue lock & exclusive privilege masks.
 // Lock ordering:
 //   pm_lock -> ep->lock / p->lock (pm_lock is never acquired while holding ep->lock or p->lock)
 //   p->lock -> priv_lock (leaf lock protecting global exclusive claim masks)
 static struct spinlock pm_lock;
-static struct ipc_endpoint *pm_ep;
-static uint64 pm_ep_gen;
-static uint64 pm_notify_bit;
-static struct proc *dead_head;
-static struct proc *dead_tail;
 
 static struct spinlock priv_lock;
 static uint64 claimed_pm;
@@ -84,7 +79,7 @@ unlock_proc_pair(struct proc *a, struct proc *b)
 static void
 priv_release_locked(struct proc *p, uint32 failed_devs)
 {
-  uint64 rel_pm = (p->priv.syscall_mask & SYSCALL_MASK_PM) != 0;
+  uint64 rel_pm = (p != initproc) && ((p->priv.syscall_mask & SYSCALL_MASK_PM) != 0);
   uint64 rel_timer = (p->priv.syscall_mask & SYSCALL_MASK_TIMER) != 0;
   uint64 rel_irqs = p->priv.irq_mask;
   uint32 rel_devs = p->priv.dev_mask & ~failed_devs;
@@ -121,15 +116,15 @@ pm_bind_ep(int cap, uint64 bit)
     return rc;
 
   acquire(&pm_lock);
-  if(pm_ep != 0 && ipc_ep_epoch_alive(pm_ep, pm_ep_gen)){
+  if(p->pm_ep != 0 && ipc_ep_epoch_alive(p->pm_ep, p->pm_ep_gen)){
     release(&pm_lock);
     ipc_ep_detach_ksource(ep, ep_gen);
     return EIPC_BUSY;
   }
-  pm_ep = ep;
-  pm_ep_gen = ep_gen;
-  pm_notify_bit = bit;
-  if(dead_head != 0)
+  p->pm_ep = ep;
+  p->pm_ep_gen = ep_gen;
+  p->pm_notify_bit = bit;
+  if(p->dead_head != 0)
     ipc_ep_notify(ep, ep_gen, bit);
   release(&pm_lock);
   return EIPC_OK;
@@ -141,10 +136,12 @@ pm_unbind_ep(struct ipc_endpoint *ep, uint64 ep_gen)
   if(ep == 0 || ep_gen == 0)
     return;
   acquire(&pm_lock);
-  if(pm_ep == ep && pm_ep_gen == ep_gen){
-    pm_ep = 0;
-    pm_ep_gen = 0;
-    pm_notify_bit = 0;
+  for(struct proc *q = proc; q < &proc[NPROC]; q++){
+    if(q->pm_ep == ep && q->pm_ep_gen == ep_gen){
+      q->pm_ep = 0;
+      q->pm_ep_gen = 0;
+      q->pm_notify_bit = 0;
+    }
   }
   release(&pm_lock);
 }
@@ -175,11 +172,6 @@ procinit(void)
   initlock(&pid_lock, "nextpid");
   initlock(&pm_lock, "pm_lock");
   initlock(&priv_lock, "priv_lock");
-  pm_ep = 0;
-  pm_ep_gen = 0;
-  pm_notify_bit = 0;
-  dead_head = 0;
-  dead_tail = 0;
   claimed_pm = 0;
   claimed_timer = 0;
   claimed_irqs = 0;
@@ -189,6 +181,13 @@ procinit(void)
       initlock(&p->mm_lock, "proc_mm");
       p->state = UNUSED;
       memset(&p->priv, 0, sizeof(p->priv));
+      p->supervisor = 0;
+      p->dead_next = 0;
+      p->pm_ep = 0;
+      p->pm_ep_gen = 0;
+      p->pm_notify_bit = 0;
+      p->dead_head = 0;
+      p->dead_tail = 0;
       p->slot = (int)(p - proc);
       p->kstack = KSTACK(p->slot);
   }
@@ -288,7 +287,13 @@ found:
   p->priv.dev_mask = 0;
   p->priv.reserved = 0;
   p->frozen_owner = 0;
+  p->supervisor = caller;
   p->dead_next = 0;
+  p->pm_ep = 0;
+  p->pm_ep_gen = 0;
+  p->pm_notify_bit = 0;
+  p->dead_head = 0;
+  p->dead_tail = 0;
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
   p->exit_code = 0;
   p->chan = 0;
@@ -357,7 +362,13 @@ freeproc(struct proc *p)
   p->mm_gen = 0;
   __atomic_store_n(&p->pid, 0, __ATOMIC_RELEASE);
   p->frozen_owner = 0;
+  p->supervisor = 0;
   p->dead_next = 0;
+  p->pm_ep = 0;
+  p->pm_ep_gen = 0;
+  p->pm_notify_bit = 0;
+  p->dead_head = 0;
+  p->dead_tail = 0;
   p->chan = 0;
   __atomic_store_n(&p->killed, 0, __ATOMIC_RELEASE);
   p->exit_code = 0;
@@ -530,7 +541,8 @@ userinit(void)
 
   acquire(&p->lock);
   p->priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_TASK |
-                         SYSCALL_BIT(SYS_devinfo) | SYSCALL_MASK_ROOT;
+                         SYSCALL_MASK_PM | SYSCALL_BIT(SYS_devinfo) |
+                         SYSCALL_MASK_ROOT;
   initproc = p;
   p->state = RUNNABLE;
   release(&p->lock);
@@ -761,7 +773,7 @@ kproc_resume(int pid, uint64 ucommit)
   return 0;
 }
 
-// Write-once pre-start process dependency topology tier assignment:
+// Pre-start monotonic process dependency topology tier assignment:
 // - Only SYSCALL_MASK_TASK callers (initproc or procd) may assign a tier, and
 //   only on an exclusively owned pre-start (CREATED or FROZEN) task prior to
 //   proc_resume(). Self-assignment and runtime mutation are disallowed.
@@ -769,7 +781,9 @@ kproc_resume(int pid, uint64 ucommit)
 //   strictly to [1, PROC_TIER_USER_MAX] (1..99); system service tiers
 //   [PROC_TIER_SVC_MIN, PROC_TIER_MAX] (100..255) are reserved exclusively
 //   for initproc (PID 1).
-// - A task may transition from PROC_TIER_FREE (0) to a non-zero tier AT MOST ONCE.
+// - A pre-start task inherits parent->topo_tier on fork_frozen (or 0 on
+//   proc_create) and may monotonically keep or elevate its tier
+//   (cur <= tier <= max_tier), never lowering it (tier < cur rejected).
 int
 kproc_set_tier(int pid, int tier)
 {
@@ -786,7 +800,7 @@ kproc_set_tier(int pid, int tier)
   if(p == 0)
     return -1;
   int cur = __atomic_load_n(&p->topo_tier, __ATOMIC_RELAXED);
-  if(cur != PROC_TIER_FREE){
+  if(tier < cur){
     unlock_proc_pair(self, p);
     return -1;
   }
@@ -881,8 +895,9 @@ kproc_set_priv(int pid, uint64 upriv)
   return 0;
 }
 
-// Non-blocking batch reap of exited tasks from dead_queue for procd,
-// immediately reclaiming each popped 0-page ZOMBIE slot back to UNUSED.
+// Non-blocking batch reap of exited tasks from self's per-supervisor
+// dead_queue (initproc reaping cold-spawned services, procd reaping user
+// processes), immediately reclaiming each popped 0-page ZOMBIE slot to UNUSED.
 int
 kproc_reap(uint64 uout, int max_n)
 {
@@ -897,7 +912,7 @@ kproc_reap(uint64 uout, int max_n)
     struct proc_exit_event ev;
 
     acquire(&pm_lock);
-    d = dead_head;
+    d = self->dead_head;
     if(d == 0){
       release(&pm_lock);
       break;
@@ -915,10 +930,10 @@ kproc_reap(uint64 uout, int max_n)
 
     int popped = 0;
     acquire(&pm_lock);
-    if(dead_head == d){
-      dead_head = d->dead_next;
-      if(dead_head == 0)
-        dead_tail = 0;
+    if(self->dead_head == d){
+      self->dead_head = d->dead_next;
+      if(self->dead_head == 0)
+        self->dead_tail = 0;
       d->dead_next = 0;
       popped = 1;
     }
@@ -939,8 +954,8 @@ kproc_reap(uint64 uout, int max_n)
   }
 
   acquire(&pm_lock);
-  if(dead_head != 0 && pm_ep != 0)
-    ipc_ep_notify(pm_ep, pm_ep_gen, pm_notify_bit);
+  if(self->dead_head != 0 && self->pm_ep != 0)
+    ipc_ep_notify(self->pm_ep, self->pm_ep_gen, self->pm_notify_bit);
   release(&pm_lock);
 
   return reaped;
@@ -1138,6 +1153,10 @@ kexit(int status)
   priv_release_locked(p, failed_devs);
   release(&p->lock);
 
+  struct proc *sup = p->supervisor;
+  if(sup == 0)
+    panic("kexit: no supervisor");
+
   // Keep interrupts disabled across dead_queue insertion, non-blocking
   // ipc_ep_notify(), and transition to ZOMBIE so no timer preemption can occur
   // before sched() switches off p->kstack.
@@ -1146,14 +1165,14 @@ kexit(int status)
   acquire(&p->lock);
   p->exit_code = status;
   p->dead_next = 0;
-  if(dead_tail != 0)
-    dead_tail->dead_next = p;
+  if(sup->dead_tail != 0)
+    sup->dead_tail->dead_next = p;
   else
-    dead_head = p;
-  dead_tail = p;
+    sup->dead_head = p;
+  sup->dead_tail = p;
   release(&p->lock);
-  if(pm_ep != 0)
-    ipc_ep_notify(pm_ep, pm_ep_gen, pm_notify_bit);
+  if(sup->pm_ep != 0)
+    ipc_ep_notify(sup->pm_ep, sup->pm_ep_gen, sup->pm_notify_bit);
   release(&pm_lock);
 
   acquire(&p->lock);

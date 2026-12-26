@@ -8,15 +8,11 @@
 // non-blocking child-exit doorbell notifications (CAP_N)
 #define CAP_NAME_INIT         "init"
 
-// Notification bit sent by procd -> init whenever a ppid == 1 child enters PM_P_ZOMBIE
-#define INIT_NOTIFY_CHILD_EXIT (1ULL << 0)
-
-// Unforgeable badge stamped exclusively on init's CAP_W to procd for
-// supervisor service registration (PM_OP_REGISTER_SVC / PM_OP_PUBLISH_SVC)
-#define PM_BADGE_INIT         (1ULL << 62)
-
 // Kernel notification bit bound via pm_bind() signalling exited tasks
 #define PM_NOTIFY_EXIT        (1ULL << 0)
+
+// Notification bit sent by procd -> init whenever a ppid == 1 user child enters PM_P_ZOMBIE
+#define INIT_NOTIFY_CHILD_EXIT (1ULL << 1)
 
 // Positive return sentinel placed in child trapframe->a0 when cloning a
 // BLOCKED_REPLY caller in PM_OP_FORK (parent ipc_call* returns EIPC_OK == 0)
@@ -34,21 +30,18 @@
 #define PM_OP_EXEC            3
 #define PM_OP_WAIT            4
 #define PM_OP_KILL            5
-#define PM_OP_FINDPID         6
-#define PM_OP_REGISTER_SVC    7
-#define PM_OP_PUBLISH_SVC     8
-#define PM_OP_PROCLIST        9
+#define PM_OP_PROCLIST        6
 
 // Option flags for PM_OP_WAIT (req.data[0])
 #define PM_WAIT_NOHANG        (1U << 0)
 
-// Observable process states in struct pm_proc_info::state (PM_OP_PROCLIST)
+// Observable process states in struct pm_proc_info::state
 #define PM_STATE_LIVE         1U
 #define PM_STATE_WAIT         2U
 #define PM_STATE_EXITING      3U
 #define PM_STATE_ZOMBIE       4U
 
-// Process role flags in struct pm_proc_info::flags (PM_OP_PROCLIST)
+// Role flag in struct pm_proc_info::flags (set by init SRV_OP_LIST, 0 in proclist)
 #define PM_INFO_SVC           (1U << 0)
 
 // Architecture-neutral user VM mapping flags (SYS_proc_vm_alloc)
@@ -76,7 +69,7 @@ struct pm_exec_hdr {
   uint32 reserved;
 };
 
-// Exited task record drained by procd via SYS_proc_reap
+// Exited task record drained by init / procd via SYS_proc_reap
 struct proc_exit_event {
   int pid;
   int exit_code;
@@ -91,7 +84,7 @@ struct proc_exec_commit {
   uint64 envp_sp;
 };
 
-// Process / service directory entry returned by PM_OP_PROCLIST
+// Process / service directory entry returned by PM_OP_PROCLIST and SRV_OP_LIST
 struct pm_proc_info {
   int    pid;
   int    ppid;

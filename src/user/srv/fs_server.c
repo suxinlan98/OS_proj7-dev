@@ -4,16 +4,11 @@
 //
 
 #include "kernel/include/types.h"
-#include "include/fs_param.h"
 #include "kernel/include/ipc.h"
 #include "abi/blk_abi.h"
 #include "abi/fs_abi.h"
 #include "user/lib/user.h"
 #include "user/srv/fs_server.h"
-
-_Static_assert(ROOTDEV == BLK_VOL_XV6, "ROOTDEV must match BLK_VOL_XV6");
-_Static_assert(EXT2DEV == BLK_VOL_EXT2, "EXT2DEV must match BLK_VOL_EXT2");
-_Static_assert(FAT32DEV == BLK_VOL_FAT32, "FAT32DEV must match BLK_VOL_FAT32");
 
 uint
 fs_dirent_pack(void *dst, uint64 ino, uint8 type,
@@ -126,7 +121,7 @@ check_session(const struct fs_server *srv, const struct ipc_request_msg *req)
 }
 
 int
-fs_server_query_blk(int blk_cap, uint64 expected_dev, uint64 *vol_blocks_out)
+fs_server_query_blk(int blk_cap, uint64 *vol_blocks_out)
 {
   if(blk_cap < 0 || vol_blocks_out == 0)
     return FS_ERR_INVAL;
@@ -138,7 +133,7 @@ fs_server_query_blk(int blk_cap, uint64 expected_dev, uint64 *vol_blocks_out)
   breq.tag = BLK_OP_INFO;
   if(ipc_call(blk_cap, &breq, &brep) != EIPC_OK || brep.status < 0)
     return FS_ERR_IO;
-  if(brep.data[1] != BLK_BSIZE || brep.data[3] != expected_dev)
+  if(brep.data[1] != BLK_BSIZE || brep.data[0] == 0)
     return FS_ERR_INVAL;
 
   *vol_blocks_out = brep.data[0];
@@ -249,7 +244,7 @@ dispatch_mount(struct fs_server *srv, const struct ipc_request_msg *req)
   }
 
   uint64 vol_blocks = 0;
-  int brc = fs_server_query_blk(srv->blk_cap, req->data[0], &vol_blocks);
+  int brc = fs_server_query_blk(srv->blk_cap, &vol_blocks);
   if(brc != FS_OK){
     reply_status(srv, req->rcvid, brc);
     return;
@@ -294,7 +289,7 @@ dispatch_fsck(struct fs_server *srv, const struct ipc_request_msg *req)
   srv->client_badge = req->badge;
 
   uint64 vol_blocks = 0;
-  int brc = fs_server_query_blk(srv->blk_cap, req->data[0], &vol_blocks);
+  int brc = fs_server_query_blk(srv->blk_cap, &vol_blocks);
   if(brc != FS_OK){
     reply_status(srv, req->rcvid, brc);
     return;

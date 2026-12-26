@@ -969,20 +969,22 @@ vfs_link_path(int pid, char *oldpath, char *newpath)
 }
 
 static int
-vfs_valid_mount_dev(int dev)
+vfs_valid_mount_dev(enum fs_type type, int dev)
 {
-  return dev == EXT2DEV || dev == FAT32DEV;
+  return (type == FS_EXT2 && dev == EXT2DEV) ||
+         (type == FS_FAT32 && dev == FAT32DEV);
 }
 
 int
 vfs_mount_begin(int pid, char *fstype_str, char *path, int dev,
                 struct mount **mnt_out)
 {
-  if(fstype_str == 0 || path == 0 || !vfs_valid_mount_dev(dev) || mnt_out == 0)
+  if(fstype_str == 0 || path == 0 || mnt_out == 0)
     return -1;
 
   enum fs_type type = vfs_parse_fstype(fstype_str);
-  if(type == FS_NONE || type == FS_XV6 || fs_cap_for(type) < 0)
+  if(type == FS_NONE || type == FS_XV6 ||
+     !vfs_valid_mount_dev(type, dev) || fs_cap_for(type) < 0)
     return -1;
   if(vfs_async_fsck_busy(type))
     return -1;
@@ -1174,11 +1176,12 @@ vfs_umount_detach(struct mount *mnt)
 int
 vfs_fsck_validate(char *fstype_str, int dev, enum fs_type *type_out)
 {
-  if(fstype_str == 0 || !vfs_valid_mount_dev(dev))
+  if(fstype_str == 0)
     return -1;
 
   enum fs_type type = vfs_parse_fstype(fstype_str);
-  if(type == FS_NONE || type == FS_XV6 || fs_cap_for(type) < 0)
+  if(type == FS_NONE || type == FS_XV6 ||
+     !vfs_valid_mount_dev(type, dev) || fs_cap_for(type) < 0)
     return -1;
 
   for(int i = 0; i < NMOUNT; i++){

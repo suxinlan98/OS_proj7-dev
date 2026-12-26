@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
-// ps: Query and display resident microkernel services and user processes
-// from procd via proclist() (`ps` for all tasks, `ps -s` for services only).
+// ps: Query and display resident microkernel services (via srvlist() from init)
+// and POSIX user processes (via proclist() from procd), merged by ascending PID
+// (`ps` for all tasks, `ps -s` for services only).
 //
 
 #include "kernel/include/types.h"
@@ -10,7 +11,8 @@
 #include "abi/pm_abi.h"
 #include "user/lib/user.h"
 
-static struct pm_proc_info infos[NPROC];
+static struct pm_proc_info srv_infos[NPROC];
+static struct pm_proc_info usr_infos[NPROC];
 
 static const char *
 state_label(uint16 st)
@@ -56,6 +58,17 @@ print_padded_int(int v, int width)
     write(1, " ", 1);
 }
 
+static void
+print_entry(const struct pm_proc_info *info)
+{
+  int is_svc = (info->flags & PM_INFO_SVC) != 0;
+  print_padded_int(info->pid, 6);
+  print_padded_int(info->ppid, 6);
+  printf("%s  ", is_svc ? "svc " : "user");
+  print_padded_int(info->tier, 6);
+  printf("%s  %s\n", state_label(info->state), info->name);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -68,23 +81,28 @@ main(int argc, char *argv[])
     exit(1);
   }
 
-  int n = proclist(infos, NPROC);
-  if(n < 0){
-    fprintf(2, "ps: proclist failed\n");
+  int ns = srvlist(srv_infos, NPROC);
+  if(ns < 0){
+    fprintf(2, "ps: srvlist failed\n");
     exit(1);
   }
 
-  printf("PID   PPID  ROLE  TIER  STATE   NAME\n");
-  for(int i = 0; i < n; i++){
-    int is_svc = (infos[i].flags & PM_INFO_SVC) != 0;
-    if(svc_only && !is_svc)
-      continue;
+  int nu = 0;
+  if(!svc_only){
+    nu = proclist(usr_infos, NPROC);
+    if(nu < 0){
+      fprintf(2, "ps: proclist failed\n");
+      exit(1);
+    }
+  }
 
-    print_padded_int(infos[i].pid, 6);
-    print_padded_int(infos[i].ppid, 6);
-    printf("%s  ", is_svc ? "svc " : "user");
-    print_padded_int(infos[i].tier, 6);
-    printf("%s  %s\n", state_label(infos[i].state), infos[i].name);
+  printf("PID   PPID  ROLE  TIER  STATE   NAME\n");
+  int si = 0, ui = 0;
+  while(si < ns || ui < nu){
+    if(ui >= nu || (si < ns && srv_infos[si].pid <= usr_infos[ui].pid))
+      print_entry(&srv_infos[si++]);
+    else
+      print_entry(&usr_infos[ui++]);
   }
 
   exit(0);

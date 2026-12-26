@@ -115,7 +115,7 @@ test_write_edge_cases(void)
 static void
 test_init_kill_protection(void)
 {
-  if(findpid("init") != 1)
+  if(findsrvpid("init") != 1)
     fail("init not found before kill test");
 
   // Ordinary users must not be able to terminate the system supervisor.
@@ -125,14 +125,14 @@ test_init_kill_protection(void)
   // Give init a scheduling window: if killed was wrongly set, its trap
   // return path would call kexit() and panic before this check.
   pause(2);
-  if(findpid("init") != 1)
+  if(findsrvpid("init") != 1)
     fail("init disappeared after rejected kill(1)");
 
   // Rejection must be idempotent and still leave no side effects.
   if(kill(1) != -1)
     fail("second kill(1) should be rejected");
   pause(2);
-  if(findpid("init") != 1)
+  if(findsrvpid("init") != 1)
     fail("init disappeared after second rejected kill(1)");
 
   // The ordinary fork/wait path must remain usable afterwards.

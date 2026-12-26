@@ -148,8 +148,9 @@ async_release(struct vfs_async_req *r, int reply_needed, int status)
   struct vnode *vp = r->vp;
 
   if(kind == VFS_ASYNC_READ || kind == VFS_ASYNC_WRITE || kind == VFS_ASYNC_GETDENTS){
-    if(vf_idx >= 0 && vf_idx < NFILE)
-      vfiles[vf_idx].io_busy = 0;
+    struct vfs_file *vf = vfile_get(vf_idx);
+    if(vf != 0)
+      vf->io_busy = 0;
   }
   if(vp != 0){
     if(kind == VFS_ASYNC_WRITE && vp->write_busy > 0)
@@ -209,10 +210,17 @@ async_submit_chunk(struct vfs_async_req *r, int slot, int reload_write)
     freq.tag = (r->kind == VFS_ASYNC_GETDENTS) ? FS_OP_READDIR : FS_OP_READ;
     g.flags = IPC_GRANT_W;
   }
+  uint64 req_off = 0;
+  if(r->kind == VFS_ASYNC_EXEC_READ){
+    req_off = (uint64)r->file_off;
+  } else {
+    struct vfs_file *vf = vfile_get(r->vf_idx);
+    if(vf == 0)
+      return -1;
+    req_off = (uint64)vf->off;
+  }
   freq.data[0] = r->vp->inum;
-  freq.data[1] = (r->kind == VFS_ASYNC_EXEC_READ)
-                 ? (uint64)r->file_off
-                 : (uint64)vfiles[r->vf_idx].off;
+  freq.data[1] = req_off;
   freq.data[2] = (uint64)chunk;
   g.va = (uint64)async_bufs[slot];
   g.len = chunk;
@@ -229,7 +237,9 @@ static int
 async_start_vfile_op(const struct ipc_request_msg *req, enum vfs_async_kind kind,
                      int vf_idx, uint32 n)
 {
-  struct vfs_file *vf = &vfiles[vf_idx];
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0 || vf->vp == 0)
+    return -1;
   int busy = (vf->vp->write_busy > 0) ||
              (kind != VFS_ASYNC_FSTAT && vf->io_busy) ||
              (kind == VFS_ASYNC_WRITE && vf->vp->io_inflight > 0);
@@ -472,7 +482,7 @@ on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *don
     return;
   }
 
-  struct vfs_file *vf = &vfiles[r->vf_idx];
+  struct vfs_file *vf = vfile_get(r->vf_idx);
   if(got < 0 || (uint32)got > r->cur_chunk || !vfs_file_inode_ok(vf)){
     async_release(r, 1, (r->done > 0) ? (int)r->done : -1);
     return;
@@ -515,9 +525,9 @@ on_write_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *do
     return;
   }
 
-  struct vfs_file *vf = &vfiles[r->vf_idx];
+  struct vfs_file *vf = vfile_get(r->vf_idx);
   int w = done->reply.status;
-  if(w < 0 || (uint32)w > r->cur_chunk){
+  if(vf == 0 || w < 0 || (uint32)w > r->cur_chunk){
     async_release(r, 1, (r->done > 0) ? (int)r->done : -1);
     return;
   }
@@ -549,7 +559,7 @@ on_fstat_done(struct vfs_async_req *r, const struct ipc_async_done *done)
   if(async_check_io_reply(r, done, 0, 1) < 0)
     return;
 
-  struct vfs_file *vf = &vfiles[r->vf_idx];
+  struct vfs_file *vf = vfile_get(r->vf_idx);
   if(done->reply.status != 0 || !vfs_file_inode_ok(vf)){
     async_release(r, 1, -1);
     return;

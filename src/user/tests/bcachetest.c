@@ -1053,6 +1053,214 @@ test_async_pipeline_and_try_read(void)
   printf("bcachetest: async_pipeline_and_try_read ok\n");
 }
 
+static int
+mock_resolve_slice(uint64 badge, uint64 total_blocks,
+                   uint64 *base_out, uint64 *size_out)
+{
+  if(badge == 0)
+    return EIPC_PERM;
+  if(badge == BLK_VOL_RAW){
+    if(total_blocks == 0)
+      return EIPC_INVAL;
+    *base_out = 0;
+    *size_out = total_blocks;
+    return EIPC_OK;
+  }
+  if((badge & BLK_BADGE_SLICE_BIT) != 0 &&
+     (badge >> 63) == 0 &&
+     ((badge >> 61) & 1ULL) == 0){
+    uint64 base = BLK_SLICE_BASE(badge);
+    uint64 cnt = BLK_SLICE_COUNT(badge);
+    if(base >= total_blocks)
+      return EIPC_INVAL;
+    uint64 rem = total_blocks - base;
+    uint64 sz = (cnt == 0) ? rem : cnt;
+    if(sz == 0 || sz > rem)
+      return EIPC_INVAL;
+    *base_out = base;
+    *size_out = sz;
+    return EIPC_OK;
+  }
+  return EIPC_PERM;
+}
+
+static void
+mock_slice_blk_server(int srv_cap)
+{
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+
+  for(;;){
+    int rc = ipc_recv(srv_cap, &req);
+    if(rc == EIPC_DEAD)
+      break;
+    if(rc != EIPC_OK)
+      exit(2);
+
+    memset(&rep, 0, sizeof(rep));
+    uint64 base = 0, sz = 0;
+    int vrc = mock_resolve_slice(req.badge, MOCK_BLOCKS, &base, &sz);
+    if(vrc != EIPC_OK){
+      rep.status = vrc;
+      if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+        exit(3);
+      continue;
+    }
+
+    if(req.tag == BLK_OP_INFO){
+      rep.status = 0;
+      rep.data[0] = sz;
+      rep.data[1] = BLK_BSIZE;
+      rep.data[2] = BLK_MAX_IO_BLOCKS;
+      rep.data[3] = base;
+    } else if(req.tag == BLK_OP_READ || req.tag == BLK_OP_WRITE){
+      uint64 blk = req.data[0];
+      uint64 nblks = req.data[1];
+      uint64 nbytes = nblks * BLK_BSIZE;
+      uint16 need = (req.tag == BLK_OP_WRITE) ? IPC_GRANT_R : IPC_GRANT_W;
+      if(nblks == 0 || nblks > BLK_MAX_IO_BLOCKS ||
+         blk >= sz || nblks > sz - blk ||
+         req.grant_len[0] < nbytes || (req.grant_flags[0] & need) == 0){
+        rep.status = EIPC_INVAL;
+      } else if(req.tag == BLK_OP_WRITE){
+        rep.status = (ipc_grant_read(req.rcvid, 0, g_disk[base + blk], 0, nbytes) == EIPC_OK)
+                       ? (int)nbytes : -1;
+      } else {
+        rep.status = (ipc_grant_write(req.rcvid, 0, 0, g_disk[base + blk], nbytes) == EIPC_OK)
+                       ? (int)nbytes : -1;
+      }
+    } else {
+      rep.status = EIPC_INVAL;
+    }
+    if(ipc_reply(req.rcvid, &rep) != EIPC_OK)
+      exit(4);
+  }
+  ipc_close(srv_cap);
+  exit(0);
+}
+
+static void
+test_slice_badge_encoding(void)
+{
+  // 1. Macro bitfield round-trip and full 31-bit base / 30-bit count boundary checks.
+  uint64 b0 = BLK_SLICE_BADGE(0, 4000);
+  uint64 b1 = BLK_SLICE_BADGE(4000, 8192);
+  uint64 b2 = BLK_SLICE_BADGE(12192, 0);
+  uint64 bmax = BLK_SLICE_BADGE(BLK_SLICE_BASE_MASK, BLK_SLICE_COUNT_MASK);
+
+  if((b0 & BLK_BADGE_SLICE_BIT) == 0 || (b0 >> 63) != 0 || ((b0 >> 61) & 1ULL) != 0 ||
+     BLK_SLICE_BASE(b0) != 0 || BLK_SLICE_COUNT(b0) != 4000)
+    fail("BLK_SLICE_BADGE(0, 4000) bitfield mismatch");
+  if(BLK_SLICE_BASE(b1) != 4000 || BLK_SLICE_COUNT(b1) != 8192)
+    fail("BLK_SLICE_BADGE(4000, 8192) bitfield mismatch");
+  if(BLK_SLICE_BASE(b2) != 12192 || BLK_SLICE_COUNT(b2) != 0)
+    fail("BLK_SLICE_BADGE(12192, 0) bitfield mismatch");
+  if((bmax >> 63) != 0 || ((bmax >> 61) & 1ULL) != 0 ||
+     BLK_SLICE_BASE(bmax) != BLK_SLICE_BASE_MASK ||
+     BLK_SLICE_COUNT(bmax) != BLK_SLICE_COUNT_MASK)
+    fail("BLK_SLICE_BADGE max 31/30-bit fields mismatch");
+  if((BLK_VOL_RAW & BLK_BADGE_SLICE_BIT) != 0 || (BLK_VOL_RAW >> 62) != 0)
+    fail("BLK_VOL_RAW collides with BLK_BADGE_SLICE_BIT");
+
+  // 2. End-to-end IPC slice enforcement (disjoint slices + count==0 tail extension
+  //    + out-of-range EIPC_INVAL + malformed badge EIPC_PERM).
+  struct mock_dev dev;
+  reset_mock_disk(&dev);
+
+  int ep = ipc_ep_create();
+  if(ep < 0)
+    fail("slice ep create failed");
+  int cap_a    = ipc_cap_mint(ep, CAP_W, BLK_SLICE_BADGE(0, 6));
+  int cap_b    = ipc_cap_mint(ep, CAP_W, BLK_SLICE_BADGE(6, 6));
+  int cap_tail = ipc_cap_mint(ep, CAP_W, BLK_SLICE_BADGE(12, 0));
+  int cap_oob1 = ipc_cap_mint(ep, CAP_W, BLK_SLICE_BADGE(MOCK_BLOCKS, 1));
+  int cap_oob2 = ipc_cap_mint(ep, CAP_W, BLK_SLICE_BADGE(10, 7));
+  int cap_hi63 = ipc_cap_mint(ep, CAP_W, (1ULL << 63) | BLK_SLICE_BADGE(0, 4));
+  int cap_old1 = ipc_cap_mint(ep, CAP_W, 1ULL);
+  if(cap_a < 0 || cap_b < 0 || cap_tail < 0 ||
+     cap_oob1 < 0 || cap_oob2 < 0 || cap_hi63 < 0 || cap_old1 < 0)
+    fail("slice cap mint failed");
+
+  struct pm_cap_spec srv_spec = { ep, CAP_R, 0, CAP_NAME_SELF };
+  int pid = proc_fork_cfg(0, PROC_TIER_FREE, &srv_spec, 1);
+  if(pid < 0)
+    fail("slice proc_fork_cfg failed");
+  if(pid == 0){
+    ipc_close(cap_a);
+    ipc_close(cap_b);
+    ipc_close(cap_tail);
+    ipc_close(cap_oob1);
+    ipc_close(cap_oob2);
+    ipc_close(cap_hi63);
+    ipc_close(cap_old1);
+    int srv_cap = ipc_cap_find(CAP_NAME_SELF);
+    if(srv_cap < 0)
+      exit(1);
+    mock_slice_blk_server(srv_cap);
+  }
+  ipc_close(ep);
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg rep;
+  memset(&req, 0, sizeof(req));
+  req.tag = BLK_OP_INFO;
+
+  if(ipc_call(cap_b, &req, &rep) != EIPC_OK || rep.status != 0 ||
+     rep.data[0] != 6 || rep.data[1] != BLK_BSIZE || rep.data[3] != 6)
+    fail("slice B BLK_OP_INFO mismatch");
+  if(ipc_call(cap_tail, &req, &rep) != EIPC_OK || rep.status != 0 ||
+     rep.data[0] != 4 || rep.data[3] != 12)
+    fail("tail slice count==0 BLK_OP_INFO mismatch");
+  if(ipc_call(cap_oob1, &req, &rep) != EIPC_OK || rep.status != EIPC_INVAL ||
+     ipc_call(cap_oob2, &req, &rep) != EIPC_OK || rep.status != EIPC_INVAL)
+    fail("out-of-range slice badge was not rejected with EIPC_INVAL");
+  if(ipc_call(cap_hi63, &req, &rep) != EIPC_OK || rep.status != EIPC_PERM ||
+     ipc_call(cap_old1, &req, &rep) != EIPC_OK || rep.status != EIPC_PERM)
+    fail("high-bit or legacy integer badge was not rejected with EIPC_PERM");
+
+  // Write block 0 of slice B -> must land at physical block 6 without touching slice A!
+  if(bcache_init(&bc, g_bufs, CACHE_SLOTS, cap_b) != 0)
+    fail("slice B bcache_init failed");
+  struct bbuf *bb = bcache_get(&bc, 0);
+  if(bb == 0)
+    fail("slice B get 0 failed");
+  memset(bb->data, 0xE2, BLK_BSIZE);
+  if(bcache_write(&bc, bb) != 0)
+    fail("slice B write 0 failed");
+  bcache_relse(&bc, bb);
+  if(bcache_read(&bc, 6) != 0)
+    fail("slice B out-of-bounds block 6 read unexpectedly succeeded");
+
+  if(bcache_init(&bc, g_bufs, CACHE_SLOTS, cap_a) != 0)
+    fail("slice A bcache_init failed");
+  struct bbuf *ba = bcache_read(&bc, 0);
+  if(ba == 0 || !verify_block_pattern(ba->data, 0))
+    fail("slice B write corrupted slice A block 0");
+  bcache_relse(&bc, ba);
+
+  if(bcache_init(&bc, g_bufs, CACHE_SLOTS, cap_tail) != 0)
+    fail("slice tail bcache_init failed");
+  struct bbuf *bt = bcache_read(&bc, 3);
+  if(bt == 0 || !verify_block_pattern(bt->data, 15))
+    fail("tail slice block 3 did not map to physical block 15");
+  bcache_relse(&bc, bt);
+  if(bcache_read(&bc, 4) != 0)
+    fail("tail slice block 4 read past end unexpectedly succeeded");
+
+  ipc_close(cap_a);
+  ipc_close(cap_b);
+  ipc_close(cap_tail);
+  ipc_close(cap_oob1);
+  ipc_close(cap_oob2);
+  ipc_close(cap_hi63);
+  ipc_close(cap_old1);
+  int st = -1;
+  if(wait(&st) != pid || st != 0)
+    fail("slice mock server exited abnormally");
+
+  printf("bcachetest: slice_badge_encoding ok\n");
+}
+
 int
 main(void)
 {
@@ -1064,6 +1272,7 @@ main(void)
   test_dirty_flush_and_eviction();
   test_ipc_backend();
   test_async_pipeline_and_try_read();
+  test_slice_badge_encoding();
 
   printf("bcachetest: ALL_OK\n");
   exit(0);

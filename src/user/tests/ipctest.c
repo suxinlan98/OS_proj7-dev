@@ -6,6 +6,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
@@ -59,6 +60,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
     int vcap = vfs_cap();
     int pcap = procd_cap();
     int tcap = timerd_cap();
+    int scap = srvd_cap();
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);
@@ -67,7 +69,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
       out_slots[i] = s;
     }
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == tcap)
+      if(s == vcap || s == pcap || s == tcap || s == scap)
         continue;
       int keep = 0;
       for(int i = 0; i < nspecs; i++){
@@ -1927,21 +1929,143 @@ test_ipc_topology_tier_truncation(void)
     ASSERT_EQ(st, 0, "DAG child clean exit");
   }
 
-  // Verify write-once immutability across fork/proc_fork_cfg, user domain ceiling
-  // (99 < procd 105 < vfsd 110), and service domain gate (< 100).
+  // Verify pre-start monotonic tier elevation across fork/proc_fork_cfg, user
+  // domain ceiling (99 < procd 105 < vfsd 110), and service domain gate (< 100).
   ASSERT_EQ(proc_fork_cfg(0, PROC_TIER_SVC_MIN, 0, 0), -1, "remote service tier 100 rejected");
   int bg_pid = proc_fork_cfg(0, PROC_TIER_USER_MAX, 0, 0);
   ASSERT_EQ(bg_pid >= 0, 1, "proc_fork_cfg boot_gate child");
   if(bg_pid == 0){
     TOPO_CHECK(query_self_tier() == PROC_TIER_USER_MAX, 59);
     TOPO_CHECK(proc_set_tier(0, PROC_TIER_USER_MAX) == -1, 60);
-    // Write-once: child already at tier 99 cannot spawn grandchild with a new tier arg!
+    // Lowering tier (99 -> 50) or crossing service ceiling (99 -> 100) is rejected,
+    // while keeping/elevating monotonically (99 -> 99) succeeds!
     TOPO_CHECK(proc_fork_cfg(0, 50, 0, 0) == -1, 60);
-    TOPO_CHECK(proc_fork_cfg(0, PROC_TIER_USER_MAX, 0, 0) == -1, 60);
+    TOPO_CHECK(proc_fork_cfg(0, PROC_TIER_SVC_MIN, 0, 0) == -1, 61);
+    int same_pid = proc_fork_cfg(0, PROC_TIER_USER_MAX, 0, 0);
+    TOPO_CHECK(same_pid >= 0, 62);
+    if(same_pid == 0){
+      TOPO_CHECK(query_self_tier() == PROC_TIER_USER_MAX, 63);
+      exit(0);
+    }
+    int same_st = -1;
+    TOPO_CHECK(wait(&same_st) == same_pid && same_st == 0, 64);
     exit(0);
   }
   wait(&st);
   ASSERT_EQ(st, 0, "boot_gate child clean exit");
+
+  // Multi-generation hierarchical sub-DAG:
+  // tier 0 spawns a tier-15 sub-coordinator, which itself spawns a tier-25
+  // worker via proc_fork_cfg (15 -> 25 downward RPC succeeds, 25 -> 15 upward
+  // call/send truncates with EIPC_TOPO, and 15 -> 14 lowering is rejected -1).
+  int h_coord_ep = ipc_ep_create();
+  ASSERT_EQ(h_coord_ep >= 0, 1, "hier sub-DAG coord_ep");
+  int h_coord_cli = ipc_cap_mint(h_coord_ep, CAP_W, 0x0015ULL);
+  ASSERT_EQ(h_coord_cli >= 0, 1, "hier sub-DAG coord_cli");
+  struct cap_grant_spec h_cspec = { h_coord_ep, CAP_R, 0 };
+  int h_coord_r = -1;
+  int h_coord_pid = fork_with_caps_tiered(&h_cspec, 1, &h_coord_r, 15);
+  if(h_coord_pid == 0){
+    TOPO_CHECK(query_self_tier() == 15, 80);
+    TOPO_CHECK(proc_fork_cfg(0, 14, 0, 0) == -1, 81);
+    TOPO_CHECK(proc_fork_cfg(0, PROC_TIER_SVC_MIN, 0, 0) == -1, 82);
+
+    int h_work_ep = ipc_ep_create();
+    TOPO_CHECK(h_work_ep >= 0, 83);
+    int h_work_cli = ipc_cap_mint(h_work_ep, CAP_W, 0x1525ULL);
+    TOPO_CHECK(h_work_cli >= 0, 84);
+
+    struct pm_cap_spec wspecs[2] = {
+      { h_work_ep,   CAP_R, 0,          "sub.work.r" },
+      { h_coord_r,   0,     0,          "" }, // unused placeholder replaced below
+    };
+    // Mint a CAP_W to a second local endpoint owned by tier-15 sub-coordinator
+    // so tier-25 worker can attempt upward 25 -> 15 call/send.
+    int up15_ep = ipc_ep_create();
+    TOPO_CHECK(up15_ep >= 0, 85);
+    int up15_r = ipc_cap_mint(up15_ep, CAP_R, 0);
+    TOPO_CHECK(up15_r >= 0, 86);
+    wspecs[1].src_cap = up15_ep;
+    wspecs[1].rights = CAP_W;
+    wspecs[1].badge = 0x2515ULL;
+    strcpy(wspecs[1].name, "sub.up15.w");
+
+    int wpid = proc_fork_cfg(0, 25, wspecs, 2);
+    TOPO_CHECK(wpid >= 0, 87);
+    if(wpid == 0){
+      ipc_close(h_work_cli);
+      TOPO_CHECK(query_self_tier() == 25, 88);
+      TOPO_CHECK(proc_fork_cfg(0, 24, 0, 0) == -1, 89);
+
+      int wr = ipc_cap_find("sub.work.r");
+      int uw = ipc_cap_find("sub.up15.w");
+      TOPO_CHECK(wr >= 0 && uw >= 0, 90);
+
+      struct ipc_request_msg wreq, ureq;
+      struct ipc_reply_msg wrep, urep;
+      TOPO_CHECK(ipc_recv(wr, &wreq) == EIPC_OK, 91);
+      TOPO_CHECK(wreq.badge == 0x1525ULL && wreq.tag == 0xA15ULL, 92);
+
+      // Upward 25 -> 15 call and send MUST truncate with EIPC_TOPO!
+      memset(&ureq, 0, sizeof(ureq));
+      memset(&urep, 0, sizeof(urep));
+      ureq.tag = 0xBAD;
+      TOPO_CHECK(ipc_call(uw, &ureq, &urep) == EIPC_TOPO, 93);
+      TOPO_CHECK(ipc_send(uw, &ureq) == EIPC_TOPO, 94);
+
+      memset(&wrep, 0, sizeof(wrep));
+      wrep.status = 0;
+      wrep.data[0] = wreq.data[0] + 2500ULL;
+      TOPO_CHECK(ipc_reply(wreq.rcvid, &wrep) == EIPC_OK, 95);
+
+      ipc_close(wr);
+      ipc_close(uw);
+      exit(0);
+    }
+    ipc_close(h_work_ep);
+    ipc_close(up15_ep);
+
+    struct ipc_request_msg creq_in, wreq_out;
+    struct ipc_reply_msg crep_out, wrep_in;
+    TOPO_CHECK(ipc_recv(h_coord_r, &creq_in) == EIPC_OK, 96);
+    TOPO_CHECK(creq_in.badge == 0x0015ULL && creq_in.tag == 0xA00ULL, 97);
+
+    // Downward 15 -> 25 RPC succeeds!
+    memset(&wreq_out, 0, sizeof(wreq_out));
+    memset(&wrep_in, 0, sizeof(wrep_in));
+    wreq_out.tag = 0xA15ULL;
+    wreq_out.data[0] = creq_in.data[0] + 150ULL;
+    TOPO_CHECK(ipc_call(h_work_cli, &wreq_out, &wrep_in) == EIPC_OK, 98);
+    TOPO_CHECK(wrep_in.status == 0, 99);
+
+    ipc_close(h_work_cli);
+    ipc_close(up15_r);
+    int wst = -1;
+    TOPO_CHECK(wait(&wst) == wpid && wst == 0, 100);
+
+    memset(&crep_out, 0, sizeof(crep_out));
+    crep_out.status = 0;
+    crep_out.data[0] = wrep_in.data[0] + 1ULL;
+    TOPO_CHECK(ipc_reply(creq_in.rcvid, &crep_out) == EIPC_OK, 101);
+    ipc_close(h_coord_r);
+    exit(0);
+  }
+  ipc_close(h_coord_ep);
+
+  struct ipc_request_msg hreq;
+  struct ipc_reply_msg hrep;
+  memset(&hreq, 0, sizeof(hreq));
+  memset(&hrep, 0, sizeof(hrep));
+  hreq.tag = 0xA00ULL;
+  hreq.data[0] = 9ULL;
+  ASSERT_EQ(ipc_call(h_coord_cli, &hreq, &hrep), EIPC_OK,
+            "hierarchical sub-DAG 0 -> 15 -> 25 RPC");
+  ASSERT_EQ(hrep.status, 0, "hierarchical sub-DAG reply status");
+  ASSERT_EQ(hrep.data[0], 9ULL + 150ULL + 2500ULL + 1ULL,
+            "hierarchical sub-DAG payload");
+  ipc_close(h_coord_cli);
+  ASSERT_EQ(wait(&st), h_coord_pid, "reap tier-15 sub-coordinator");
+  ASSERT_EQ(st, 0, "tier-15 sub-coordinator clean exit");
 
   int p1 = proc_fork_cfg(0, PROC_TIER_USER_MAX, 0, 0);
   ASSERT_EQ(p1 >= 0, 1, "proc_fork_cfg user ceiling probe");
@@ -2119,9 +2243,11 @@ run_exec_cap_probe(void)
   int vcap = ipc_cap_find(CAP_NAME_VFSD);
   int pcap = ipc_cap_find(CAP_NAME_PROCD);
   int tcap = ipc_cap_find(CAP_NAME_TIMERD);
+  int scap = ipc_cap_find(CAP_NAME_SRVD);
   if(vcap < 0 || vfs_cap() != vcap ||
      pcap < 0 || procd_cap() != pcap ||
-     tcap < 0 || timerd_cap() != tcap)
+     tcap < 0 || timerd_cap() != tcap ||
+     scap < 0 || srvd_cap() != scap)
     return 11;
 
   // Inherited CAP_R/CAP_GRANT_* from parent must still be absent after fork+execve.
@@ -2272,11 +2398,13 @@ test_cap_name_table_and_inheritance(void)
     int vcap = vfs_cap();
     int pcap = procd_cap();
     int tcap = timerd_cap();
+    int scap = srvd_cap();
     int anon_slot = -1;
     int anon_cnt = 0;
     char gname[NCAPNAME];
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == tcap || s == cli_w || s == cli_n)
+      if(s == vcap || s == pcap || s == tcap || s == scap ||
+         s == cli_w || s == cli_n)
         continue;
       if(ipc_cap_get_name(s, gname, sizeof(gname)) >= 0){
         anon_slot = s;
@@ -2952,7 +3080,7 @@ measure_free_pages_and_oom(int check_oom)
       int held[NOIPC];
       int nheld = 0;
       int saw_oom_nospace = 0;
-      for(int i = 0; i < NOIPC - 3; i++){
+      for(int i = 0; i < NOIPC - 4; i++){
         int c = ipc_ep_create();
         if(c == EIPC_NOSPACE){
           saw_oom_nospace = 1;
@@ -2977,7 +3105,7 @@ measure_free_pages_and_oom(int check_oom)
       // Once RAM is restored, dynamic chunk allocation immediately scales past chunk 0.
       int held[NOIPC];
       int nheld = 0;
-      for(int i = 0; i < NOIPC - 3; i++){
+      for(int i = 0; i < NOIPC - 4; i++){
         int c = ipc_ep_create();
         if(c < 0)
           exit(-106);
@@ -3125,7 +3253,7 @@ test_dynamic_ep_and_async_pools(void)
     int pid = fork();
     ASSERT_EQ(pid >= 0, 1, "dyn worker fork");
     if(pid == 0){
-      // Inherited vfs, procd, timerd, bar_w, srv_w (5 slots); 11 slots free!
+      // Inherited vfsd, procd, timerd, srvd, bar_w, srv_w (6 slots); 10 slots free!
       int rep_raw = ipc_ep_create();
       if(rep_raw < 0)
         exit(10);
@@ -3202,6 +3330,10 @@ test_dynamic_ep_and_async_pools(void)
         got += n;
       }
 
+      ipc_close(rep_r);
+      ipc_close(srv_w);
+      ipc_close(bar_w);
+
       // Verify all 9 extra dynamically allocated endpoints are live & functional, then close.
       for(int e = 0; e < DYN_EXTRA_EPS; e++){
         int r = ipc_cap_mint(extra_eps[e], CAP_R, 0);
@@ -3211,9 +3343,6 @@ test_dynamic_ep_and_async_pools(void)
           exit(90 + e);
       }
 
-      ipc_close(rep_r);
-      ipc_close(srv_w);
-      ipc_close(bar_w);
       exit(0);
     }
     wpids[w] = pid;
@@ -3659,9 +3788,9 @@ test_timerd_and_wait_nohang(void)
   int clean_pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, 0, 0);
   ASSERT_EQ(clean_pid >= 0, 1, "FORK_CLEAN_CAPS child for timerd cache reset");
   if(clean_pid == 0){
-    if(timerd_cap() != EIPC_NOENT)
+    if(timerd_cap() != EIPC_NOENT || srvd_cap() != EIPC_NOENT)
       exit(1);
-    if(pause(1) != -1)
+    if(pause(1) != -1 || findsrvpid("init") != -1)
       exit(2);
     exit(0);
   }

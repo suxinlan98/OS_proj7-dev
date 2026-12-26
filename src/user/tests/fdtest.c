@@ -17,6 +17,7 @@
 #include "kernel/include/ipc.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/srv_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -487,8 +488,11 @@ test_privilege_isolation(void)
   int pcap = procd_cap();
   if(pcap < 0 || pcap != ipc_cap_find(CAP_NAME_PROCD))
     fail("failed to resolve CAP_NAME_PROCD");
+  int scap = srvd_cap();
+  if(scap < 0 || scap != ipc_cap_find(CAP_NAME_SRVD))
+    fail("failed to resolve CAP_NAME_SRVD");
 
-  int pm_pid = findpid("procd");
+  int pm_pid = findsrvpid("procd");
   if(pm_pid <= 1)
     fail("failed to resolve live procd PID");
   if(kill(1) != -1 || kill(pm_pid) != -1)
@@ -557,22 +561,23 @@ test_privilege_isolation(void)
   if(ipc_notify(vcap, VFS_NOTIFY_CONSOLE_RX) != EIPC_PERM)
     fail("ordinary process allowed ipc_notify() on CAP_W-only CAP_NAME_VFSD");
 
-  // Spoofed PM_OP_REGISTER_SVC / PM_OP_PUBLISH_SVC without PM_BADGE_INIT must fail.
+  // Verify unknown/removed opcodes on procd and srvd are rejected cleanly.
   memset(&req, 0, sizeof(req));
   memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_REGISTER_SVC;
-  req.data[0] = getpid();
-  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != -1)
-    fail("spoofed PM_OP_REGISTER_SVC was not rejected");
+  req.tag = 99;
+  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != EIPC_INVAL)
+    fail("unknown PM opcode was not rejected with EIPC_INVAL");
+  if(ipc_call(scap, &req, &resp) != EIPC_OK || resp.status != EIPC_INVAL)
+    fail("unknown SRV opcode was not rejected with EIPC_INVAL");
+  if(ipc_notify(scap, 1ULL) != EIPC_PERM)
+    fail("ordinary process allowed ipc_notify() on CAP_W-only CAP_NAME_SRVD");
 
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  req.tag = PM_OP_PUBLISH_SVC;
-  req.data[0] = getpid();
-  if(ipc_call(pcap, &req, &resp) != EIPC_OK || resp.status != -1)
-    fail("spoofed PM_OP_PUBLISH_SVC was not rejected");
-
-  // Verify PM_OP_PROCLIST / proclist() directory query & /ps utility:
+  // Verify SRV_OP_FINDPID / SRV_OP_LIST (init) and PM_OP_PROCLIST (procd) separation:
+  if(findsrvpid(0) != -1 || findsrvpid("") != -1 ||
+     findsrvpid("no_such_svc") != -1 || findsrvpid("fdtest") != -1)
+    fail("findsrvpid() accepted invalid, missing, or user process name");
+  if(srvlist(0, -1) != -1 || srvlist(0, 4) != -1)
+    fail("srvlist() accepted invalid NULL/negative arguments");
   if(proclist(0, -1) != -1 || proclist(0, 4) != -1)
     fail("proclist() accepted invalid NULL/negative arguments");
 
@@ -588,9 +593,12 @@ test_privilege_isolation(void)
   if(ipc_call_grant(pcap, &req, &resp, &bad_g, 1) != EIPC_OK || resp.status != -1)
     fail("PM_OP_PROCLIST accepted undersized grant buffer");
 
-  int total_cnt = proclist(0, 0);
-  if(total_cnt < 11)
-    fail("proclist(0, 0) returned fewer than 11 active system/user tasks");
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = SRV_OP_LIST;
+  req.data[0] = 2;
+  if(ipc_call_grant(scap, &req, &resp, &bad_g, 1) != EIPC_OK || resp.status != -1)
+    fail("SRV_OP_LIST accepted undersized grant buffer");
 
   static const struct {
     const char *name;
@@ -609,8 +617,36 @@ test_privilege_isolation(void)
     { "timerd",       135, 1 },
   };
 
+  int svc_cnt = srvlist(0, 0);
+  if(svc_cnt != 10)
+    fail("srvlist(0, 0) did not return all 10 resident system tasks");
+
+  static struct pm_proc_info slist[NPROC];
+  int nslist = srvlist(slist, NPROC);
+  if(nslist != 10)
+    fail("srvlist(slist, NPROC) did not return 10 entries");
+
+  uint svc_seen_mask = 0;
+  for(int i = 0; i < nslist; i++){
+    if(i > 0 && slist[i - 1].pid >= slist[i].pid)
+      fail("srvlist() output not strictly sorted by ascending PID");
+    if((slist[i].flags & PM_INFO_SVC) == 0 || slist[i].state != PM_STATE_LIVE)
+      fail("srvlist() entry missing PM_INFO_SVC or PM_STATE_LIVE");
+    for(uint s = 0; s < sizeof(expected_svcs) / sizeof(expected_svcs[0]); s++){
+      if(strcmp(slist[i].name, expected_svcs[s].name) == 0){
+        if(slist[i].tier != expected_svcs[s].tier ||
+           slist[i].ppid != expected_svcs[s].ppid ||
+           slist[i].pid != findsrvpid(expected_svcs[s].name))
+          fail("service directory entry in srvlist() mismatch");
+        svc_seen_mask |= (1U << s);
+      }
+    }
+  }
+  if(svc_seen_mask != ((1U << 10) - 1U))
+    fail("srvlist() missing expected resident services");
+
   // Spawn a tiered child that exits into PM_STATE_ZOMBIE before wait(), so
-  // proclist() verifies live services, self, and zombie tier/state tracking.
+  // proclist() verifies pure POSIX user processes (zero service entries!).
   int zchild = proc_fork_cfg(0, 37, 0, 0);
   if(zchild < 0)
     fail("proc_fork_cfg for proclist zombie check failed");
@@ -632,41 +668,31 @@ test_privilege_isolation(void)
       break;
     pause(1);
   }
-  if(nlist < 12)
-    fail("proclist(plist, NPROC) missing expected tasks");
+  if(nlist < 2)
+    fail("proclist(plist, NPROC) missing expected user tasks");
 
   int saw_self = 0, saw_zchild = 0;
-  uint svc_seen_mask = 0;
   for(int i = 0; i < nlist; i++){
     if(i > 0 && plist[i - 1].pid >= plist[i].pid)
       fail("proclist() output not strictly sorted by ascending PID");
+    if((plist[i].flags & PM_INFO_SVC) != 0 || plist[i].pid == 1)
+      fail("proclist() leaked supervisor/service entry into POSIX user table");
 
     if(plist[i].pid == getpid()){
-      if((plist[i].flags & PM_INFO_SVC) != 0 || plist[i].state != PM_STATE_LIVE)
-        fail("self entry in proclist() has wrong role or state");
+      if(plist[i].state != PM_STATE_LIVE)
+        fail("self entry in proclist() has wrong state");
       saw_self = 1;
     }
     if(plist[i].pid == zchild){
-      if((plist[i].flags & PM_INFO_SVC) != 0 ||
-         plist[i].ppid != getpid() ||
+      if(plist[i].ppid != getpid() ||
          plist[i].tier != 37 ||
          plist[i].state != PM_STATE_ZOMBIE)
         fail("zombie child entry in proclist() mismatch");
       saw_zchild = 1;
     }
-    for(uint s = 0; s < sizeof(expected_svcs) / sizeof(expected_svcs[0]); s++){
-      if(strcmp(plist[i].name, expected_svcs[s].name) == 0){
-        if((plist[i].flags & PM_INFO_SVC) == 0 ||
-           plist[i].tier != expected_svcs[s].tier ||
-           plist[i].ppid != expected_svcs[s].ppid ||
-           plist[i].pid != findpid(expected_svcs[s].name))
-          fail("service directory entry in proclist() mismatch");
-        svc_seen_mask |= (1U << s);
-      }
-    }
   }
-  if(!saw_self || !saw_zchild || svc_seen_mask != ((1U << 10) - 1U))
-    fail("proclist() missing self, zombie child, or resident services");
+  if(!saw_self || !saw_zchild)
+    fail("proclist() missing self or zombie child");
 
   int zst = -1;
   if(wait(&zst) != zchild || zst != 0)
@@ -676,6 +702,79 @@ test_privilege_isolation(void)
     if(plist[i].pid == zchild)
       fail("reaped zombie child still present in proclist()");
   }
+
+  // Anti-hijack check: a live POSIX user process exec'ing a binary named "ext2d"
+  // appears in proclist() as a user process, but MUST NEVER hijack findsrvpid("ext2d")!
+  int real_ext2_pid = findsrvpid("ext2d");
+  if(real_ext2_pid <= 1)
+    fail("findsrvpid(ext2d) failed before anti-hijack check");
+  unlink("/ext2d");
+  if(link("/cat", "/ext2d") != 0)
+    fail("link /cat to /ext2d failed");
+  int imp_in[2], imp_out[2];
+  if(pipe(imp_in) != 0 || pipe(imp_out) != 0){
+    unlink("/ext2d");
+    fail("pipe for ext2d anti-hijack check failed");
+  }
+  int imp_pid = fork();
+  if(imp_pid < 0){
+    unlink("/ext2d");
+    fail("fork for ext2d anti-hijack check failed");
+  }
+  if(imp_pid == 0){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    close(0);
+    if(dup(imp_in[0]) != 0)
+      exit(2);
+    close(imp_in[0]);
+    close(1);
+    if(dup(imp_out[1]) != 1)
+      exit(3);
+    close(imp_out[1]);
+    char *imp_argv[] = { "ext2d", 0 };
+    exec("/ext2d", imp_argv);
+    exit(4);
+  }
+  close(imp_in[0]);
+  close(imp_out[1]);
+  char imp_ch = 'Q', imp_echo = 0;
+  if(write(imp_in[1], &imp_ch, 1) != 1 ||
+     read(imp_out[0], &imp_echo, 1) != 1 ||
+     imp_echo != 'Q'){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    wait(0);
+    unlink("/ext2d");
+    fail("impostor /ext2d exec handshake failed");
+  }
+  if(findsrvpid("ext2d") != real_ext2_pid || findsrvpid("ext2d") == imp_pid){
+    close(imp_in[1]);
+    close(imp_out[0]);
+    wait(0);
+    unlink("/ext2d");
+    fail("user process named ext2d hijacked findsrvpid(ext2d)!");
+  }
+  int saw_impostor = 0;
+  nlist = proclist(plist, NPROC);
+  for(int i = 0; i < nlist; i++){
+    if(plist[i].pid == imp_pid &&
+       strcmp(plist[i].name, "ext2d") == 0 &&
+       (plist[i].flags & PM_INFO_SVC) == 0){
+      saw_impostor = 1;
+      break;
+    }
+  }
+  close(imp_in[1]);
+  close(imp_out[0]);
+  int imp_st = -1;
+  if(wait(&imp_st) != imp_pid || imp_st != 0){
+    unlink("/ext2d");
+    fail("impostor /ext2d did not exit cleanly");
+  }
+  unlink("/ext2d");
+  if(!saw_impostor)
+    fail("impostor user process named ext2d missing from proclist()");
 
   int ps_pipe[2];
   if(pipe(ps_pipe) < 0)
@@ -1073,6 +1172,401 @@ test_async_vfs_concurrency(void)
   printf("fdtest: ASYNC_VFS_CONCURRENCY_OK=%d\n", verified_bytes);
 }
 
+#define DYN_POOL_FILES     8
+#define DYN_POOL_FILE_LEN  128
+#define DYN_POOL_WORKERS   18
+#define DYN_WORKER_PIPES   5
+#define DYN_WORKER_FILES   4
+#define DYN_PIPE_TOK_LEN   24
+
+static void
+dyn_pool_file_name(int idx, char *out)
+{
+  // "/fd_dp_X"
+  out[0] = '/';
+  out[1] = 'f';
+  out[2] = 'd';
+  out[3] = '_';
+  out[4] = 'd';
+  out[5] = 'p';
+  out[6] = '_';
+  out[7] = (char)('0' + idx);
+  out[8] = '\0';
+}
+
+static uchar
+dyn_pool_file_byte(int fidx, int pos)
+{
+  return (uchar)((fidx * 53 + pos * 17 + 0x29) & 0xff);
+}
+
+static uchar
+dyn_pool_pipe_byte(int w, int k, int j)
+{
+  return (uchar)((w * 97 + k * 31 + j * 13 + 0x5a) & 0xff);
+}
+
+// Measure exact system-wide free 4 KiB pages in a short-lived child without
+// allocating any FD or pipe in vfsd during measurement.
+static int
+count_free_pages_vfs(int check_oom_reserves)
+{
+  int pid = fork();
+  if(pid < 0)
+    fail("count_free_pages_vfs fork failed");
+  if(pid == 0){
+    int n = 0;
+    uint64 sz0 = (uint64)sbrk(0);
+    const int steps[3] = { 256, 16, 1 };
+    for(int si = 0; si < 3; si++){
+      int np = steps[si];
+      for(;;){
+        char *a = sbrk(np * 4096);
+        if(a == SBRK_ERROR)
+          break;
+        n += np;
+      }
+    }
+
+    if(check_oom_reserves){
+      // At 0 free physical pages, NPIPE_STATIC (4) and NFILE_STATIC (32)
+      // static OOM reserves in vfsd must still serve pipe() + I/O cleanly,
+      // and exhausting dynamic pipe growth must fail cleanly with -1.
+      int held[6][2];
+      int nheld = 0;
+      for(int i = 0; i < 6; i++){
+        if(pipe(held[i]) < 0)
+          break;
+        uchar tx = (uchar)(0xa0 + i), rx = 0;
+        if(write(held[i][1], &tx, 1) != 1 ||
+           read(held[i][0], &rx, 1) != 1 ||
+           rx != tx)
+          exit(-11);
+        nheld++;
+      }
+      for(int i = 0; i < nheld; i++){
+        close(held[i][0]);
+        close(held[i][1]);
+      }
+      if(nheld < 2 || nheld >= 6)
+        exit(-12);
+    }
+
+    if(sbrk(-((int)((uint64)sbrk(0) - sz0))) == SBRK_ERROR)
+      exit(-13);
+    exit(n);
+  }
+
+  int st = -1;
+  if(wait(&st) != pid || st <= 0)
+    fail("count_free_pages_vfs child failed");
+  return st;
+}
+
+static void
+test_dynamic_vfile_and_pipe_pools(void)
+{
+  printf("[8/8] dynamic page-pooled vfiles (>200) & pipes (>80) + page reclaim... ");
+
+  for(int f = 0; f < DYN_POOL_FILES; f++){
+    char path[16];
+    uchar fbuf[DYN_POOL_FILE_LEN];
+    dyn_pool_file_name(f, path);
+    unlink(path);
+    for(int b = 0; b < DYN_POOL_FILE_LEN; b++)
+      fbuf[b] = dyn_pool_file_byte(f, b);
+    int fd = open(path, O_CREATE | O_RDWR | O_TRUNC);
+    if(fd < 0 || write(fd, fbuf, DYN_POOL_FILE_LEN) != DYN_POOL_FILE_LEN)
+      fail("setup dynamic pool test file failed");
+    close(fd);
+    // Warm read path so bcache/dcache are steady before baseline free0 snapshot.
+    fd = open(path, O_RDONLY);
+    if(fd < 0 || read(fd, fbuf, DYN_POOL_FILE_LEN) != DYN_POOL_FILE_LEN)
+      fail("warm read dynamic pool test file failed");
+    close(fd);
+  }
+
+  (void)count_free_pages_vfs(1);
+  int free0 = count_free_pages_vfs(0);
+
+  // Phase A: 18 concurrent worker processes simultaneously holding:
+  //   - 18 * 5 + 2 + 1 = 93 concurrent live pipes (> 80, exceeding old NPIPE=64)
+  //   - 18 * (5*2 + 4) + 4 + 3 = 259 distinct vfiles (> 200, exceeding old NFILE=100)
+  int ready_p[2], rel_p[2];
+  if(pipe(ready_p) != 0 || pipe(rel_p) != 0)
+    fail("dynamic pool barrier pipe failed");
+
+  for(int w = 0; w < DYN_POOL_WORKERS; w++){
+    int pid = fork();
+    if(pid < 0)
+      fail("dynamic pool worker fork failed");
+    if(pid == 0){
+      close(ready_p[0]);
+      close(rel_p[1]);
+      close(0);
+      close(1);
+      close(2);
+      int rdy_w = dup(ready_p[1]);
+      int go_r = dup(rel_p[0]);
+      close(ready_p[1]);
+      close(rel_p[0]);
+      if(rdy_w != 0 || go_r != 1)
+        exit(20);
+
+      int pfd[DYN_WORKER_PIPES][2];
+      for(int k = 0; k < DYN_WORKER_PIPES; k++){
+        if(pipe(pfd[k]) != 0)
+          exit(30 + k);
+        uchar tok[DYN_PIPE_TOK_LEN];
+        for(int j = 0; j < DYN_PIPE_TOK_LEN; j++)
+          tok[j] = dyn_pool_pipe_byte(w, k, j);
+        if(write(pfd[k][1], tok, DYN_PIPE_TOK_LEN) != DYN_PIPE_TOK_LEN)
+          exit(40 + k);
+      }
+
+      int ffd[DYN_WORKER_FILES];
+      for(int f = 0; f < DYN_WORKER_FILES; f++){
+        int fidx = (w + f) & (DYN_POOL_FILES - 1);
+        char path[16];
+        dyn_pool_file_name(fidx, path);
+        ffd[f] = open(path, O_RDONLY);
+        if(ffd[f] < 0)
+          exit(50 + f);
+        int pre_off = (w * 3 + f * 7) % 40;
+        if(pre_off > 0){
+          uchar pre[40];
+          if(read(ffd[f], pre, pre_off) != pre_off)
+            exit(60 + f);
+          for(int b = 0; b < pre_off; b++){
+            if(pre[b] != dyn_pool_file_byte(fidx, b))
+              exit(65 + f);
+          }
+        }
+      }
+
+      uchar tag = (uchar)(0x80 + w);
+      if(write(rdy_w, &tag, 1) != 1)
+        exit(70);
+
+      uchar gate = 0;
+      if(read(go_r, &gate, 1) != 0)
+        exit(71);
+
+      // Verify all 5 pipes per worker (90 distinct pipes across workers)
+      for(int k = 0; k < DYN_WORKER_PIPES; k++){
+        if(close(pfd[k][1]) != 0)
+          exit(75 + k);
+        uchar rx[DYN_PIPE_TOK_LEN + 4];
+        int got = read(pfd[k][0], rx, DYN_PIPE_TOK_LEN);
+        if(got != DYN_PIPE_TOK_LEN)
+          exit(80 + k);
+        for(int j = 0; j < DYN_PIPE_TOK_LEN; j++){
+          if(rx[j] != dyn_pool_pipe_byte(w, k, j))
+            exit(85 + k);
+        }
+        if(read(pfd[k][0], rx, 1) != 0 || close(pfd[k][0]) != 0)
+          exit(90 + k);
+      }
+
+      // Verify all 4 independent open file descriptions per worker (72 file vfiles)
+      for(int f = 0; f < DYN_WORKER_FILES; f++){
+        int fidx = (w + f) & (DYN_POOL_FILES - 1);
+        int pre_off = (w * 3 + f * 7) % 40;
+        uchar fchk[32];
+        if(read(ffd[f], fchk, sizeof(fchk)) != (int)sizeof(fchk))
+          exit(95 + f);
+        for(int b = 0; b < (int)sizeof(fchk); b++){
+          if(fchk[b] != dyn_pool_file_byte(fidx, pre_off + b))
+            exit(100 + f);
+        }
+        if(close(ffd[f]) != 0)
+          exit(105 + f);
+      }
+
+      close(rdy_w);
+      close(go_r);
+      exit(0);
+    }
+  }
+
+  close(ready_p[1]);
+  close(rel_p[0]);
+
+  uint worker_mask = 0;
+  for(int w = 0; w < DYN_POOL_WORKERS; w++){
+    uchar tag = 0;
+    if(read(ready_p[0], &tag, 1) != 1 ||
+       tag < 0x80 || tag >= (uchar)(0x80 + DYN_POOL_WORKERS))
+      fail("dynamic pool worker readiness handshake failed");
+    uint bit = 1U << (tag - 0x80);
+    if(worker_mask & bit)
+      fail("duplicate dynamic pool worker readiness tag");
+    worker_mask |= bit;
+  }
+  if(worker_mask != ((1U << DYN_POOL_WORKERS) - 1U))
+    fail("incomplete dynamic pool worker mask");
+
+  // At peak occupancy (92 live pipes, >256 live vfiles), exercise one more pipe
+  // (93rd live pipe) and one more file open (>259th live vfile) in the parent!
+  int peak_p[2];
+  if(pipe(peak_p) != 0)
+    fail("93rd concurrent pipe at peak load failed");
+  const char *peak_msg = "PEAK_PIPE_93_OK!";
+  char peak_rx[20];
+  memset(peak_rx, 0, sizeof(peak_rx));
+  if(write(peak_p[1], peak_msg, 16) != 16 ||
+     read(peak_p[0], peak_rx, 16) != 16 ||
+     strcmp(peak_rx, peak_msg) != 0)
+    fail("93rd concurrent pipe I/O mismatch");
+  close(peak_p[0]);
+  close(peak_p[1]);
+
+  char p0_path[16];
+  dyn_pool_file_name(0, p0_path);
+  int peak_fd = open(p0_path, O_RDONLY);
+  if(peak_fd < 0)
+    fail("open >259th concurrent vfile at peak load failed");
+  uchar p0_chk[16];
+  if(read(peak_fd, p0_chk, sizeof(p0_chk)) != (int)sizeof(p0_chk))
+    fail("read >259th concurrent vfile at peak load failed");
+  for(int b = 0; b < (int)sizeof(p0_chk); b++){
+    if(p0_chk[b] != dyn_pool_file_byte(0, b))
+      fail("data mismatch on >259th concurrent vfile");
+  }
+  close(peak_fd);
+
+  // Release all 18 workers to verify & close all 90 worker pipes + 72 file FDs.
+  close(rel_p[1]);
+  for(int w = 0; w < DYN_POOL_WORKERS; w++){
+    int st = -1;
+    if(wait(&st) <= 0 || st != 0)
+      fail("dynamic pool worker verification/close failed");
+  }
+  close(ready_p[0]);
+
+  // Phase B: Out-of-order interleaved upage_free() coalescing test:
+  //   1. First allocate 6 pipes (allocating lower-address dynamic pipe pages).
+  //   2. Next open 36 distinct file FDs across 3 children (allocating a higher-
+  //      address dynamic vfile_pool chunk page above the pipe pages).
+  //   3. Close all 6 pipes FIRST (inserting interior free pages below brk),
+  //      then release the 3 file-holding children so upage_free() coalesces
+  //      both the top vfile chunk page and the interior freed pipe pages!
+  int p_rdy[2], p_rel[2], f_rdy[2], f_rel[2];
+  if(pipe(p_rdy) != 0 || pipe(p_rel) != 0 ||
+     pipe(f_rdy) != 0 || pipe(f_rel) != 0)
+    fail("interleaved coalescing sync pipes failed");
+
+  int p_holder = fork();
+  if(p_holder < 0)
+    fail("fork p_holder failed");
+  if(p_holder == 0){
+    close(p_rdy[0]); close(p_rel[1]);
+    close(f_rdy[0]); close(f_rdy[1]); close(f_rel[0]); close(f_rel[1]);
+    close(0); close(1); close(2);
+    int rw = dup(p_rdy[1]);
+    int gr = dup(p_rel[0]);
+    close(p_rdy[1]); close(p_rel[0]);
+    int hp[6][2];
+    for(int i = 0; i < 6; i++){
+      if(pipe(hp[i]) != 0)
+        exit(10 + i);
+      uchar v = (uchar)(0x33 + i);
+      if(write(hp[i][1], &v, 1) != 1)
+        exit(20 + i);
+    }
+    (void)write(rw, "P", 1);
+    char ch = 0;
+    (void)read(gr, &ch, 1);
+    for(int i = 0; i < 6; i++){
+      uchar v = 0;
+      if(read(hp[i][0], &v, 1) != 1 || v != (uchar)(0x33 + i))
+        exit(30 + i);
+      close(hp[i][0]);
+      close(hp[i][1]);
+    }
+    close(rw); close(gr);
+    exit(0);
+  }
+  close(p_rdy[1]);
+  close(p_rel[0]);
+  char p_ack = 0;
+  if(read(p_rdy[0], &p_ack, 1) != 1 || p_ack != 'P')
+    fail("p_holder readiness failed");
+  close(p_rdy[0]);
+
+  for(int c = 0; c < 3; c++){
+    int fp = fork();
+    if(fp < 0)
+      fail("fork file holder failed");
+    if(fp == 0){
+      close(p_rel[1]);
+      close(f_rdy[0]); close(f_rel[1]);
+      close(0); close(1); close(2);
+      int rw = dup(f_rdy[1]);
+      int gr = dup(f_rel[0]);
+      close(f_rdy[1]); close(f_rel[0]);
+      int hf[12];
+      for(int i = 0; i < 12; i++){
+        char path[16];
+        dyn_pool_file_name(i & (DYN_POOL_FILES - 1), path);
+        hf[i] = open(path, O_RDONLY);
+        if(hf[i] < 0)
+          exit(10 + i);
+      }
+      (void)write(rw, "F", 1);
+      char ch = 0;
+      (void)read(gr, &ch, 1);
+      for(int i = 0; i < 12; i++){
+        uchar b0 = 0;
+        if(read(hf[i], &b0, 1) != 1 ||
+           b0 != dyn_pool_file_byte(i & (DYN_POOL_FILES - 1), 0))
+          exit(30 + i);
+        close(hf[i]);
+      }
+      close(rw); close(gr);
+      exit(0);
+    }
+  }
+  close(f_rdy[1]);
+  close(f_rel[0]);
+  for(int c = 0; c < 3; c++){
+    char f_ack = 0;
+    if(read(f_rdy[0], &f_ack, 1) != 1 || f_ack != 'F')
+      fail("file holder readiness failed");
+  }
+  close(f_rdy[0]);
+
+  // Free lower-address pipe pages first while higher-address vfile page stays pinned!
+  close(p_rel[1]);
+  int pst = -1;
+  if(wait(&pst) != p_holder || pst != 0)
+    fail("p_holder exit failed");
+
+  // Now release the 3 file holders so vfile_pool frees the top chunk page and
+  // upage_free() coalesces all interior freed pipe pages back to the kernel!
+  close(f_rel[1]);
+  for(int c = 0; c < 3; c++){
+    int fst = -1;
+    if(wait(&fst) <= 0 || fst != 0)
+      fail("file holder exit failed");
+  }
+
+  int free1 = count_free_pages_vfs(0);
+
+  for(int f = 0; f < DYN_POOL_FILES; f++){
+    char path[16];
+    dyn_pool_file_name(f, path);
+    unlink(path);
+  }
+
+  if(free1 != free0){
+    printf("free0=%d free1=%d ", free0, free1);
+    fail("vfsd leaked dynamic physical pages across vfile/pipe pool burst");
+  }
+
+  printf("OK (vfiles=260 pipes=93 free=%d)\n", free1);
+}
+
 int
 main(void)
 {
@@ -1085,6 +1579,7 @@ main(void)
   test_privilege_isolation();
   test_heap_base_and_stack_guard();
   test_async_vfs_concurrency();
+  test_dynamic_vfile_and_pipe_pools();
   printf("ALL FDTESTS PASSED [TOKEN:FD_CENTRAL_VFSD_OK_9481]\n");
   exit(0);
 }

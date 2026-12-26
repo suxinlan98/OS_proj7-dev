@@ -6,7 +6,7 @@
 //   - Single-threaded IPC server implementing kernel/fs_abi.h (FS_OP_*).
 //   - Owns its private statically-allocated LRU block cache (bcache.c).
 //   - Talks strictly downward to virtio_diskd via blk_cap stamped with
-//     BLK_VOL_EXT2 (hardware/partition-isolated from xv6fs and FAT32).
+//     BLK_SLICE_BADGE(FSSIZE, EXT2SIZE) (slice-isolated from xv6fs and FAT32).
 //   - Supports full mount/unmount lifecycle (invalidating bcache on unmount),
 //     12 direct + single/double indirect blocks, sparse holes, full 255-byte
 //     filenames via backend-neutral struct fs_dirent, and exact nlookup
