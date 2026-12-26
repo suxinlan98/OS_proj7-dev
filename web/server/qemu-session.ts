@@ -9,9 +9,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { StringDecoder } from 'node:string_decoder';
 import {
   type Arch,
   type CrashLoopResult,
+  type FsckResult,
   type KillResult,
   type PulseEvent,
   type PulseKind,
@@ -109,7 +111,11 @@ function copyDiskImageIsolated(srcPath: string, dstPath: string): void {
   }
 }
 
-export function extractCommandBody(rawSegment: string, sentCommand: string): string {
+export function extractCommandBody(
+  rawSegment: string,
+  sentCommand: string,
+  opts?: { preserveTrailingNewline?: boolean }
+): string {
   let text = rawSegment.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const trimmedCmd = sentCommand.trim();
   const firstNl = text.indexOf('\n');
@@ -119,8 +125,14 @@ export function extractCommandBody(rawSegment: string, sentCommand: string): str
       text = text.slice(firstNl + 1);
     }
   }
-  // Strip trailing xv6 shell prompt `$ ` (possibly prefixed by a newline)
-  text = text.replace(/\n?\$\s*$/, '');
+  if (opts?.preserveTrailingNewline) {
+    // xv6 sh.c writes exact 2-byte prompt "$ "; strip only the prompt so
+    // files ending with '\n', '$', or '$ ' round-trip byte-for-byte.
+    text = text.replace(/\$ $/, '');
+  } else {
+    // Strip trailing xv6 shell prompt `$ ` (possibly prefixed by a newline)
+    text = text.replace(/\n?\$ $/, '').replace(/\n?\$\s*$/, '');
+  }
   return text;
 }
 
@@ -144,6 +156,7 @@ export class QemuSession extends EventEmitter {
   private proc: ChildProcess | null = null;
   private tmpFsImg: string | null = null;
   private parser = new TelemetryStreamParser();
+  private decoder = new StringDecoder('utf8');
   private rawLog = '';
   private terminalHistory = '';
   private readonly maxTerminalHistory = 64 * 1024;
@@ -157,9 +170,11 @@ export class QemuSession extends EventEmitter {
   private bootMs: number | null = null;
   private bootedAt = Date.now();
   private suppressTerminal = false;
+  private hasDirtyUserStdin = false;
   private busy = false;
   private busyLabel: string | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private lifecycleChain: Promise<void> = Promise.resolve();
   private pulseSeq = 0;
   private eventWaiters: PendingWaiter[] = [];
   private outputWaiters: Array<() => void> = [];
@@ -199,6 +214,11 @@ export class QemuSession extends EventEmitter {
 
   getArch(): Arch {
     return this.arch;
+  }
+
+  recordFsckResult(volume: 'ext2' | 'fat32', result: FsckResult): void {
+    this.volumes[volume].lastFsck = result;
+    this.emitSnapshot();
   }
 
   /**
@@ -324,6 +344,9 @@ export class QemuSession extends EventEmitter {
 
     switch (ev.kind) {
       case 'procdump_row': {
+        if (ev.procState === 'zombie') {
+          break;
+        }
         if (this.probeCollector) {
           if (ev.name === 'sh') {
             this.probeCollector.shPid = ev.pid;
@@ -414,7 +437,7 @@ export class QemuSession extends EventEmitter {
       case 'sh_started': {
         this.emit('service_event', {
           event: 'sh_started',
-          service: 'vfsd',
+          service: 'sh',
           oldPid: null,
           newPid: null,
           recoveryMs: null,
@@ -425,10 +448,10 @@ export class QemuSession extends EventEmitter {
       }
 
       case 'mount': {
-        if (ev.mountPoint === '/mnt' || ev.fstype === 'ext2') {
+        if (ev.mountPoint === '/mnt') {
           this.volumes.ext2.mounted = true;
           snapshotDirty = true;
-        } else if (ev.mountPoint === '/fat' || ev.fstype === 'fat32') {
+        } else if (ev.mountPoint === '/fat') {
           this.volumes.fat32.mounted = true;
           snapshotDirty = true;
         }
@@ -494,12 +517,26 @@ export class QemuSession extends EventEmitter {
     return { kernel, fsImg };
   }
 
+  private runLifecycle<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.lifecycleChain.then(task, task);
+    this.lifecycleChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
   async start(arch: Arch = 'riscv', reason = 'boot'): Promise<SessionSnapshot> {
-    await this.stop();
+    return this.runLifecycle(() => this.startLocked(arch, reason));
+  }
+
+  private async startLocked(arch: Arch = 'riscv', reason = 'boot'): Promise<SessionSnapshot> {
+    await this.stopLocked();
     const myGen = ++this.generation;
     this.arch = arch;
     this.sessionId = `${arch}-${Date.now().toString(36)}`;
     this.parser.reset();
+    this.decoder = new StringDecoder('utf8');
     this.rawLog = '';
     this.terminalHistory = '';
     this.services = makeInitialServices();
@@ -515,6 +552,7 @@ export class QemuSession extends EventEmitter {
     this.busyLabel = `启动 ${arch === 'riscv' ? 'RV64' : 'LA64'} QEMU...`;
     this.queue = Promise.resolve();
     this.suppressTerminal = false;
+    this.hasDirtyUserStdin = false;
     this.pendingKillStart.clear();
 
     this.emit('terminal_reset', { arch, reason });
@@ -523,7 +561,7 @@ export class QemuSession extends EventEmitter {
     const { fsImg } = this.checkPrebuiltExists(arch);
     const tmpImg = path.join(
       os.tmpdir(),
-      `xv6-web-${arch}-${process.pid}-${Date.now()}.img`
+      `xv6-web-${arch}-${process.pid}-${Date.now()}-${myGen}.img`
     );
     copyDiskImageIsolated(fsImg, tmpImg);
     this.tmpFsImg = tmpImg;
@@ -544,7 +582,8 @@ export class QemuSession extends EventEmitter {
 
     const onChunk = (buf: Buffer) => {
       if (myGen !== this.generation) return;
-      const text = buf.toString('utf8');
+      const text = this.decoder.write(buf);
+      if (!text) return;
       this.rawLog += text;
       const events = this.parser.feed(text);
       for (const ev of events) {
@@ -613,7 +652,7 @@ export class QemuSession extends EventEmitter {
     this.suppressTerminal = true;
     try {
       this.proc.stdin.write('\x10');
-      const deadline = Date.now() + 750;
+      const deadline = Date.now() + 850;
       let lastLen = beforeLen;
       let quietSince: number | null = null;
       while (Date.now() < deadline) {
@@ -627,8 +666,8 @@ export class QemuSession extends EventEmitter {
         if (lastLen > beforeLen) {
           if (quietSince === null) quietSince = Date.now();
           if (
-            (hasInit && Date.now() - quietSince >= 75) ||
-            Date.now() - quietSince >= 200
+            (hasInit && Date.now() - quietSince >= 140) ||
+            Date.now() - quietSince >= 240
           ) {
             break;
           }
@@ -669,8 +708,14 @@ export class QemuSession extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    return this.runLifecycle(() => this.stopLocked());
+  }
+
+  private async stopLocked(): Promise<void> {
     this.generation += 1;
     this.ready = false;
+    this.hasDirtyUserStdin = false;
+    this.decoder = new StringDecoder('utf8');
     this.rejectAllWaiters('Session stopped');
 
     const child = this.proc;
@@ -743,7 +788,10 @@ export class QemuSession extends EventEmitter {
     if (!stdin || stdin.destroyed) {
       throw new Error('QEMU stdin is closed');
     }
-    const buf = Buffer.from(text, 'utf8');
+    // Strip Ctrl-A (\x01) so neither /api/exec nor /api/fs/write can ever
+    // trigger QEMU's monitor escape sequence (\x01 x).
+    const safeText = text.replace(/\x01/g, '');
+    const buf = Buffer.from(safeText, 'utf8');
     for (let off = 0; off < buf.length; off += UART_CHUNK_BYTES) {
       const slice = buf.subarray(off, Math.min(buf.length, off + UART_CHUNK_BYTES));
       stdin.write(slice);
@@ -751,6 +799,16 @@ export class QemuSession extends EventEmitter {
         await sleep(UART_CHUNK_DELAY_MS);
       }
     }
+  }
+
+  private async clearDirtyStdinLine(): Promise<void> {
+    if (!this.hasDirtyUserStdin) return;
+    this.hasDirtyUserStdin = false;
+    const stdin = this.proc?.stdin;
+    if (!stdin || stdin.destroyed) return;
+    // Ctrl-U clears uncommitted canonical input in consoled without executing it.
+    stdin.write('\x15');
+    await sleep(30);
   }
 
   private async waitForPromptSince(
@@ -775,7 +833,9 @@ export class QemuSession extends EventEmitter {
         continue;
       }
 
-      if (slice.length > 0 && /\$\s*$/.test(slice)) {
+      // xv6 sh.c writes exact 2-byte prompt "$ "; requiring the trailing space
+      // prevents false prompt matches on command output ending with '$'.
+      if (slice.length > 0 && /\$ $/.test(slice)) {
         if (quietSince === null) quietSince = Date.now();
         if (Date.now() - quietSince >= quietMs) {
           return slice;
@@ -795,13 +855,15 @@ export class QemuSession extends EventEmitter {
       quietMs?: number;
       syncProcsAfter?: boolean;
       resetNonRootMountsAfter?: boolean;
+      preserveTrailingNewline?: boolean;
     }
   ): Promise<ExecCommandResult> {
-    const cleanCmd = command.replace(/[\r\n]+/g, ' ').trim();
+    const cleanCmd = command.replace(/[\r\n\x01]+/g, ' ').trim();
     if (!cleanCmd) {
       throw new Error('Empty command');
     }
     return this.enqueue(opts?.label ?? cleanCmd, async () => {
+      await this.clearDirtyStdinLine();
       const pulses = inferCommandPulses(cleanCmd);
       for (const p of pulses) {
         this.emitPulse(p.edges, p.kind, p.label);
@@ -832,14 +894,23 @@ export class QemuSession extends EventEmitter {
 
       return {
         raw,
-        body: extractCommandBody(raw, cleanCmd),
+        body: extractCommandBody(raw, cleanCmd, {
+          preserveTrailingNewline: opts?.preserveTrailingNewline,
+        }),
         wallMs,
       };
     });
   }
 
   async writeFileViaCat(pathStr: string, content: string): Promise<ExecCommandResult> {
+    // Reject control bytes intercepted by consoled line discipline (\x00, \x04 EOF,
+    // \x08/\x7f BS, \x10 Ctrl-P, \x15 Ctrl-U) or QEMU monitor (\x01) before touching stdin.
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) {
+      throw new Error('文本内容包含不可写入终端行规程的控制字符（如 NUL/Ctrl-A/Ctrl-D/Ctrl-P/Ctrl-U）');
+    }
+
     return this.enqueue(`写入 ${pathStr}`, async () => {
+      await this.clearDirtyStdinLine();
       const pulses = inferCommandPulses(`cat > ${pathStr}`);
       for (const p of pulses) {
         this.emitPulse(p.edges, p.kind, p.label);
@@ -848,11 +919,22 @@ export class QemuSession extends EventEmitter {
       const startOff = this.rawLog.length;
       const cmd = `cat > ${pathStr}`;
       await this.writeChunked(cmd + '\n');
-      await sleep(140);
+      await sleep(160);
 
-      // Stream payload line-by-line / chunked to respect 128B UART FIFO
-      // and consoled's 512B canonical line buffer.
-      const normalized = content.replace(/\r\n/g, '\n');
+      // Abort BEFORE streaming file content if sh failed to open target path
+      // or failed to exec cat, preventing file content from running as shell commands.
+      const afterStart = this.rawLog.slice(startOff);
+      if (
+        /(?:open .+ failed|exec cat failed)/.test(afterStart) ||
+        /\$ $/.test(afterStart)
+      ) {
+        const errBody = extractCommandBody(afterStart, cmd).trim();
+        throw new Error(errBody || `无法打开目标路径写入：${pathStr}`);
+      }
+
+      // Stream payload line-by-line / chunked to respect UART FIFO and consoled's
+      // 512B canonical line buffer.
+      const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       if (normalized.length > 0) {
         const lines = normalized.split('\n');
         for (let i = 0; i < lines.length; i++) {
@@ -865,18 +947,22 @@ export class QemuSession extends EventEmitter {
         }
       }
 
-      // If payload did not end with '\n' and is non-empty, consoled requires
-      // a first Ctrl-D to flush the partial line and a second Ctrl-D for 0-byte EOF.
-      if (normalized.length > 0 && !normalized.endsWith('\n')) {
-        this.proc?.stdin?.write('\x04');
-        await sleep(50);
-      }
+      // consoled.c keeps a single Ctrl-D in console_buf after flushing any partial
+      // line so cat's subsequent read(0) immediately observes 0-byte EOF and exits.
+      // Sending a second Ctrl-D would leak into sh's getcmd() and kill the shell.
       this.proc?.stdin?.write('\x04');
 
       const raw = await this.waitForPromptSince(startOff, 15000, 100);
+      if (raw.includes('init: starting sh')) {
+        await this.silentProcdumpProbe();
+      }
+      const body = extractCommandBody(raw, cmd);
+      if (/(?:open .+ failed|cat: (?:write|read) error|exec cat failed)/.test(body)) {
+        throw new Error(body.trim());
+      }
       return {
         raw,
-        body: extractCommandBody(raw, cmd),
+        body,
         wallMs: Math.round(performance.now() - t0),
       };
     });
@@ -941,8 +1027,86 @@ export class QemuSession extends EventEmitter {
     await sleep(100);
   }
 
+  private markServiceFused(
+    service: ServiceId,
+    raw: string,
+    knownOldPid?: number | null
+  ): void {
+    const svc = this.services[service];
+    const oldPid = knownOldPid ?? svc.pid ?? svc.prevPid;
+    this.pendingKillStart.delete(service);
+    svc.prevPid = oldPid;
+    svc.pid = null;
+    svc.procState = 'closed';
+    svc.status = 'fused';
+    svc.lastEventAt = Date.now();
+    svc.verified = true;
+
+    if (service === 'ext2d' || service === 'vfsd') this.volumes.ext2.mounted = false;
+    if (service === 'fat32d' || service === 'vfsd') this.volumes.fat32.mounted = false;
+
+    this.emitPulse([`init-${service}`], 'dead', 'crash loop 熔断');
+    this.emit('service_event', {
+      event: 'fused',
+      service,
+      oldPid,
+      newPid: null,
+      recoveryMs: null,
+      raw,
+    });
+    this.emitSnapshot();
+  }
+
+  /**
+   * init.c suppresses the "crash loop detected, endpoint closed" printf when
+   * console_alive() becomes false (i.e. when vfsd, consoled, or uartd itself
+   * is the service being circuit-broken). Probe kernel proc[] via Ctrl-P to
+   * detect vfsd absence authoritatively, or infer consoled/uartd fusion when
+   * Ctrl-P produces zero UART output while QEMU remains alive.
+   */
+  private async detectSilentConsoleFuse(
+    service: ServiceId,
+    knownOldPid?: number | null
+  ): Promise<boolean> {
+    if (
+      service !== 'vfsd' &&
+      service !== 'consoled' &&
+      service !== 'uartd'
+    ) {
+      return false;
+    }
+    if (!this.proc || this.proc.exitCode !== null) {
+      return false;
+    }
+
+    const oldPid = knownOldPid ?? this.services[service].pid;
+    const synced = await this.silentProcdumpProbe();
+    if (synced) {
+      if (this.services[service].status === 'fused') {
+        this.markServiceFused(
+          service,
+          `init: ${service} crash loop detected, endpoint closed (confirmed via procdump)`,
+          oldPid
+        );
+        return true;
+      }
+      return false;
+    }
+
+    if (service === 'consoled' || service === 'uartd') {
+      this.markServiceFused(
+        service,
+        `init: ${service} crash loop detected, endpoint closed (console_alive=0)`,
+        oldPid
+      );
+      return true;
+    }
+    return false;
+  }
+
   async killShell(): Promise<KillResult> {
     return this.enqueue('终止 sh (用户态 Shell)', async () => {
+      await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
       const oldPid = this.shPid;
       if (oldPid === null) {
@@ -1004,6 +1168,7 @@ export class QemuSession extends EventEmitter {
 
   async killService(service: ServiceId): Promise<KillResult> {
     return this.enqueue(`终止 ${service}`, async () => {
+      await this.clearDirtyStdinLine();
       // Reconcile PIDs directly from kernel proc[] before killing so prior tests
       // or manual terminal commands can never cause a stale-PID kill.
       await this.silentProcdumpProbe();
@@ -1084,11 +1249,13 @@ export class QemuSession extends EventEmitter {
               .catch(() => null)
           : Promise.resolve(null);
 
+      const isConsolePlane =
+        service === 'vfsd' || service === 'consoled' || service === 'uartd';
       const waitRestartOrFuse = this.waitForEvent(
         (ev) =>
           (ev.kind === 'service_restarted' && ev.service === service) ||
           (ev.kind === 'service_fused' && ev.service === service),
-        8000,
+        isConsolePlane ? 4000 : 8000,
         `Timed out waiting for ${service} recovery`
       );
 
@@ -1109,12 +1276,14 @@ export class QemuSession extends EventEmitter {
           };
         }
 
-        this.emitRecoveryStep(service, 2, 4, 'init 原位重启');
+        const totalSteps =
+          service === 'vfsd' || service === 'xv6fsd' ? 5 : 4;
+        this.emitRecoveryStep(service, 2, totalSteps, 'init 原位重启');
         await this.waitForConsoleShellSettle(service, startOff, shStartedPromise);
         this.emitRecoveryStep(
           service,
-          3,
-          4,
+          totalSteps - 1,
+          totalSteps,
           service === 'vfsd' ? '拉起新 sh' : 'PING 上线就绪'
         );
 
@@ -1129,6 +1298,18 @@ export class QemuSession extends EventEmitter {
           raw: this.rawLog.slice(startOff),
         };
       } catch (err) {
+        // init.c suppresses the crash-loop log when console_alive() turns false.
+        if (await this.detectSilentConsoleFuse(service, targetPid)) {
+          return {
+            service,
+            outcome: 'fused',
+            oldPid: targetPid,
+            newPid: null,
+            recoveryMs: null,
+            message: `${service} 触发崩溃循环熔断，监管端点已关闭（终端链路已断开，请点击 RESET 恢复）`,
+            raw: this.rawLog.slice(startOff),
+          };
+        }
         // Never leave a service stuck in `recovering` if anything timed out.
         this.pendingKillStart.delete(service);
         const synced = await this.silentProcdumpProbe();
@@ -1148,12 +1329,15 @@ export class QemuSession extends EventEmitter {
     }
 
     return this.enqueue(`连杀熔断 ${service}`, async () => {
+      await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
 
       const t0 = performance.now();
       const startOff = this.rawLog.length;
       const pids: number[] = [];
       let attempts = 0;
+      const isConsolePlane =
+        service === 'vfsd' || service === 'consoled' || service === 'uartd';
 
       try {
         for (let round = 0; round < 7; round++) {
@@ -1177,30 +1361,46 @@ export class QemuSession extends EventEmitter {
           this.emitPulse(this.inboundEdgesFor(service), 'dead', `连杀 #${attempts}`);
 
           const roundOff = this.rawLog.length;
-          const shStartedPromise: Promise<number | null> =
-            service === 'vfsd' || service === 'consoled' || service === 'uartd'
-              ? this.waitForEvent(
-                  (e) => e.kind === 'sh_started',
-                  service === 'vfsd' ? 6000 : 2500,
-                  `Timed out waiting for sh during ${service} crash-loop`
-                )
-                  .then(() => {
-                    const idx = this.rawLog.lastIndexOf('init: starting sh');
-                    return idx >= roundOff ? idx : roundOff;
-                  })
-                  .catch(() => null)
-              : Promise.resolve(null);
+          const shStartedPromise: Promise<number | null> = isConsolePlane
+            ? this.waitForEvent(
+                (e) => e.kind === 'sh_started',
+                service === 'vfsd' ? 6000 : 2500,
+                `Timed out waiting for sh during ${service} crash-loop`
+              )
+                .then(() => {
+                  const idx = this.rawLog.lastIndexOf('init: starting sh');
+                  return idx >= roundOff ? idx : roundOff;
+                })
+                .catch(() => null)
+            : Promise.resolve(null);
 
           const waiter = this.waitForEvent(
             (ev) =>
               (ev.kind === 'service_restarted' && ev.service === service) ||
               (ev.kind === 'service_fused' && ev.service === service),
-            6000,
+            isConsolePlane ? 3200 : 6000,
             `Crash-loop round ${attempts} timed out for ${service}`
           );
 
           await this.writeChunked(`kill ${pid}\n`);
-          const ev = await waiter;
+          let ev: TelemetryEvent;
+          try {
+            ev = await waiter;
+          } catch (roundErr) {
+            if (await this.detectSilentConsoleFuse(service, pid)) {
+              return {
+                service,
+                fused: true,
+                attempts,
+                pids,
+                elapsedMs: Math.round(performance.now() - t0),
+                message: `${service} 5秒窗连杀 ${attempts} 次触发熔断（端点已关闭，终端链路断开，请点击 RESET 恢复）`,
+                raw: this.rawLog.slice(startOff),
+              };
+            }
+            throw roundErr;
+          }
+
           if (ev.kind === 'service_fused') {
             await sleep(100);
             return {
@@ -1214,7 +1414,7 @@ export class QemuSession extends EventEmitter {
             };
           }
 
-          if (service === 'vfsd' || service === 'consoled' || service === 'uartd') {
+          if (isConsolePlane) {
             const shOff = await Promise.race([
               shStartedPromise,
               sleep(service === 'vfsd' ? 6000 : 400).then(() => null),
@@ -1238,6 +1438,9 @@ export class QemuSession extends EventEmitter {
           message: `已完成 ${attempts} 次连续强杀`,
           raw: this.rawLog.slice(startOff),
         };
+      } catch (err) {
+        await this.silentProcdumpProbe();
+        throw err;
       } finally {
         this.pendingKillStart.delete(service);
       }
@@ -1250,12 +1453,17 @@ export class QemuSession extends EventEmitter {
     // invoke QEMU's monitor escape sequence (\x01 x).
     const safe = data.replace(/\x01/g, '');
     if (!safe) return;
+    if (/[\r\n\x15\x04]$/.test(safe)) {
+      this.hasDirtyUserStdin = false;
+    } else {
+      this.hasDirtyUserStdin = true;
+    }
     this.proc.stdin.write(safe);
     this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'CAP_N RX ↑');
   }
 
   sendCtrlP(): void {
-    if (!this.proc?.stdin || this.proc.stdin.destroyed) return;
+    if (!this.proc?.stdin || this.proc.stdin.destroyed || this.busy) return;
     this.proc.stdin.write('\x10');
     this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'Ctrl-P procdump');
   }
