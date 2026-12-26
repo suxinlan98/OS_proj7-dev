@@ -4,11 +4,11 @@
 
 ## 文件结构
 
-- `设计方案.md`：完整可编辑 Markdown 正文，包含目录链接和全部图表引用。
+- `design-proposal.md`：完整可编辑 Markdown 正文，包含目录链接和全部图表引用。
 - `figures/fig01` 至 `figures/fig10`：10 张系统机制图。
 - `figures/chart01` 至 `figures/chart05`：5 张历史性能及静态规模图，每张均提供 PNG 和 SVG。
 - `figures/historical_benchmark_data.csv`：历史性能图使用的数据、单位和出处索引。
-- `设计方案_V0.3.docx`：对应的 Word 可编辑版，所有图片均已嵌入文档。
+- `design-proposal-v0.3.docx`：对应的 Word 可编辑版，所有图片均已嵌入文档。
 
 ## 10 张机制图
 
