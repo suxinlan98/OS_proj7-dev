@@ -378,64 +378,93 @@ note_user_child_exit(int wpid)
   }
 }
 
-static void
-note_service_exit(int wpid)
-{
-  if(wpid <= 0)
-    return;
+_Static_assert(SVC_COUNT <= 32, "SVC_BIT masks must fit in uint32");
 
-  for(int i = 0; i < SVC_COUNT; i++){
-    if(svc_pids[i] > 0 && svc_pids[i] == wpid){
-      int was_ready = (svc_state[i] == SVC_READY);
-      svc_pids[i] = -1;
-      svc_probe_cookie[i] = 0;
-      if(i == SVC_VFS)
-        init_stdio_ok = 0;
-      if(i == SVC_TIMER)
-        timer_has_target = 0;
-
-      if(svc_state[i] == SVC_CLOSED || svc_eps[i] < 0)
-        return;
-
-      svc_state[i] = SVC_DOWN;
-      if(was_ready && svcs[i].down_notify != 0)
-        notify_service(svcs[i].notify_svc, svcs[i].down_notify);
-
-      uint now = (uint)uptime();
-      if(svc_crash_streak[i] > 0 &&
-         (now - svc_last_restart[i]) < SVC_RAPID_WINDOW_TICKS){
-        svc_crash_streak[i]++;
-      } else {
-        svc_crash_streak[i] = 1;
-      }
-      svc_last_restart[i] = now;
-
-      if(i != SVC_TIMER &&
-         svc_crash_streak[i] > 1 &&
-         svc_crash_streak[i] <= SVC_MAX_RAPID_RESTARTS){
-        uint backoff = (uint)(svc_crash_streak[i] - 1) * 2U;
-        svc_has_due[i] = 1;
-        svc_due_tick[i] = now + backoff;
-      } else {
-        svc_has_due[i] = 0;
-      }
-      return;
-    }
-  }
-}
+static int
+service_deps_ready(enum svc_id id);
 
 static int
 reap_service_exits(void)
 {
   int reaped = 0;
+  uint32 reaped_mask = 0;
+  uint32 was_ready_mask = 0;
   struct proc_exit_event evs[SVC_COUNT];
   int n;
+
+  // Phase 1: Drain proc_reap completely and transition every exited service
+  // in the batch to SVC_DOWN before evaluating dependency readiness or
+  // sending down_notify.
   while((n = proc_reap(evs, SVC_COUNT)) > 0){
-    for(int i = 0; i < n; i++){
-      note_service_exit(evs[i].pid);
+    for(int k = 0; k < n; k++){
+      int wpid = evs[k].pid;
       reaped++;
+      if(wpid <= 0)
+        continue;
+      for(int id = 0; id < SVC_COUNT; id++){
+        if(svc_pids[id] > 0 && svc_pids[id] == wpid){
+          int was_ready = (svc_state[id] == SVC_READY);
+          svc_pids[id] = -1;
+          svc_probe_cookie[id] = 0;
+          if(id == SVC_VFS)
+            init_stdio_ok = 0;
+          if(id == SVC_TIMER)
+            timer_has_target = 0;
+          if(svc_state[id] != SVC_CLOSED && svc_eps[id] >= 0){
+            svc_state[id] = SVC_DOWN;
+            reaped_mask |= SVC_BIT(id);
+            if(was_ready)
+              was_ready_mask |= SVC_BIT(id);
+          }
+          break;
+        }
+      }
     }
   }
+
+  if(reaped_mask == 0)
+    return reaped;
+
+  for(int id = 0; id < SVC_COUNT; id++){
+    if((was_ready_mask & SVC_BIT(id)) && svcs[id].down_notify != 0)
+      notify_service(svcs[id].notify_svc, svcs[id].down_notify);
+  }
+
+  // Phase 2: Charge svc_crash_streak and set linear backoff ONLY when
+  // was_ready || service_deps_ready(id). If a SVC_PROBING service (!was_ready)
+  // exited while a lower ready_deps dependency is down/probing, do not charge
+  // its crash streak and leave svc_has_due[id] = 0 so multi-layer avalanche
+  // restarts never false-trip SVC_MAX_RAPID_RESTARTS.
+  uint now = (uint)uptime();
+  for(int id = 0; id < SVC_COUNT; id++){
+    if((reaped_mask & SVC_BIT(id)) == 0)
+      continue;
+
+    int was_ready = (was_ready_mask & SVC_BIT(id)) != 0;
+    if(!was_ready && !service_deps_ready((enum svc_id)id)){
+      svc_has_due[id] = 0;
+      continue;
+    }
+
+    if(svc_crash_streak[id] > 0 &&
+       (now - svc_last_restart[id]) < SVC_RAPID_WINDOW_TICKS){
+      svc_crash_streak[id]++;
+    } else {
+      svc_crash_streak[id] = 1;
+    }
+    svc_last_restart[id] = now;
+
+    if(id != SVC_TIMER &&
+       svc_crash_streak[id] > 1 &&
+       svc_crash_streak[id] <= SVC_MAX_RAPID_RESTARTS){
+      uint backoff = (uint)(svc_crash_streak[id] - 1) * 2U;
+      svc_has_due[id] = 1;
+      svc_due_tick[id] = now + backoff;
+    } else {
+      svc_has_due[id] = 0;
+    }
+  }
+
   return reaped;
 }
 
