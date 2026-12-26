@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Unit tests for telemetry-parser, source-reader security boundaries, and fs-bridge validation.
 
+import http from 'node:http';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   KERNEL_SOURCES,
   SERVICE_CATALOG,
@@ -10,7 +11,8 @@ import {
   TOPO_SOURCE_LINK,
   type SourceLink,
 } from '../../shared/catalog.js';
-import { validateGuestPath } from '../fs-bridge.js';
+import { validateGuestPath, validateTextContent } from '../fs-bridge.js';
+import { createConsoleServer } from '../index.js';
 import { extractCommandBody } from '../qemu-session.js';
 import { readRepoSource, SourceAccessError } from '../source-reader.js';
 import {
@@ -139,15 +141,35 @@ describe('telemetry-parser', () => {
     expect(parseInvariantOutput('dvmmap_pmem', 'dvmmaptest: ALL_OK\n').passed).toBe(false);
   });
 
-  it('extracts clean command body without echoed command or trailing prompt', () => {
+  it('extracts clean command body and preserves exact bytes when requested', () => {
     expect(extractCommandBody('cat /mnt/demo.txt\nhello world\n$ ', 'cat /mnt/demo.txt')).toBe(
       'hello world'
     );
+    expect(
+      extractCommandBody('cat /mnt/demo.txt\nhello world\n$ ', 'cat /mnt/demo.txt', {
+        preserveTrailingNewline: true,
+      })
+    ).toBe('hello world\n');
+    expect(
+      extractCommandBody('cat /mnt/demo.txt\nno-newline$ ', 'cat /mnt/demo.txt', {
+        preserveTrailingNewline: true,
+      })
+    ).toBe('no-newline');
+    expect(
+      extractCommandBody('cat /mnt/empty.txt\n$ ', 'cat /mnt/empty.txt', {
+        preserveTrailingNewline: true,
+      })
+    ).toBe('');
+    expect(
+      extractCommandBody('cat /mnt/dollar.txt\nprompt=$ $ ', 'cat /mnt/dollar.txt', {
+        preserveTrailingNewline: true,
+      })
+    ).toBe('prompt=$ ');
     expect(inferCommandPulses('cat /mnt/a > /fat/b').length).toBe(2);
   });
 });
 
-describe('fs-bridge path validation', () => {
+describe('fs-bridge path and content validation', () => {
   it('accepts safe guest paths and rejects traversal / shell metacharacters', () => {
     expect(validateGuestPath('/mnt/demo.txt')).toBe('/mnt/demo.txt');
     expect(validateGuestPath('/fat//sub_1/LongName-2.txt/')).toBe('/fat/sub_1/LongName-2.txt');
@@ -158,6 +180,18 @@ describe('fs-bridge path validation', () => {
     expect(() => validateGuestPath('/mnt/space name.txt')).toThrow();
     expect(() => validateGuestPath('/mnt/"quoted"')).toThrow();
     expect(() => validateGuestPath('relative/path')).toThrow();
+  });
+
+  it('validates text content byte cap and rejects line-discipline / QEMU control bytes', () => {
+    expect(validateTextContent('hello\n\t你好世界\r\n')).toBeGreaterThan(0);
+    expect(validateTextContent('')).toBe(0);
+    expect(() => validateTextContent('a'.repeat(8193))).toThrow();
+    expect(() => validateTextContent('hi\x01x')).toThrow();
+    expect(() => validateTextContent('hi\x04echo pwn')).toThrow();
+    expect(() => validateTextContent('hi\x10')).toThrow();
+    expect(() => validateTextContent('hi\x15')).toThrow();
+    expect(() => validateTextContent('hi\x00')).toThrow();
+    expect(() => validateTextContent('hi\x7f')).toThrow();
   });
 });
 
@@ -189,6 +223,26 @@ describe('source-reader security whitelist', () => {
         expect(hlLine!.text).toContain(link.anchor);
       }
     }
+
+    // Verify semantic anchor accuracy (prevent hitting unrelated earlier occurrences)
+    const shInitRes = readRepoSource(REPO_ROOT, SH_SOURCES[1].path, {
+      anchor: SH_SOURCES[1].anchor,
+      span: SH_SOURCES[1].spanLines,
+    });
+    const shBlock = shInitRes.lines
+      .filter((l) => l.line >= (shInitRes.highlightStart ?? 0) && l.line <= (shInitRes.highlightEnd ?? 0))
+      .map((l) => l.text)
+      .join('\n');
+    expect(shBlock).toContain('close_all_except_list');
+    expect(shBlock).toContain('execve("/sh"');
+
+    // Non-finite numeric options must gracefully fall back instead of returning NaN/empty
+    const nanSafe = readRepoSource(REPO_ROOT, 'src/abi/vfs_abi.h', {
+      startLine: Number.NaN,
+      endLine: Number.NaN,
+    });
+    expect(nanSafe.startLine).toBe(1);
+    expect(nanSafe.lines.length).toBeGreaterThan(0);
   });
 
   it('blocks path traversal and non-src files', () => {
@@ -197,5 +251,126 @@ describe('source-reader security whitelist', () => {
     expect(() => readRepoSource(REPO_ROOT, 'docs/web-console.md')).toThrow(SourceAccessError);
     expect(() => readRepoSource(REPO_ROOT, '/etc/passwd')).toThrow(SourceAccessError);
     expect(() => readRepoSource(REPO_ROOT, 'src/kernel/ipc/ipc.c\0.txt')).toThrow(SourceAccessError);
+  });
+});
+
+function rawHttp(
+  port: number,
+  method: string,
+  reqPath: string,
+  body?: string,
+  headers?: Record<string, string>
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: '127.0.0.1', port, method, path: reqPath, headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          })
+        );
+      }
+    );
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+describe('HTTP API validation and static Range serving', () => {
+  const app = createConsoleServer({ repoRoot: REPO_ROOT, autoBoot: false });
+  let port = 0;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+    const addr = app.server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind test server');
+    port = addr.port;
+  });
+
+  afterAll(async () => {
+    await app.shutdown();
+  });
+
+  it('returns 400/413 for malformed, non-object, oversized, and out-of-range API requests', async () => {
+    const badJson = await rawHttp(port, 'POST', '/api/session/arch', '{broken', {
+      'Content-Type': 'application/json',
+    });
+    expect(badJson.status).toBe(400);
+
+    const nullJson = await rawHttp(port, 'POST', '/api/session/arch', 'null', {
+      'Content-Type': 'application/json',
+    });
+    expect(nullJson.status).toBe(400);
+
+    const arrayJson = await rawHttp(port, 'POST', '/api/session/arch', '[]', {
+      'Content-Type': 'application/json',
+    });
+    expect(arrayJson.status).toBe(400);
+
+    const tooLarge = await rawHttp(
+      port,
+      'POST',
+      '/api/fs/write',
+      JSON.stringify({ path: '/mnt/x.txt', content: 'A'.repeat(70000) }),
+      { 'Content-Type': 'application/json' }
+    );
+    expect(tooLarge.status).toBe(413);
+
+    const badSourceParam = await rawHttp(
+      port,
+      'GET',
+      '/api/source?path=src/abi/vfs_abi.h&start=abc'
+    );
+    expect(badSourceParam.status).toBe(400);
+
+    const badTimeout = await rawHttp(
+      port,
+      'POST',
+      '/api/exec',
+      JSON.stringify({ command: 'echo ok', timeoutMs: -5 }),
+      { 'Content-Type': 'application/json' }
+    );
+    expect(badTimeout.status).toBe(400);
+
+    const longCmd = await rawHttp(
+      port,
+      'POST',
+      '/api/exec',
+      JSON.stringify({ command: 'echo ' + 'a'.repeat(500) }),
+      { 'Content-Type': 'application/json' }
+    );
+    expect(longCmd.status).toBe(400);
+  });
+
+  it('serves audio assets with Content-Length, Accept-Ranges, HTTP 206 Range, and HEAD support', async () => {
+    const full = await rawHttp(port, 'GET', '/audio/cue_01.mp3');
+    expect(full.status).toBe(200);
+    expect(full.headers['accept-ranges']).toBe('bytes');
+    expect(Number(full.headers['content-length'])).toBe(full.body.length);
+    expect(full.body.length).toBeGreaterThan(1024);
+
+    const partial = await rawHttp(port, 'GET', '/audio/cue_01.mp3', undefined, {
+      Range: 'bytes=0-1023',
+    });
+    expect(partial.status).toBe(206);
+    expect(partial.headers['content-range']).toBe(`bytes 0-1023/${full.body.length}`);
+    expect(partial.body.length).toBe(1024);
+    expect(partial.body.equals(full.body.subarray(0, 1024))).toBe(true);
+
+    const badRange = await rawHttp(port, 'GET', '/audio/cue_01.mp3', undefined, {
+      Range: 'bytes=99999999-',
+    });
+    expect(badRange.status).toBe(416);
+
+    const head = await rawHttp(port, 'HEAD', '/audio/cue_01.mp3');
+    expect(head.status).toBe(200);
+    expect(Number(head.headers['content-length'])).toBe(full.body.length);
+    expect(head.body.length).toBe(0);
   });
 });

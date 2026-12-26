@@ -33,27 +33,64 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(snap.services.virtio_diskd.pid).toBeGreaterThan(1);
         expect(snap.shPid).toBeGreaterThan(1);
 
-        // 1. Mount ext2 + fat32, write, copy across volumes, verify mounted fsck rejection + cycle
+        // 1. Mount ext2 + fat32, write (with/without trailing \n, empty, UTF-8),
+        //    copy across volumes, reject self-copy & invalid paths, verify fsck & snapshot sync
         const mounted = await fsBridge.mountAll();
         expect(mounted.ext2).toBe(true);
         expect(mounted.fat32).toBe(true);
 
+        const shPidBeforeWrites = session.getSnapshot().shPid;
         await fsBridge.writeFile('/mnt/proof.txt', 'hello-dual-arch\n');
         const readBack = await fsBridge.readFile('/mnt/proof.txt');
-        expect(readBack.content.trim()).toBe('hello-dual-arch');
+        expect(readBack.content).toBe('hello-dual-arch\n');
+
+        // Saving content without trailing newline must NOT kill sh via double Ctrl-D
+        await fsBridge.writeFile('/mnt/no_nl.txt', 'exact-without-newline');
+        const readNoNl = await fsBridge.readFile('/mnt/no_nl.txt');
+        expect(readNoNl.content).toBe('exact-without-newline');
+        await session.execCommand('echo CHECK_SH_ALIVE', { syncProcsAfter: true });
+        expect(session.getSnapshot().shPid).toBe(shPidBeforeWrites);
+
+        // Empty file & multi-byte UTF-8 Chinese round-trip (zero U+FFFD corruption)
+        await fsBridge.writeFile('/mnt/empty.txt', '');
+        expect((await fsBridge.readFile('/mnt/empty.txt')).content).toBe('');
+
+        const utf8Payload = '你好，HN-xv6 双架构微内核！\nLine 2: 硬件 DMA 静默 ✓\n';
+        await fsBridge.writeFile('/mnt/utf8.txt', utf8Payload);
+        expect((await fsBridge.readFile('/mnt/utf8.txt')).content).toBe(utf8Payload);
+
+        // Reject invalid path write (without executing content in sh), control chars, self-copy, bad ls
+        await expect(
+          fsBridge.writeFile('/mnt/no_such_dir/x.txt', 'echo SHOULD_NOT_EXEC\n')
+        ).rejects.toThrow();
+        await expect(fsBridge.writeFile('/mnt/bad.txt', 'a\x04echo pwn')).rejects.toThrow();
+        await expect(fsBridge.copyFile('/mnt/proof.txt', '/mnt/proof.txt')).rejects.toThrow();
+        await expect(fsBridge.listDir('/mnt/no_such_dir')).rejects.toThrow();
+
+        // Ctrl-A escape in execCommand must be neutralized (QEMU stays alive)
+        const ctrlARes = await session.execCommand('echo SAFE\x01xOK');
+        expect(ctrlARes.body).toContain('SAFE xOK');
+        expect(session.getSnapshot().ready).toBe(true);
+
+        // Partial uncommitted terminal input must be cleared before programmatic commands
+        session.sendRawStdin('leftover_prefix');
+        const lsAfterPartial = await fsBridge.listDir('/mnt');
+        expect(lsAfterPartial.some((e) => e.name === 'proof.txt')).toBe(true);
 
         await fsBridge.copyFile('/mnt/proof.txt', '/fat/copy.txt');
         const fatRead = await fsBridge.readFile('/fat/copy.txt');
-        expect(fatRead.content.trim()).toBe('hello-dual-arch');
+        expect(fatRead.content).toBe('hello-dual-arch\n');
 
         const rejectedFsck = await fsBridge.runFsck('ext2');
         expect(rejectedFsck.ok).toBe(false);
         expect(rejectedFsck.mountedRejected).toBe(true);
+        expect(session.getSnapshot().volumes.ext2.lastFsck?.mountedRejected).toBe(true);
 
         const cycle = await fsBridge.runFsckCycle('ext2');
         expect(cycle.umounted).toBe(true);
         expect(cycle.fsck.ok).toBe(true);
         expect(cycle.remounted).toBe(true);
+        expect(session.getSnapshot().volumes.ext2.lastFsck?.ok).toBe(true);
 
         // 2. Kill ext2d -> FAT32 untouched, /mnt auto-remounted with data intact
         const kExt2 = await session.killService('ext2d');
@@ -143,6 +180,33 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(stillAlive.body).toContain('SHELL_ALIVE_AFTER_FUSE');
       },
       180000
+    );
+
+    it(
+      `verifies ${arch}: console-plane crash-loop fusing (vfsd & consoled) and concurrent reset serialization`,
+      async () => {
+        // Concurrent start() calls must serialize cleanly without throwing or leaking QEMU
+        const [s1, s2] = await Promise.all([
+          session.start(arch, 'race-1'),
+          session.start(arch, 'race-2'),
+        ]);
+        expect(s1.ready).toBe(true);
+        expect(s2.ready).toBe(true);
+
+        // Crash-loop vfsd (init suppresses log when console_alive()==0; procdump confirms fusion)
+        const vfsFuse = await session.crashLoopService('vfsd');
+        expect(vfsFuse.fused).toBe(true);
+        expect(session.getSnapshot().services.vfsd.status).toBe('fused');
+        expect(session.getSnapshot().services.vfsd.pid).toBeNull();
+
+        // Reboot clean & crash-loop consoled (UART/Ctrl-P silent; bridge detects fusion cleanly)
+        await session.start(arch, 'fuse-consoled');
+        const consFuse = await session.crashLoopService('consoled');
+        expect(consFuse.fused).toBe(true);
+        expect(session.getSnapshot().services.consoled.status).toBe('fused');
+        expect(session.getSnapshot().services.consoled.pid).toBeNull();
+      },
+      120000
     );
   }
 });
