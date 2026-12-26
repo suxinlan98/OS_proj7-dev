@@ -435,10 +435,51 @@ test_fat32d_active_mount_recovery(void)
 static int
 test_consoled_recovery(void)
 {
-  printf("[3/9] testing consoled crash & restart... ");
+  printf("[3/9] testing consoled crash, blocked read(0) fail & restart... ");
+
+  int rdy[2], res[2];
+  if(pipe(rdy) < 0 || pipe(res) < 0)
+    fail("consoled test pipe failed");
+
+  int reader = fork();
+  if(reader < 0)
+    fail("consoled test fork failed");
+  if(reader == 0){
+    close(rdy[0]);
+    close(res[0]);
+    char tag = 'C';
+    if(write(rdy[1], &tag, 1) != 1)
+      exit(10);
+    close(rdy[1]);
+    char c = 0;
+    int rr = read(0, &c, 1);
+    if(write(res[1], &rr, sizeof(rr)) != (int)sizeof(rr))
+      exit(11);
+    close(res[1]);
+    exit((rr == -1) ? 0 : 12);
+  }
+  close(rdy[1]);
+  close(res[1]);
+  char sync = 0;
+  if(read(rdy[0], &sync, 1) != 1 || sync != 'C')
+    fail("consoled reader child did not reach barrier");
+  close(rdy[0]);
+  pause(2);
+
   int old_pid = must_findsrvpid("consoled");
   if(kill(old_pid) < 0)
     fail("kill consoled failed");
+
+  int child_rr = 0;
+  if(read(res[0], &child_rr, sizeof(child_rr)) != (int)sizeof(child_rr) ||
+     child_rr != -1)
+    fail("blocked read(0) did not return -1 on consoled crash");
+  close(res[0]);
+
+  int rst = -1;
+  if(wait(&rst) != reader || rst != 0)
+    fail("consoled reader child did not exit cleanly after read(0) == -1");
+
   int new_pid = wait_restart("consoled", old_pid);
   struct stat st;
   if(fstat(0, &st) < 0 || st.type != T_DEVICE)
@@ -451,11 +492,47 @@ test_consoled_recovery(void)
 static int
 test_uartd_recovery(void)
 {
-  printf("[4/9] testing uartd crash, IRQ release & restart... ");
+  printf("[4/9] testing uartd crash, IRQ release, blocked read(0) survival & restart... ");
+
+  int rdy[2];
+  if(pipe(rdy) < 0)
+    fail("uartd test pipe failed");
+
+  int reader = fork();
+  if(reader < 0)
+    fail("uartd test fork failed");
+  if(reader == 0){
+    close(rdy[0]);
+    char tag = 'U';
+    if(write(rdy[1], &tag, 1) != 1)
+      exit(10);
+    close(rdy[1]);
+    char c = 0;
+    int rr = read(0, &c, 1);
+    exit((rr == -1) ? 21 : 22);
+  }
+  close(rdy[1]);
+  char sync = 0;
+  if(read(rdy[0], &sync, 1) != 1 || sync != 'U')
+    fail("uartd reader child did not reach barrier");
+  close(rdy[0]);
+  pause(2);
+
   int old_pid = must_findsrvpid("uartd");
   if(kill(old_pid) < 0)
     fail("kill uartd failed");
   int new_pid = wait_restart("uartd", old_pid);
+  pause(2);
+
+  int wst = -1;
+  if(wait_nohang(&wst) != 0)
+    fail("blocked read(0) spuriously exited across uartd crash & restart");
+
+  if(kill(reader) < 0)
+    fail("kill uartd test reader failed");
+  if(wait(&wst) != reader)
+    fail("wait killed uartd test reader failed");
+
   struct stat st;
   if(fstat(0, &st) < 0 || st.type != T_DEVICE)
     fail("fstat(0) failed after uartd restart");
