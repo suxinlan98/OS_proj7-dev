@@ -60,8 +60,6 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
   '.ico': 'image/x-icon',
 };
 
@@ -194,7 +192,6 @@ export function createConsoleServer(opts?: {
   const repoRoot = opts?.repoRoot ?? resolved.repoRoot;
   const webRoot = opts?.webRoot ?? resolved.webRoot;
   const distDir = path.join(webRoot, 'dist');
-  const publicDir = path.join(webRoot, 'public');
 
   const session = new QemuSession(repoRoot);
   const fsBridge = new FsBridge(session);
@@ -292,7 +289,7 @@ export function createConsoleServer(opts?: {
     }
     if (testId === 'svcrecovertest' || testId === 'fscktest') {
       // fscktest starts with clean offline fsck on dev 2 & 3, which is rejected
-      // if /mnt or /fat is currently mounted (e.g. after mountAll / Theater / vfsbench).
+      // if /mnt or /fat is currently mounted (e.g. after mountAll / Guided Tour / vfsbench).
       if (testId === 'fscktest') {
         if (snap.volumes.ext2.mounted) {
           await fsBridge.umountVolume('ext2');
@@ -375,25 +372,6 @@ export function createConsoleServer(opts?: {
           return sendJson(res, 200, {
             kernelMetrics: getKernelMetrics(),
           });
-        }
-
-        if (method === 'GET' && pathname === '/api/narration') {
-          const manifestPath = path.join(publicDir, 'audio', 'narration.json');
-          if (!fs.existsSync(manifestPath)) {
-            return sendJson(res, 404, { error: 'narration.json not found' });
-          }
-          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-            version: number;
-            totalDurationSec: number;
-            cues: Array<Record<string, unknown> & { audioFile?: string }>;
-          };
-          const cues = manifest.cues.map((cue) => ({
-            ...cue,
-            audioAvailable:
-              typeof cue.audioFile === 'string' &&
-              fs.existsSync(path.join(publicDir, 'audio', cue.audioFile)),
-          }));
-          return sendJson(res, 200, { ...manifest, cues });
         }
 
         if (method === 'POST' && pathname === '/api/session/arch') {
@@ -610,14 +588,10 @@ export function createConsoleServer(opts?: {
         return sendJson(res, 404, { error: `Unknown API route: ${pathname}` });
       }
 
-      // Serve static audio assets from web/public/audio/ or built web/dist/
+      // Serve built static assets from web/dist/
       const cleanRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const safeRel = path.posix.normalize(cleanRel);
       if (!safeRel.startsWith('..')) {
-        if (safeRel.startsWith('audio/')) {
-          const pubFile = path.join(publicDir, safeRel);
-          if (serveStaticFile(req, res, pubFile)) return;
-        }
         const distFile = path.join(distDir, safeRel);
         if (serveStaticFile(req, res, distFile)) return;
         const distIndex = path.join(distDir, 'index.html');

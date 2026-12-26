@@ -27,11 +27,8 @@ import type {
   SessionSnapshot,
   VolumeId,
 } from '../shared/protocol';
-import {
-  AudioNarrationBar,
-  type ConsoleMode,
-} from './components/AudioNarrationBar';
 import { BenchmarkView } from './components/BenchmarkView';
+import { GuidedTourBar, GuidedTourCard } from './components/GuidedTour';
 import { IpcLabView } from './components/IpcLabView';
 import { NodeDeck } from './components/NodeDeck';
 import { SourceDrawer } from './components/SourceDrawer';
@@ -42,6 +39,11 @@ import {
 import { TopologyGraph } from './components/TopologyGraph';
 import { VolumeExplorer } from './components/VolumeExplorer';
 import { connectConsoleWs, consoleApi } from './lib/api';
+import {
+  executeGuideStepAction,
+  GUIDE_STEPS,
+  type GuideActionOutcome,
+} from './scenarios/guide';
 
 export type ActiveTab = 'topology' | 'volumes' | 'benchmark' | 'ipc_lab';
 
@@ -86,12 +88,12 @@ export function App() {
   >({});
   const [runningIpcLab, setRunningIpcLab] = useState<IpcLabCaseId | 'all' | null>(null);
   const [avalancheRunning, setAvalancheRunning] = useState(false);
-  const [consoleMode, setConsoleMode] = useState<ConsoleMode>('explore');
-  const [interruptSeq, setInterruptSeq] = useState(0);
-
-  const interruptTheater = useCallback(() => {
-    setInterruptSeq((n) => n + 1);
-  }, []);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideStepIdx, setGuideStepIdx] = useState(0);
+  const [guideOutcomes, setGuideOutcomes] = useState<
+    Partial<Record<`${Arch}:${string}`, GuideActionOutcome>>
+  >({});
+  const [runningGuideStepId, setRunningGuideStepId] = useState<string | null>(null);
 
   const termRef = useRef<TerminalPaneHandle | null>(null);
   const wsRef = useRef<ReturnType<typeof connectConsoleWs> | null>(null);
@@ -101,6 +103,8 @@ export function App() {
   runningInvariantRef.current = runningInvariant;
   const avalancheRunningRef = useRef(false);
   avalancheRunningRef.current = avalancheRunning;
+  const runningGuideStepIdRef = useRef<string | null>(null);
+  runningGuideStepIdRef.current = runningGuideStepId;
 
   const clearAllStepTimers = useCallback(() => {
     for (const timer of Object.values(stepClearTimersRef.current)) {
@@ -202,8 +206,14 @@ export function App() {
                 return next;
               });
             }
-            // Avoid spamming toasts during svcrecovertest / fscktest / full avalanche
-            if (runningInvariantRef.current !== null || avalancheRunningRef.current) break;
+            // Avoid spamming toasts during svcrecovertest / fscktest / full avalanche / guided step
+            if (
+              runningInvariantRef.current !== null ||
+              avalancheRunningRef.current ||
+              runningGuideStepIdRef.current !== null
+            ) {
+              break;
+            }
             if (msg.event === 'restarted') {
               showToast(
                 'success',
@@ -269,25 +279,57 @@ export function App() {
     [showToast]
   );
 
+  // Fetch initial live ELF/LOC metrics immediately over HTTP as well as via WS
   useEffect(() => {
     void handleRefreshMetrics(true);
   }, [handleRefreshMetrics]);
 
+  // Re-read on-disk ELF/LOC whenever entering View 03 so freshly rebuilt kernels show immediately
   useEffect(() => {
     if (activeTab === 'benchmark') {
       void handleRefreshMetrics(true);
     }
   }, [activeTab, handleRefreshMetrics]);
 
-  // Close SourceDrawer with Escape
+  // Keyboard support: Escape closes SourceDrawer (priority) or GuidedTourCard;
+  // ArrowLeft/ArrowRight step through the guide when open and focus is outside inputs/terminal.
   useEffect(() => {
-    if (!sourceDrawerOpen) return;
+    if (!sourceDrawerOpen && !guideOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSourceDrawerOpen(false);
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(target?.closest('input, textarea, select, .xterm'));
+      if (e.key === 'Escape') {
+        if (sourceDrawerOpen) {
+          setSourceDrawerOpen(false);
+        } else if (guideOpen && !inEditable) {
+          setGuideOpen(false);
+        }
+        return;
+      }
+      if (!guideOpen || sourceDrawerOpen || inEditable || e.altKey || e.ctrlKey || e.metaKey) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' && guideStepIdx > 0) {
+        e.preventDefault();
+        const nextIdx = guideStepIdx - 1;
+        const step = GUIDE_STEPS[nextIdx];
+        setGuideStepIdx(nextIdx);
+        setActiveTab(step.view);
+        setSelectedNode(step.focusNode);
+        setSourceDrawerMode('node');
+      } else if (e.key === 'ArrowRight' && guideStepIdx < GUIDE_STEPS.length - 1) {
+        e.preventDefault();
+        const nextIdx = guideStepIdx + 1;
+        const step = GUIDE_STEPS[nextIdx];
+        setGuideStepIdx(nextIdx);
+        setActiveTab(step.view);
+        setSelectedNode(step.focusNode);
+        setSourceDrawerMode('node');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sourceDrawerOpen]);
+  }, [sourceDrawerOpen, guideOpen, guideStepIdx]);
 
   const arch: Arch = snapshot?.arch ?? 'loongarch';
   const profile = ARCH_PROFILES[arch];
@@ -300,7 +342,6 @@ export function App() {
     : `${profile.fullName} · ${profile.mmu} · ${profile.blkBus} · ${profile.irqCtrl}`;
 
   const handleSwitchArch = async (nextArch: Arch) => {
-    interruptTheater();
     if (nextArch === arch && snapshot?.ready) return;
     try {
       showToast(
@@ -314,7 +355,6 @@ export function App() {
   };
 
   const handleReset = async () => {
-    interruptTheater();
     try {
       showToast('info', '正在冷重启干净的临时磁盘副本...');
       await consoleApi.resetSession();
@@ -323,12 +363,7 @@ export function App() {
     }
   };
 
-  const handleResetSilentForTheater = async () => {
-    await consoleApi.resetSession();
-  };
-
   const handleKillTarget = async (target: ServiceId | 'sh') => {
-    interruptTheater();
     try {
       const { result } = await consoleApi.killService(target);
       if (result.outcome === 'error') {
@@ -340,7 +375,6 @@ export function App() {
   };
 
   const handleCrashLoop = async (svc: ServiceId) => {
-    interruptTheater();
     try {
       showToast('warn', `正在对 ${svc} 执行 5 秒窗连杀熔断测试...`);
       const { result } = await consoleApi.crashLoopService(svc);
@@ -351,7 +385,6 @@ export function App() {
   };
 
   const handleAvalanche = async () => {
-    interruptTheater();
     setAvalancheRunning(true);
     try {
       showToast('warn', '正在一条命令同时强杀全部 7 个用户态服务（仅留内核与 PID 1 init）...');
@@ -500,6 +533,102 @@ export function App() {
     return Object.values(snapshot.services).some((s) => s.status === 'fused');
   }, [snapshot]);
 
+  const currentGuideStep = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
+  const archGuideOutcomes = useMemo(() => {
+    const out: Partial<Record<string, GuideActionOutcome>> = {};
+    for (const s of GUIDE_STEPS) {
+      const hit = guideOutcomes[`${arch}:${s.id}`];
+      if (hit) out[s.id] = hit;
+    }
+    return out;
+  }, [arch, guideOutcomes]);
+  const guideVerifiedCount = useMemo(
+    () => GUIDE_STEPS.filter((s) => archGuideOutcomes[s.id]?.ok).length,
+    [archGuideOutcomes]
+  );
+
+  const navigateToGuideStep = useCallback((nextIdx: number, openCard?: boolean) => {
+    const clamped = Math.max(0, Math.min(GUIDE_STEPS.length - 1, nextIdx));
+    const step = GUIDE_STEPS[clamped];
+    setGuideStepIdx(clamped);
+    setActiveTab(step.view);
+    setSelectedNode(step.focusNode);
+    setSourceDrawerMode('node');
+    if (openCard !== undefined) {
+      setGuideOpen(openCard);
+    }
+  }, []);
+
+  const handleToggleGuide = useCallback(() => {
+    setGuideOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        const step = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
+        setActiveTab(step.view);
+        setSelectedNode(step.focusNode);
+      }
+      return next;
+    });
+  }, [guideStepIdx]);
+
+  const handleRunGuideStep = useCallback(async () => {
+    const step = GUIDE_STEPS[guideStepIdx] ?? GUIDE_STEPS[0];
+    if (!snapshot?.ready) {
+      showToast('warn', '实机 QEMU 正在冷启动，请稍候...');
+      return;
+    }
+    if (snapshot.busy || runningGuideStepId !== null) {
+      showToast('warn', '当前已有实机命令正在执行，请稍候...');
+      return;
+    }
+
+    setRunningGuideStepId(step.id);
+    const runArch = arch;
+    try {
+      if (step.requiresCleanServices && hasFusedService) {
+        showToast('info', '检测到已熔断服务，正在自动冷重启干净副本后执行本步演示...');
+        await consoleApi.resetSession();
+      }
+      const outcome = await executeGuideStepAction(step.id, runArch, {
+        setActiveTab,
+        setSelectedNode,
+        onBenchResult: (r) =>
+          setLiveBench((prev) => ({ ...prev, [`${r.arch}:${r.volume}`]: r })),
+        onIpcLabResults: (results) =>
+          setIpcLabResults((prev) => {
+            const next = { ...prev };
+            for (const r of results) {
+              next[`${r.arch}:${r.id}`] = r;
+            }
+            return next;
+          }),
+        onKernelMetrics: (m) => setKernelMetrics(m),
+        onOpenSources: handleOpenCustomSource,
+        onToast: showToast,
+      });
+      setGuideOutcomes((prev) => ({ ...prev, [`${runArch}:${step.id}`]: outcome }));
+      showToast(outcome.ok ? 'success' : 'warn', outcome.summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGuideOutcomes((prev) => ({
+        ...prev,
+        [`${runArch}:${step.id}`]: { ok: false, summary: msg, at: Date.now() },
+      }));
+      showToast('error', `导览演示执行失败：${msg}`);
+    } finally {
+      setRunningGuideStepId(null);
+    }
+  }, [
+    guideStepIdx,
+    snapshot?.ready,
+    snapshot?.busy,
+    runningGuideStepId,
+    arch,
+    hasFusedService,
+    handleOpenCustomSource,
+    showToast,
+  ]);
+
   return (
     <div className="console-shell">
       {toast && (
@@ -520,40 +649,28 @@ export function App() {
           <button
             type="button"
             className={`view-tab ${activeTab === 'topology' ? 'active' : ''}`}
-            onClick={() => {
-              interruptTheater();
-              setActiveTab('topology');
-            }}
+            onClick={() => setActiveTab('topology')}
           >
             01 分层拓扑与 IPC 自愈
           </button>
           <button
             type="button"
             className={`view-tab ${activeTab === 'volumes' ? 'active' : ''}`}
-            onClick={() => {
-              interruptTheater();
-              setActiveTab('volumes');
-            }}
+            onClick={() => setActiveTab('volumes')}
           >
             02 三卷文件系统
           </button>
           <button
             type="button"
             className={`view-tab ${activeTab === 'benchmark' ? 'active' : ''}`}
-            onClick={() => {
-              interruptTheater();
-              setActiveTab('benchmark');
-            }}
+            onClick={() => setActiveTab('benchmark')}
           >
             03 双架构性能基准
           </button>
           <button
             type="button"
             className={`view-tab ${activeTab === 'ipc_lab' ? 'active' : ''}`}
-            onClick={() => {
-              interruptTheater();
-              setActiveTab('ipc_lab');
-            }}
+            onClick={() => setActiveTab('ipc_lab')}
           >
             04 IPC 机制实验
           </button>
@@ -649,12 +766,10 @@ export function App() {
                 latestRelayPulse={latestRelayPulse}
                 latestRelayReceivedAt={latestRelayReceivedAt}
                 onSelectNode={(node) => {
-                  interruptTheater();
                   setSelectedNode(node);
                   setSourceDrawerMode('node');
                 }}
                 onOpenTopoSource={() => {
-                  interruptTheater();
                   setSourceDrawerMode('topo');
                   setSourceDrawerOpen(true);
                 }}
@@ -678,10 +793,7 @@ export function App() {
                 onCrashLoop={(svc) => void handleCrashLoop(svc)}
                 onAvalanche={() => void handleAvalanche()}
                 onReset={() => void handleReset()}
-                onRunKernelGuardCheck={() => {
-                  interruptTheater();
-                  void handleRunInvariant('dvmmap_pmem');
-                }}
+                onRunKernelGuardCheck={() => void handleRunInvariant('dvmmap_pmem')}
                 onOpenSource={() => {
                   setSourceDrawerMode('node');
                   setSourceDrawerOpen(true);
@@ -710,7 +822,6 @@ export function App() {
               onKillService={handleKillTarget}
               onReset={handleReset}
               onToast={showToast}
-              onUserInteraction={interruptTheater}
             />
           </div>
 
@@ -724,14 +835,8 @@ export function App() {
               invariantResults={invariantResults}
               runningInvariant={runningInvariant}
               onRefreshMetrics={() => handleRefreshMetrics(false)}
-              onRunBench={(target) => {
-                interruptTheater();
-                return handleRunBench(target);
-              }}
-              onRunInvariant={(test) => {
-                interruptTheater();
-                return handleRunInvariant(test);
-              }}
+              onRunBench={(target) => handleRunBench(target)}
+              onRunInvariant={(test) => handleRunInvariant(test)}
             />
           )}
 
@@ -741,14 +846,33 @@ export function App() {
               snapshot={snapshot}
               results={ipcLabResults}
               runningTarget={runningIpcLab}
-              onRunTarget={(target) => {
-                interruptTheater();
-                return handleRunIpcLab(target);
-              }}
+              onRunTarget={(target) => handleRunIpcLab(target)}
               onReset={() => void handleReset()}
               onOpenSources={handleOpenCustomSource}
             />
           )}
+
+          <GuidedTourCard
+            open={guideOpen}
+            arch={arch}
+            step={currentGuideStep}
+            totalSteps={GUIDE_STEPS.length}
+            verifiedCount={guideVerifiedCount}
+            outcome={archGuideOutcomes[currentGuideStep.id]}
+            running={runningGuideStepId === currentGuideStep.id}
+            ready={Boolean(snapshot?.ready)}
+            busy={Boolean(snapshot?.busy)}
+            onPrev={() => navigateToGuideStep(guideStepIdx - 1, true)}
+            onNext={() => navigateToGuideStep(guideStepIdx + 1, true)}
+            onRunStep={() => void handleRunGuideStep()}
+            onOpenSource={() =>
+              handleOpenCustomSource(
+                currentGuideStep.sourceTitle(arch),
+                currentGuideStep.sources(arch)
+              )
+            }
+            onClose={() => setGuideOpen(false)}
+          />
 
           <SourceDrawer
             open={sourceDrawerOpen}
@@ -763,45 +887,25 @@ export function App() {
           snapshot={snapshot}
           arch={arch}
           wsConnected={wsConnected}
-          onUserStdin={(data) => {
-            interruptTheater();
-            wsRef.current?.send({ type: 'stdin', data });
-          }}
-          onQuickMountAll={() => {
-            interruptTheater();
-            void handleQuickMountAll();
-          }}
-          onQuickFsck={() => {
-            interruptTheater();
-            void handleQuickFsck();
-          }}
-          onQuickSvcRecover={() => {
-            interruptTheater();
-            void handleQuickSvcRecover();
-          }}
-          onCtrlP={() => {
-            interruptTheater();
-            wsRef.current?.send({ type: 'ctrl_p' });
-          }}
+          onUserStdin={(data) => wsRef.current?.send({ type: 'stdin', data })}
+          onQuickMountAll={() => void handleQuickMountAll()}
+          onQuickFsck={() => void handleQuickFsck()}
+          onQuickSvcRecover={() => void handleQuickSvcRecover()}
+          onCtrlP={() => wsRef.current?.send({ type: 'ctrl_p' })}
           onReset={() => void handleReset()}
         />
       </main>
 
-      <AudioNarrationBar
+      <GuidedTourBar
+        open={guideOpen}
+        stepIndex={guideStepIdx}
+        outcomes={archGuideOutcomes}
+        runningStepId={runningGuideStepId}
         ready={Boolean(snapshot?.ready)}
         busy={Boolean(snapshot?.busy)}
-        hasFusedService={hasFusedService}
-        mode={consoleMode}
-        interruptSignal={interruptSeq}
-        onModeChange={setConsoleMode}
-        onResetBeforeTheater={handleResetSilentForTheater}
-        host={{
-          setActiveTab,
-          setSelectedService: (svc) => setSelectedNode(svc),
-          onBenchResult: (r) =>
-            setLiveBench((prev) => ({ ...prev, [`${r.arch}:${r.volume}`]: r })),
-          onToast: showToast,
-        }}
+        onToggleOpen={handleToggleGuide}
+        onSelectStep={navigateToGuideStep}
+        onRunCurrent={() => void handleRunGuideStep()}
       />
     </div>
   );

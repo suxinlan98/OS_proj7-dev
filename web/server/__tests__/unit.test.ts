@@ -20,6 +20,7 @@ import {
   type SourceLink,
 } from '../../shared/catalog.js';
 import type { KernelMetrics, SelectableNodeId } from '../../shared/protocol.js';
+import { GUIDE_STEPS } from '../../src/scenarios/guide.js';
 import { validateGuestPath, validateTextContent } from '../fs-bridge.js';
 import { createConsoleServer } from '../index.js';
 import {
@@ -360,7 +361,15 @@ describe('source-reader security whitelist', () => {
         NODE_CAPABILITY_CONTRACTS[id].initSource('loongarch'),
       ]),
       ...IPC_LAB_ORDER.flatMap((id) => IPC_LAB_CATALOG[id].sources),
+      ...GUIDE_STEPS.flatMap((step) => [
+        ...step.sources('riscv'),
+        ...step.sources('loongarch'),
+      ]),
     ];
+
+    // Verify guided tour steps have contiguous indices and unique IDs
+    expect(GUIDE_STEPS.map((s) => s.index)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(new Set(GUIDE_STEPS.map((s) => s.id)).size).toBe(GUIDE_STEPS.length);
 
     for (const link of allLinks) {
       const res = readRepoSource(REPO_ROOT, link.path, {
@@ -437,7 +446,12 @@ function rawHttp(
 }
 
 describe('HTTP API validation and static Range serving', () => {
-  const app = createConsoleServer({ repoRoot: REPO_ROOT, autoBoot: false });
+  const tmpWebRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xv6-web-static-'));
+  const samplePayload = Buffer.from('HN-xv6-static-range-check-payload-'.repeat(64), 'utf8');
+  fs.mkdirSync(path.join(tmpWebRoot, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(tmpWebRoot, 'dist', 'sample.txt'), samplePayload);
+
+  const app = createConsoleServer({ repoRoot: REPO_ROOT, webRoot: tmpWebRoot, autoBoot: false });
   let port = 0;
 
   beforeAll(async () => {
@@ -449,6 +463,7 @@ describe('HTTP API validation and static Range serving', () => {
 
   afterAll(async () => {
     await app.shutdown();
+    fs.rmSync(tmpWebRoot, { recursive: true, force: true });
   });
 
   it('returns 400/413 for malformed, non-object, oversized, and out-of-range API requests', async () => {
@@ -511,30 +526,34 @@ describe('HTTP API validation and static Range serving', () => {
     expect(badIpcLab.status).toBe(400);
   });
 
-  it('serves audio assets with Content-Length, Accept-Ranges, HTTP 206 Range, and HEAD support', async () => {
-    const full = await rawHttp(port, 'GET', '/audio/cue_01.mp3');
+  it('serves static assets with Content-Length, Accept-Ranges, HTTP 206 Range, and HEAD support', async () => {
+    const full = await rawHttp(port, 'GET', '/sample.txt');
     expect(full.status).toBe(200);
     expect(full.headers['accept-ranges']).toBe('bytes');
-    expect(Number(full.headers['content-length'])).toBe(full.body.length);
-    expect(full.body.length).toBeGreaterThan(1024);
+    expect(Number(full.headers['content-length'])).toBe(samplePayload.length);
+    expect(full.body.equals(samplePayload)).toBe(true);
 
-    const partial = await rawHttp(port, 'GET', '/audio/cue_01.mp3', undefined, {
-      Range: 'bytes=0-1023',
+    const partial = await rawHttp(port, 'GET', '/sample.txt', undefined, {
+      Range: 'bytes=0-127',
     });
     expect(partial.status).toBe(206);
-    expect(partial.headers['content-range']).toBe(`bytes 0-1023/${full.body.length}`);
-    expect(partial.body.length).toBe(1024);
-    expect(partial.body.equals(full.body.subarray(0, 1024))).toBe(true);
+    expect(partial.headers['content-range']).toBe(`bytes 0-127/${samplePayload.length}`);
+    expect(partial.body.length).toBe(128);
+    expect(partial.body.equals(samplePayload.subarray(0, 128))).toBe(true);
 
-    const badRange = await rawHttp(port, 'GET', '/audio/cue_01.mp3', undefined, {
+    const badRange = await rawHttp(port, 'GET', '/sample.txt', undefined, {
       Range: 'bytes=99999999-',
     });
     expect(badRange.status).toBe(416);
 
-    const head = await rawHttp(port, 'HEAD', '/audio/cue_01.mp3');
+    const head = await rawHttp(port, 'HEAD', '/sample.txt');
     expect(head.status).toBe(200);
-    expect(Number(head.headers['content-length'])).toBe(full.body.length);
+    expect(Number(head.headers['content-length'])).toBe(samplePayload.length);
     expect(head.body.length).toBe(0);
+
+    // Removed legacy audio narration route must return 404 cleanly
+    const legacyNarration = await rawHttp(port, 'GET', '/api/narration');
+    expect(legacyNarration.status).toBe(404);
   });
 
   it('serves live kernel metrics over GET /api/metrics and GET /api/state', async () => {
@@ -566,6 +585,7 @@ function buildSyntheticElf64(opts: {
   includeSymtab?: boolean;
   symbols?: Array<{ name: string; type?: number; shndx?: number }>;
 }): Buffer {
+  // Build minimal valid ELF64 LE binary with section headers at the end
   const includeSymtab = opts.includeSymtab !== false;
   const shNames = ['', '.text', '.rodata', '.data', '.bss', '.shstrtab'];
   if (includeSymtab) shNames.push('.symtab', '.strtab');
@@ -581,9 +601,10 @@ function buildSyntheticElf64(opts: {
   }
   const shstrBuf = Buffer.concat(shstrChunks);
 
+  // Build .strtab and .symtab
   const strChunks: Buffer[] = [Buffer.from('\0')];
   let strOff = 1;
-  const symEntries: Buffer[] = [Buffer.alloc(24)];
+  const symEntries: Buffer[] = [Buffer.alloc(24)]; // index 0: STN_UNDEF
   for (const sym of opts.symbols ?? []) {
     const nameOff = strOff;
     const b = Buffer.from(sym.name + '\0', 'utf8');
@@ -591,13 +612,15 @@ function buildSyntheticElf64(opts: {
     strOff += b.length;
     const entry = Buffer.alloc(24);
     entry.writeUInt32LE(nameOff, 0);
-    entry[4] = (1 << 4) | ((sym.type ?? 2) & 0x0f);
+    entry[4] = (1 << 4) | ((sym.type ?? 2) & 0x0f); // STB_GLOBAL | st_type
     entry.writeUInt16LE(sym.shndx ?? 1, 6);
     symEntries.push(entry);
   }
   const strtabBuf = Buffer.concat(strChunks);
   const symtabBuf = Buffer.concat(symEntries);
 
+  // Lay out payload sections after 64-byte ELF header (virtual sizes for .text/.rodata/.data/.bss
+  // only need sh_size in section headers; place shstrtab/symtab/strtab at real offsets).
   const shstrFileOff = 64;
   const symtabFileOff = shstrFileOff + shstrBuf.length;
   const strtabFileOff = symtabFileOff + (includeSymtab ? symtabBuf.length : 0);
@@ -608,18 +631,19 @@ function buildSyntheticElf64(opts: {
   const totalSize = shoff + shnum * 64;
   const out = Buffer.alloc(totalSize);
 
+  // ELF64 header
   out[0] = 0x7f;
   out[1] = 0x45;
   out[2] = 0x4c;
   out[3] = 0x46;
-  out[4] = 2;
-  out[5] = 1;
-  out[6] = 1;
-  out.writeUInt16LE(2, 16);
-  out.writeUInt32LE(1, 20);
+  out[4] = 2; // ELFCLASS64
+  out[5] = 1; // ELFDATA2LSB
+  out[6] = 1; // EV_CURRENT
+  out.writeUInt16LE(2, 16); // ET_EXEC
+  out.writeUInt32LE(1, 20); // EV_CURRENT
   out.writeBigUInt64LE(BigInt(shoff), 40);
-  out.writeUInt16LE(64, 52);
-  out.writeUInt16LE(64, 58);
+  out.writeUInt16LE(64, 52); // e_ehsize
+  out.writeUInt16LE(64, 58); // e_shentsize
   out.writeUInt16LE(shnum, 60);
   out.writeUInt16LE(shstrndx, 62);
 
@@ -685,14 +709,14 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
         { name: '_entry' },
         { name: 'main' },
         { name: 'ipc_call' },
-        { name: 'early_putc' },
-        { name: 'consputc' },
-        { name: 'procdump' },
-        { name: 'uartputc_sync' },
-        { name: '$x' },
-        { name: 'ipc.c', type: 4 },
-        { name: '.text', type: 3 },
-        { name: 'vfs_open', shndx: 0 },
+        { name: 'early_putc' }, // allowed symbol
+        { name: 'consputc' }, // allowed symbol
+        { name: 'procdump' }, // allowed symbol
+        { name: 'uartputc_sync' }, // allowed symbol
+        { name: '$x' }, // mapping symbol ignored
+        { name: 'ipc.c', type: 4 }, // STT_FILE ignored
+        { name: '.text', type: 3 }, // STT_SECTION ignored
+        { name: 'vfs_open', shndx: 0 }, // SHN_UNDEF ignored
       ],
     });
     const clean = parseKernelElfBuffer(cleanElf);
@@ -760,6 +784,7 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
       fs.rmSync(emptyRoot, { recursive: true, force: true });
     }
 
+    // When compiled dual-arch ELFs exist in build/, verify live parsing matches 8/8 gate
     const live = readKernelMetrics(REPO_ROOT);
     for (const arch of ['riscv', 'loongarch'] as const) {
       const elfAbs = path.join(REPO_ROOT, 'build', arch, 'kernel', 'kernel');

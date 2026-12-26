@@ -17,7 +17,6 @@ interface VolumeExplorerProps {
   onKillService: (svc: ServiceId) => Promise<void>;
   onReset: () => Promise<void>;
   onToast: (level: 'info' | 'success' | 'warn' | 'error', text: string) => void;
-  onUserInteraction?: () => void;
 }
 
 const MAX_TEXT_PREVIEW_BYTES = 16384;
@@ -85,7 +84,6 @@ export function VolumeExplorer({
   onKillService,
   onReset,
   onToast,
-  onUserInteraction,
 }: VolumeExplorerProps) {
   const [activeVol, setActiveVol] = useState<VolumeId>('xv6');
   const [currentDir, setCurrentDir] = useState<string>('/');
@@ -222,7 +220,6 @@ export function VolumeExplorer({
   }, [entries, activeVol, hideRootBins]);
 
   const selectVolume = (volId: VolumeId) => {
-    onUserInteraction?.();
     const mp = volId === 'xv6' ? '/' : volId === 'ext2' ? '/mnt' : '/fat';
     setActiveVol(volId);
     setCurrentDir(mp);
@@ -232,7 +229,6 @@ export function VolumeExplorer({
   };
 
   const handleMountToggle = async (volId: 'ext2' | 'fat32', mounted: boolean) => {
-    onUserInteraction?.();
     try {
       if (mounted) {
         await consoleApi.umountVolume(volId);
@@ -258,7 +254,6 @@ export function VolumeExplorer({
   };
 
   const handleMountAll = async () => {
-    onUserInteraction?.();
     try {
       const { result } = await consoleApi.mountAll();
       if (result.ext2 && result.fat32) {
@@ -275,7 +270,6 @@ export function VolumeExplorer({
   };
 
   const handleFsck = async (volId: 'ext2' | 'fat32') => {
-    onUserInteraction?.();
     try {
       const { result } = await consoleApi.runFsck(volId);
       setFsckNotice(result);
@@ -292,7 +286,6 @@ export function VolumeExplorer({
   };
 
   const handleFsckCycle = async (volId: 'ext2' | 'fat32') => {
-    onUserInteraction?.();
     try {
       const { result } = await consoleApi.runFsckCycle(volId);
       setFsckNotice(result.fsck);
@@ -309,7 +302,6 @@ export function VolumeExplorer({
   };
 
   const handleOpenFile = async (entry: FsEntry) => {
-    onUserInteraction?.();
     const kind = classifyEntry(entry, activeVol);
     if (kind === 'dir') {
       setCurrentDir(entry.path);
@@ -345,7 +337,6 @@ export function VolumeExplorer({
 
   const handleSaveFile = async () => {
     if (!editingPath) return;
-    onUserInteraction?.();
     setSavingFile(true);
     try {
       const res = await consoleApi.writeFile(editingPath, editorContent);
@@ -362,7 +353,6 @@ export function VolumeExplorer({
     const clean = inputName.trim().replace(/^\/+/, '');
     if (!clean) return;
     const fullPath = currentDir === '/' ? `/${clean}` : `${currentDir}/${clean}`;
-    onUserInteraction?.();
     try {
       if (inlineMode === 'mkdir') {
         await consoleApi.makeDir(fullPath);
@@ -391,7 +381,6 @@ export function VolumeExplorer({
     const targetPrefix =
       copyTargetVol === 'xv6' ? '' : copyTargetVol === 'ext2' ? '/mnt' : '/fat';
     const dst = `${targetPrefix}/${cleanName}`;
-    onUserInteraction?.();
     try {
       if (copyTargetVol !== 'xv6' && !snapshot?.volumes[copyTargetVol].mounted) {
         const m = await consoleApi.mountVolume(copyTargetVol);
@@ -417,7 +406,6 @@ export function VolumeExplorer({
   };
 
   const handleDelete = async (entry: FsEntry) => {
-    onUserInteraction?.();
     try {
       await consoleApi.removePath(entry.path);
       onToast('info', `已删除 ${entry.path}`);
@@ -551,7 +539,6 @@ export function VolumeExplorer({
                     className="chip-btn danger"
                     disabled={!ready || busy || cardFused}
                     onClick={() => {
-                      onUserInteraction?.();
                       void onKillService(vm.service).then(() => {
                         if (activeVol === vm.id && mounted) {
                           void refreshDir(currentDir);
