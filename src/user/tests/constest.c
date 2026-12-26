@@ -15,8 +15,6 @@
 #include "abi/pm_abi.h"
 #include "user/lib/user.h"
 
-#define DUMMY_MMIO_PA 0x10000000UL
-#define DUMMY_MMIO_SZ 4096UL
 #define BULK_TX_SZ    6000
 
 static char bulk_tx_buf[BULK_TX_SZ];
@@ -34,12 +32,12 @@ test_devinfo_and_security(void)
   struct dev_info info;
   memset(&info, 0, sizeof(info));
 
-  // Unprivileged processes must be denied devinfo() so hardware PAs/IRQs never leak.
+  // Unprivileged processes must be denied devinfo() so hardware IRQs/regions never leak.
   if(devinfo(DEV_ID_UART0, &info) != -1)
     fail("unprivileged devinfo(DEV_ID_UART0) should fail");
   if(devinfo(DEV_ID_BLK0, &info) != -1)
     fail("unprivileged devinfo(DEV_ID_BLK0) should fail");
-  if(info.pa != 0 || info.size != 0 || info.irq != 0)
+  if(info.irq != 0 || info.bus_type != 0 || info.region_mask != 0 || info.flags != 0)
     fail("rejected devinfo() leaked hardware descriptor fields");
   if(devinfo(999, &info) != -1)
     fail("devinfo(invalid) should fail");
@@ -76,8 +74,15 @@ test_devinfo_and_security(void)
   ipc_close(rcap);
   ipc_close(ep);
 
-  if(dvmmap(DUMMY_MMIO_PA, DUMMY_MMIO_SZ) != (uint64)-1)
-    fail("unprivileged dvmmap should fail");
+  uint64 msz = 0;
+  if(dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, &msz) != MAP_FAILED)
+    fail("unprivileged dev_map(UART0) should fail");
+  if(dev_map(DEV_ID_BLK0, DEV_REGION_PCI_CFG, &msz) != MAP_FAILED)
+    fail("unprivileged dev_map(BLK0) should fail");
+  if(dev_unmap(0x3fc0000000UL) != -1)
+    fail("unprivileged dev_unmap should fail");
+  if(dev_ctl(DEV_ID_BLK0, DEV_CTL_SET_BUS_MASTER, 1) != -1)
+    fail("unprivileged dev_ctl should fail");
   uint64 pa = 0;
   if(pmem_alloc(1, &pa) != (uint64)-1)
     fail("unprivileged pmem_alloc should fail");

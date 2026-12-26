@@ -101,9 +101,10 @@ extern uint64 sys_irq_unbind(void);
 extern uint64 sys_irq_enable(void);
 extern uint64 sys_irq_disable(void);
 extern uint64 sys_irq_ack(void);
-extern uint64 sys_dvmmap(void);
-extern uint64 sys_dvmunmap(void);
+extern uint64 sys_dev_map(void);
+extern uint64 sys_dev_unmap(void);
 extern uint64 sys_devinfo(void);
+extern uint64 sys_dev_ctl(void);
 extern uint64 sys_fork_frozen(void);
 extern uint64 sys_pm_bind(void);
 extern uint64 sys_pmem_alloc(void);
@@ -149,9 +150,10 @@ static uint64 (*syscalls[])(void) = {
 [SYS_irq_ack]            sys_irq_ack,
 [SYS_ipc_call_grant]     sys_ipc_call_grant,
 [SYS_ipc_grant_copy]     sys_ipc_grant_copy,
-[SYS_dvmmap]             sys_dvmmap,
-[SYS_dvmunmap]           sys_dvmunmap,
+[SYS_dev_map]            sys_dev_map,
+[SYS_dev_unmap]          sys_dev_unmap,
 [SYS_devinfo]            sys_devinfo,
+[SYS_dev_ctl]            sys_dev_ctl,
 [SYS_fork_frozen]        sys_fork_frozen,
 [SYS_pm_bind]            sys_pm_bind,
 [SYS_pmem_alloc]         sys_pmem_alloc,

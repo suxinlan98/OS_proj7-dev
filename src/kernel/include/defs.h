@@ -8,6 +8,7 @@ struct dev_info;
 
 // hal.c
 void            hal_intr_init(void);
+void            hal_dev_init(void);
 void            hal_intr_inithart(void);
 uint64          hal_irq_claim(void);
 void            hal_irq_complete(uint64);
@@ -159,7 +160,7 @@ void            uvm_notify_exec_map(struct proc *);
 void            uvm_reset_user(struct proc *);
 int             uvm_write_exec(struct proc *, uint64, struct proc *, uint64, uint64);
 int             uvm_copy_between(struct proc *, uint64, struct proc *, uint64, uint64);
-int             uvmmap_dev(struct proc *, pagetable_t, uint64, uint64, uint64);
+int             uvmmap_dev(struct proc *, pagetable_t, uint64, uint64, uint64, int);
 int             uvmmap_dma_page(struct proc *, pagetable_t, uint64, uint64);
 
 // plic.c
@@ -200,8 +201,9 @@ void            devmap_init(struct proc *);
 void            devmap_cleanup(struct proc *, pagetable_t);
 uint32          devmap_exit_cleanup(struct proc *);
 int             proc_dev_authorized(struct proc *, int);
-int             hal_dev_mmio_allowed(uint64, uint64);
 int             hal_dev_info(int, struct dev_info *);
+int             hal_dev_region(int, int, uint64 *, uint64 *, int *);
+int             hal_dev_set_bus_master(int, int);
 int             hal_dev_quiesce_dma(int);
 
 // pmem.c

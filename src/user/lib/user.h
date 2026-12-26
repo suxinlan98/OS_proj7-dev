@@ -133,12 +133,16 @@ io_fence(void)
 }
 #endif
 
-// user-space device MMIO mapping, pinned physical memory & privileged task/PM control
-uint64 dvmmap(uint64 pa, uint64 size);
-int dvmunmap(uint64 va, uint64 size);
+// user-space device MMIO mapping, hardware control, pinned physical memory & privileged task/PM control
+#ifndef MAP_FAILED
+#define MAP_FAILED ((uint64)-1)
+#endif
+uint64 dev_map(int dev_id, int region, uint64 *size_out);
+int dev_unmap(uint64 va);
 uint64 pmem_alloc(uint64 npages, uint64 *pas_out);
 int pmem_free(uint64 va, uint64 npages);
 int devinfo(int dev_id, struct dev_info *out);
+int dev_ctl(int dev_id, int cmd, uint64 arg);
 int fork_frozen(uint64 rcvid, int flags);
 int proc_create(void);
 int proc_resume(int pid, const struct proc_exec_commit *commit);

@@ -758,6 +758,50 @@ test_irq_routing_and_bench(void)
   ASSERT_EQ(ipc_close(ep_w), EIPC_OK, "close ep_w");
   ASSERT_EQ(ipc_close(ep), EIPC_OK, "close ep");
 
+  // All SYSCALL_MASK_DEV syscalls (devinfo, dev_map, dev_unmap, dev_ctl) are
+  // strictly denied to unprivileged processes with zero metadata leakage.
+  memset(&priv, 0, sizeof(priv));
+  priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_DEV;
+  priv.dev_mask = (1U << DEV_ID_UART0) | (1U << DEV_ID_BLK0);
+  ASSERT_EQ(proc_set_priv(getpid(), &priv), -1, "unprivileged proc_set_priv(SYSCALL_MASK_DEV) denied");
+
+  struct dev_info dinfo;
+  memset(&dinfo, 0, sizeof(dinfo));
+  ASSERT_EQ(devinfo(DEV_ID_UART0, &dinfo), -1, "unprivileged devinfo(UART0) denied");
+  ASSERT_EQ(devinfo(DEV_ID_BLK0, &dinfo), -1, "unprivileged devinfo(BLK0) denied");
+  ASSERT_EQ(devinfo(-1, &dinfo), -1, "unprivileged devinfo(-1) denied");
+  ASSERT_EQ(devinfo(NDEV_ID, &dinfo), -1, "unprivileged devinfo(NDEV_ID) denied");
+  ASSERT_EQ(devinfo(DEV_ID_BLK0, 0), -1, "unprivileged devinfo(NULL) denied");
+  ASSERT_EQ(dinfo.irq, 0, "rejected devinfo leaked irq");
+  ASSERT_EQ(dinfo.bus_type, 0, "rejected devinfo leaked bus_type");
+  ASSERT_EQ(dinfo.region_mask, 0, "rejected devinfo leaked region_mask");
+  ASSERT_EQ(dinfo.flags, 0, "rejected devinfo leaked flags");
+
+  uint64 dsz = 0;
+  ASSERT_EQ(dev_map(DEV_ID_UART0, DEV_REGION_MMIO0, &dsz) == MAP_FAILED, 1,
+            "unprivileged dev_map(UART0, MMIO0) denied");
+  ASSERT_EQ(dev_map(DEV_ID_BLK0, DEV_REGION_MMIO0, &dsz) == MAP_FAILED, 1,
+            "unprivileged dev_map(BLK0, MMIO0) denied");
+  ASSERT_EQ(dev_map(DEV_ID_BLK0, DEV_REGION_PCI_CFG, &dsz) == MAP_FAILED, 1,
+            "unprivileged dev_map(BLK0, PCI_CFG) denied");
+  ASSERT_EQ(dev_map(DEV_ID_BLK0, DEV_REGION_BAR0, 0) == MAP_FAILED, 1,
+            "unprivileged dev_map(BLK0, BAR0) denied");
+  ASSERT_EQ(dev_map(-1, 0, 0) == MAP_FAILED, 1,
+            "unprivileged dev_map(invalid dev) denied");
+  ASSERT_EQ(dev_map(DEV_ID_BLK0, DEV_MAX_REGIONS, 0) == MAP_FAILED, 1,
+            "unprivileged dev_map(invalid region) denied");
+  ASSERT_EQ(dsz, 0, "rejected dev_map untouched size_out");
+
+  ASSERT_EQ(dev_unmap(0x3fc0000000UL), -1, "unprivileged dev_unmap(high_va) denied");
+  ASSERT_EQ(dev_unmap(0), -1, "unprivileged dev_unmap(0) denied");
+
+  ASSERT_EQ(dev_ctl(DEV_ID_BLK0, DEV_CTL_SET_BUS_MASTER, 0), -1,
+            "unprivileged dev_ctl(BLK0, 0) denied");
+  ASSERT_EQ(dev_ctl(DEV_ID_BLK0, DEV_CTL_SET_BUS_MASTER, 1), -1,
+            "unprivileged dev_ctl(BLK0, 1) denied");
+  ASSERT_EQ(dev_ctl(DEV_ID_UART0, DEV_CTL_SET_BUS_MASTER, 0), -1,
+            "unprivileged dev_ctl(UART0, 0) denied");
+
   // Isolated CAP_R with zero send_refs and zero ksources_refs returns EIPC_DEAD immediately.
   int ep2_raw = ipc_ep_create();
   int ep2 = ipc_cap_mint(ep2_raw, CAP_R, 0);
