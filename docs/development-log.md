@@ -13,8 +13,8 @@
 相关材料：
 
 - 系统设计方案：`docs/design/`
-- 优势与创新点分析：`docs/优势与创新点分析.md`
-- AI 辅助开发说明与 Prompt：`docs/AI辅助开发说明.md`、`docs/AI_prompts/`
+- 优势与创新点分析：`docs/innovation-analysis.md`
+- AI 辅助开发说明与 Prompt：`docs/ai-assisted-development.md`、`docs/AI_prompts/`
 - 仓库目录、构建与测试入口：根目录 `README.md`
 
 ## 目录
@@ -66,7 +66,7 @@
 
 **Web 控制台与 Docker 集成（PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)）。** 新增 `web/` 宿主机演示与控制工具，提供基于 QEMU/PTY 的终端会话、拓扑与卷浏览、离线旁白和遥测接口，并配套前端构建与 Docker `dev` 环境，用于在宿主机上运行和展示 Guest 系统。该工具位于宿主机侧，不属于 Guest 常驻服务；PR #92 已合入实现代码，控制台整体验收尚未完成。
 
-**设计方案 V0.3 与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93)）。** PR #93 新增 `docs/design/设计方案.md`（V0.3 可编辑初稿）、可编辑 DOCX、10 幅机制示意图、5 幅历史基准对比图及历史数据表，用于汇总系统设计和阶段性能分析，实现基线为 `26e1b91`。性能图来自 `docs/benchmark.md` 的历史对比数据（[`7f7be24`](https://github.com/suxinlan98/OS_proj7-dev/commit/7f7be2494368eed4baf20e7d941c4dce56d3530b)，2026-12-22），比较对象为 `c4efc2f` 与报告时点主干，属于历史结果，不是最新主线实测。
+**设计方案 V0.3 与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93)）。** PR #93 新增 `docs/design/design-proposal.md`（V0.3 可编辑初稿）、可编辑 DOCX、10 幅机制示意图、5 幅历史基准对比图及历史数据表，用于汇总系统设计和阶段性能分析，实现基线为 `26e1b91`。性能图来自 `docs/benchmark.md` 的历史对比数据（[`7f7be24`](https://github.com/suxinlan98/OS_proj7-dev/commit/7f7be2494368eed4baf20e7d941c4dce56d3530b)，2026-12-22），比较对象为 `c4efc2f` 与报告时点主干，属于历史结果，不是最新主线实测。
 
 ## 第二章：主要问题与解决方法
 
