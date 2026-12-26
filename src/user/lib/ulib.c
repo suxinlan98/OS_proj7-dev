@@ -7,6 +7,7 @@
 #include "include/fs_param.h"
 #include "kernel/include/ipc.h"
 #include "abi/pm_abi.h"
+#include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -19,9 +20,10 @@ char **environ;
 // Invalidated whenever ulib mutates fd 0 via open/close/dup/pipe.
 static int stdin_kind;
 
-// Per-image cached capability slots for CAP_NAME_VFSD and CAP_NAME_PROCD (-1 = unresolved).
+// Per-image cached capability slots for vfsd, procd, and timerd (-1 = unresolved).
 static int cached_vfs_cap = -1;
 static int cached_procd_cap = -1;
+static int cached_timerd_cap = -1;
 
 int
 vfs_cap(void)
@@ -45,6 +47,55 @@ procd_cap(void)
   if(c >= 0)
     cached_procd_cap = c;
   return c;
+}
+
+int
+timerd_cap(void)
+{
+  int c = cached_timerd_cap;
+  if(c >= 0)
+    return c;
+  c = ipc_cap_find(CAP_NAME_TIMERD);
+  if(c >= 0)
+    cached_timerd_cap = c;
+  return c;
+}
+
+static int
+ulib_timer_call(const struct ipc_request_msg *req, struct ipc_reply_msg *resp)
+{
+  int c = timerd_cap();
+  if(c < 0)
+    return EIPC_NOENT;
+  int rc = ipc_call(c, req, resp);
+  if(rc == EIPC_INVAL || rc == EIPC_PERM){
+    int nc = ipc_cap_find(CAP_NAME_TIMERD);
+    if(nc < 0){
+      cached_timerd_cap = -1;
+    } else if(nc != c){
+      cached_timerd_cap = nc;
+      rc = ipc_call(nc, req, resp);
+    }
+  }
+  return rc;
+}
+
+int
+pause(int n)
+{
+  if(n <= 0)
+    n = 0;
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  req.tag = TIMER_OP_SLEEP;
+  req.data[0] = (uint64)(uint32)n;
+
+  if(ulib_timer_call(&req, &resp) != EIPC_OK)
+    return -1;
+  return resp.status;
 }
 
 static int
@@ -118,6 +169,7 @@ proc_fork_cfg(int flags, int tier, const struct pm_cap_spec *caps, int ncaps)
     if(flags & FORK_CLEAN_CAPS){
       cached_vfs_cap = -1;
       cached_procd_cap = -1;
+      cached_timerd_cap = -1;
       stdin_kind = 0;
     }
     return 0;

@@ -46,6 +46,7 @@ static struct proc *dead_tail;
 
 static struct spinlock priv_lock;
 static uint64 claimed_pm;
+static uint64 claimed_timer;
 static uint64 claimed_irqs;
 static uint32 claimed_devs;
 
@@ -84,13 +85,16 @@ static void
 priv_release_locked(struct proc *p, uint32 failed_devs)
 {
   uint64 rel_pm = (p->priv.syscall_mask & SYSCALL_MASK_PM) != 0;
+  uint64 rel_timer = (p->priv.syscall_mask & SYSCALL_MASK_TIMER) != 0;
   uint64 rel_irqs = p->priv.irq_mask;
   uint32 rel_devs = p->priv.dev_mask & ~failed_devs;
 
-  if(rel_pm || rel_irqs != 0 || rel_devs != 0){
+  if(rel_pm || rel_timer || rel_irqs != 0 || rel_devs != 0){
     acquire(&priv_lock);
     if(rel_pm)
       claimed_pm = 0;
+    if(rel_timer)
+      claimed_timer = 0;
     claimed_irqs &= ~rel_irqs;
     claimed_devs &= ~rel_devs;
     release(&priv_lock);
@@ -177,6 +181,7 @@ procinit(void)
   dead_head = 0;
   dead_tail = 0;
   claimed_pm = 0;
+  claimed_timer = 0;
   claimed_irqs = 0;
   claimed_devs = 0;
   for(p = proc; p < &proc[NPROC]; p++) {
@@ -828,8 +833,15 @@ kproc_set_priv(int pid, uint64 upriv)
     return -1;
 
   int want_pm = (req.syscall_mask & SYSCALL_MASK_PM) != 0;
+  int want_timer = (req.syscall_mask & SYSCALL_MASK_TIMER) != 0;
   if(want_pm){
     if((req.syscall_mask & SYSCALL_MASK_PM) != SYSCALL_MASK_PM)
+      return -1;
+    if(want_timer || req.irq_mask != 0 || req.dev_mask != 0)
+      return -1;
+  }
+  if(want_timer){
+    if((req.syscall_mask & ~(SYSCALL_MASK_BASE | SYSCALL_MASK_TIMER)) != 0)
       return -1;
     if(req.irq_mask != 0 || req.dev_mask != 0)
       return -1;
@@ -863,6 +875,7 @@ kproc_set_priv(int pid, uint64 upriv)
 
   acquire(&priv_lock);
   if((want_pm && claimed_pm != 0) ||
+     (want_timer && claimed_timer != 0) ||
      (claimed_irqs & req.irq_mask) != 0 ||
      (claimed_devs & req.dev_mask) != 0){
     release(&priv_lock);
@@ -871,6 +884,8 @@ kproc_set_priv(int pid, uint64 upriv)
   }
   if(want_pm)
     claimed_pm = 1;
+  if(want_timer)
+    claimed_timer = 1;
   claimed_irqs |= req.irq_mask;
   claimed_devs |= req.dev_mask;
   p->priv = req;

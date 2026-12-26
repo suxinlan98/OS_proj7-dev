@@ -30,8 +30,8 @@ sub entry {
 entry("exit");
 entry("getpid");
 entry("sbrk");
-entry("pause");
 entry("uptime");
+entry("timer_ctl");
 entry("ipc_ep_create");
 entry("ipc_cap_mint");
 entry("ipc_close");

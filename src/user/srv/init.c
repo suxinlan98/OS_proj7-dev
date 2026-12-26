@@ -1,5 +1,5 @@
 // init: Root capability supervisor (PID 1).
-// Cold-spawns and supervises the 8 resident microkernel services from a
+// Cold-spawns and supervises the 9 resident microkernel services from a
 // declarative least-privilege manifest table, handles fault-isolated service
 // recovery with exponential backoff and crash-loop circuit breaking, and
 // maintains the interactive shell session.
@@ -15,6 +15,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/timer_abi.h"
 #include "abi/uart_abi.h"
 #include "abi/console_abi.h"
 #include "abi/vfs_abi.h"
@@ -25,6 +26,7 @@
 
 enum svc_id {
   SVC_PROC = 0,
+  SVC_TIMER,
   SVC_UART,
   SVC_CONSOLE,
   SVC_BLK,
@@ -50,6 +52,7 @@ enum svc_id {
 #define SVC_TIER_FS              120
 #define SVC_TIER_CONSOLE         120
 #define SVC_TIER_DRV             130
+#define SVC_TIER_TIMER           135
 
 #define SVC_RAPID_WINDOW_TICKS   50
 #define SVC_MAX_RAPID_RESTARTS   5
@@ -60,6 +63,7 @@ enum svc_id {
 #define SVC_FLAG_GRANT_PM        (1U << 0) // grant SYSCALL_MASK_TASK | SYSCALL_MASK_PM + non-restartable TCB
 #define SVC_FLAG_PASS_DEV_ARG    (1U << 1) // pass decimal dev_id as argv[1]
 #define SVC_FLAG_STDIO_DEP       (1U << 2) // reopen init stdio once console stack recovers
+#define SVC_FLAG_GRANT_TIMER     (1U << 3) // grant exclusive SYSCALL_MASK_TIMER authority
 
 #define VFS_NOTIFY_CONSOLE_IO    (VFS_NOTIFY_CONSOLE_RX | VFS_NOTIFY_CONSOLE_TX)
 
@@ -97,6 +101,16 @@ static const struct svc_manifest svcs[SVC_COUNT] = {
     .caps       = {
       { CAP_NAME_SELF, SVC_PROC, CAP_R, 0, 0 },
       { CAP_NAME_VFSD, SVC_VFS,  CAP_W, 0, VFS_BADGE_PM },
+    },
+  },
+  [SVC_TIMER] = {
+    .name    = "timerd",
+    .tier    = SVC_TIER_TIMER,
+    .flags   = SVC_FLAG_GRANT_TIMER,
+    .ping_op = TIMER_OP_PING,
+    .ncaps   = 1,
+    .caps    = {
+      { CAP_NAME_SELF, SVC_TIMER, CAP_R, 0, 0 },
     },
   },
   [SVC_UART] = {
@@ -211,6 +225,7 @@ static uint svc_last_restart[SVC_COUNT];
 static int svc_crash_streak[SVC_COUNT];
 static int dev_irqs[NDEV_ID];
 static int procd_cli_cap = -1;
+static int timerd_cli_cap = -1;
 static int vfs_cli_cap = -1;
 static int sh_pid = -1;
 static uint sh_last_spawn;
@@ -372,6 +387,8 @@ sleep_and_reap(int ticks)
     return;
   }
   if(pm_register_svc(timer_pid, PROC_TIER_FREE) < 0 ||
+     (svc_eps[SVC_TIMER] >= 0 &&
+      ipc_cap_grant(0, timer_pid, svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD) < 0) ||
      proc_resume(timer_pid, 0) < 0){
     (void)proc_abort(timer_pid);
     pause(ticks);
@@ -495,6 +512,9 @@ launch_service(enum svc_id id)
   memset(&priv, 0, sizeof(priv));
   if(is_pm){
     priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_TASK | SYSCALL_MASK_PM;
+    need_priv = 1;
+  } else if(m->flags & SVC_FLAG_GRANT_TIMER){
+    priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_TIMER;
     need_priv = 1;
   } else if(m->dev_id > 0){
     priv.syscall_mask = SYSCALL_MASK_BASE | SYSCALL_MASK_IRQ | SYSCALL_MASK_DEV |
@@ -657,6 +677,12 @@ bootstrap_core_services(void)
      call_service_ping(vfs_cli_cap, VFS_OP_PING) < 0)
     return -1;
 
+  timerd_cli_cap = ipc_cap_mint(svc_eps[SVC_TIMER], CAP_W, 0);
+  if(timerd_cli_cap < 0 ||
+     ipc_cap_set_name(timerd_cli_cap, CAP_NAME_TIMERD) != EIPC_OK ||
+     call_service_ping(timerd_cli_cap, TIMER_OP_PING) < 0)
+    return -1;
+
   return 0;
 }
 
@@ -689,11 +715,12 @@ main(void)
           printf("init: starting sh\n");
         sh_last_spawn = uptime();
 
-        struct pm_cap_spec sh_caps[2] = {
-          { svc_eps[SVC_VFS],  CAP_W, 0, CAP_NAME_VFSD },
-          { svc_eps[SVC_PROC], CAP_W, 0, CAP_NAME_PROCD },
+        struct pm_cap_spec sh_caps[3] = {
+          { svc_eps[SVC_VFS],   CAP_W, 0, CAP_NAME_VFSD },
+          { svc_eps[SVC_PROC],  CAP_W, 0, CAP_NAME_PROCD },
+          { svc_eps[SVC_TIMER], CAP_W, 0, CAP_NAME_TIMERD },
         };
-        int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 2);
+        int pid = proc_fork_cfg(FORK_CLEAN_CAPS, PROC_TIER_FREE, sh_caps, 3);
         if(pid < 0){
           sleep_and_reap(2);
           continue;

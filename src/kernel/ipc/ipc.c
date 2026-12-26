@@ -19,7 +19,8 @@
 //
 // Lock ordering hierarchy within IPC:
 //   1. ep->lock          (per-endpoint spinlock; NEVER hold two endpoint locks
-//                         simultaneously; irq_lock / pm_lock may wrap ep->lock)
+//                         simultaneously; irq_lock / pm_lock / timer_lock may
+//                         wrap ep->lock)
 //   2. async_lock        (global dynamic page-chunked AsyncCall pool spinlock)
 //   3. p->lock           (per-process spinlock; when locking two procs,
 //                         lock_two_procs() always locks lower address first)
@@ -1161,6 +1162,7 @@ ipc_close_slot(struct proc *p, int cap)
   if(detach_ksources){
     irq_unbind_ep(ep, dead_epoch);
     pm_unbind_ep(ep, dead_epoch);
+    timer_unbind_ep(ep, dead_epoch);
   }
 
   ep_unpin_ex(ep, dropped_last_cap);
@@ -1253,6 +1255,7 @@ ep_reset_receiver_image(struct proc *p, struct ipc_endpoint *ep)
   // so do not clear notify_pending a second time and drop valid new-epoch CAP_N bits.
   irq_unbind_ep(ep, old_epoch);
   pm_unbind_ep(ep, old_epoch);
+  timer_unbind_ep(ep, old_epoch);
 }
 
 static inline void

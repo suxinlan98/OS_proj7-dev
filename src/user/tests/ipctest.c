@@ -6,6 +6,7 @@
 #include "kernel/include/devdrv.h"
 #include "kernel/include/syscall.h"
 #include "abi/pm_abi.h"
+#include "abi/timer_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
 
@@ -57,6 +58,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
   if(pid == 0){
     int vcap = vfs_cap();
     int pcap = procd_cap();
+    int tcap = timerd_cap();
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);
@@ -65,7 +67,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
       out_slots[i] = s;
     }
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap)
+      if(s == vcap || s == pcap || s == tcap)
         continue;
       int keep = 0;
       for(int i = 0; i < nspecs; i++){
@@ -2116,7 +2118,10 @@ run_exec_cap_probe(void)
     return 10;
   int vcap = ipc_cap_find(CAP_NAME_VFSD);
   int pcap = ipc_cap_find(CAP_NAME_PROCD);
-  if(vcap < 0 || vfs_cap() != vcap || pcap < 0 || procd_cap() != pcap)
+  int tcap = ipc_cap_find(CAP_NAME_TIMERD);
+  if(vcap < 0 || vfs_cap() != vcap ||
+     pcap < 0 || procd_cap() != pcap ||
+     tcap < 0 || timerd_cap() != tcap)
     return 11;
 
   // Inherited CAP_R/CAP_GRANT_* from parent must still be absent after fork+execve.
@@ -2266,11 +2271,12 @@ test_cap_name_table_and_inheritance(void)
     // without leaking "probe.parent.ctl".
     int vcap = vfs_cap();
     int pcap = procd_cap();
+    int tcap = timerd_cap();
     int anon_slot = -1;
     int anon_cnt = 0;
     char gname[NCAPNAME];
     for(int s = 0; s < NOIPC; s++){
-      if(s == vcap || s == pcap || s == cli_w || s == cli_n)
+      if(s == vcap || s == pcap || s == tcap || s == cli_w || s == cli_n)
         continue;
       if(ipc_cap_get_name(s, gname, sizeof(gname)) >= 0){
         anon_slot = s;
@@ -2946,7 +2952,7 @@ measure_free_pages_and_oom(int check_oom)
       int held[NOIPC];
       int nheld = 0;
       int saw_oom_nospace = 0;
-      for(int i = 0; i < NOIPC - 2; i++){
+      for(int i = 0; i < NOIPC - 3; i++){
         int c = ipc_ep_create();
         if(c == EIPC_NOSPACE){
           saw_oom_nospace = 1;
@@ -2971,7 +2977,7 @@ measure_free_pages_and_oom(int check_oom)
       // Once RAM is restored, dynamic chunk allocation immediately scales past chunk 0.
       int held[NOIPC];
       int nheld = 0;
-      for(int i = 0; i < NOIPC - 2; i++){
+      for(int i = 0; i < NOIPC - 3; i++){
         int c = ipc_ep_create();
         if(c < 0)
           exit(-106);
@@ -3119,7 +3125,7 @@ test_dynamic_ep_and_async_pools(void)
     int pid = fork();
     ASSERT_EQ(pid >= 0, 1, "dyn worker fork");
     if(pid == 0){
-      // Inherited only vfs, procd, bar_w, srv_w (4 slots); 12 slots free!
+      // Inherited vfs, procd, timerd, bar_w, srv_w (5 slots); 11 slots free!
       int rep_raw = ipc_ep_create();
       if(rep_raw < 0)
         exit(10);

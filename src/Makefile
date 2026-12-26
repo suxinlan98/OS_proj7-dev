@@ -14,6 +14,7 @@ COMMON_OBJS = \
   $K/core/string.o \
   $K/core/main.o \
   $K/core/proc.o \
+  $K/core/timer.o \
   $K/core/syscall.o \
   $K/core/sysproc.o \
   $K/ipc/ipc.o \
@@ -205,7 +206,7 @@ $(BUILD)/$U/lib/usys.o: $(BUILD)/$U/lib/usys.S
 
 SVC_CPIO = $(BUILD)/services.cpio
 SVC_STAGE = $(BUILD)/svc_stage
-SVC_BINS = procd uartd consoled vfsd virtio_diskd xv6fsd ext2d fat32d
+SVC_BINS = procd timerd uartd consoled vfsd virtio_diskd xv6fsd ext2d fat32d
 SVC_STAGED = $(addprefix $(SVC_STAGE)/, $(SVC_BINS))
 INIT_ELF_STAGE = $(BUILD)/init_stage/init
 

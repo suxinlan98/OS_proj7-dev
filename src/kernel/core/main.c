@@ -22,6 +22,7 @@ main()
     procinit();      // process table
     ipcinit();       // microkernel IPC endpoints
     irqinit();       // user-space IRQ routing table
+    timer_init();    // monotonic tick counter & timer notification target
     trapinit();      // trap vectors
     trapinithart();  // install kernel trap vector
     hal_intr_init(); // set up interrupt controller
