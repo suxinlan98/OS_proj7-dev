@@ -2898,6 +2898,392 @@ test_async_call_primitive(void)
   printf("OK\n");
 }
 
+#define DYN_NWORKERS          12
+#define DYN_EXTRA_EPS          9
+#define DYN_ACALLS_PER_WORKER NIPC_ASYNC_PER_PROC
+#define DYN_TOTAL_ACALLS      (DYN_NWORKERS * DYN_ACALLS_PER_WORKER)
+
+static uint64 dyn_srv_rcvids[DYN_TOTAL_ACALLS];
+static uint64 dyn_srv_gids[DYN_TOTAL_ACALLS];
+static uchar  dyn_w_in[DYN_ACALLS_PER_WORKER][32];
+static uchar  dyn_w_out[DYN_ACALLS_PER_WORKER][32];
+
+// Measure exact system-wide free 4 KiB pages in a short-lived child (so child
+// exit + freewalk reclaims all intermediate page-table pages). When check_oom
+// is non-zero, also verifies OOM EIPC_NOSPACE reserve protection and zero-page
+// sync IPC progress while free RAM is exhausted.
+static int
+measure_free_pages_and_oom(int check_oom)
+{
+  int pid = fork();
+  ASSERT_EQ(pid >= 0, 1, "measure_free_pages fork");
+  if(pid == 0){
+    int n = 0;
+    uint64 sz0 = (uint64)sbrk(0);
+    const int steps[3] = { 256, 16, 1 };
+    for(int si = 0; si < 3; si++){
+      int np = steps[si];
+      for(;;){
+        char *a = sbrk(np * 4096);
+        if(a == SBRK_ERROR)
+          break;
+        n += np;
+      }
+    }
+
+    if(check_oom){
+      // At zero free physical pages, sync IPC hot path must remain allocation-free.
+      struct ipc_request_msg preq;
+      struct ipc_reply_msg prep;
+      memset(&preq, 0, sizeof(preq));
+      memset(&prep, 0, sizeof(prep));
+      preq.tag = VFS_OP_PING;
+      if(ipc_call(vfs_cap(), &preq, &prep) != EIPC_OK || prep.status != 0)
+        exit(-101);
+
+      // Unprivileged caller cannot dip into NIPC_EP_SVC_RSV static OOM reserve
+      // once remaining non-reserve static chunk-0 slots fill and kalloc() == 0.
+      int held[NOIPC];
+      int nheld = 0;
+      int saw_oom_nospace = 0;
+      for(int i = 0; i < NOIPC - 2; i++){
+        int c = ipc_ep_create();
+        if(c == EIPC_NOSPACE){
+          saw_oom_nospace = 1;
+          break;
+        }
+        if(c < 0)
+          exit(-102);
+        held[nheld++] = c;
+      }
+      for(int i = 0; i < nheld; i++){
+        if(ipc_close(held[i]) != EIPC_OK)
+          exit(-103);
+      }
+      if(!saw_oom_nospace)
+        exit(-104);
+    }
+
+    if(sbrk(-((int)((uint64)sbrk(0) - sz0))) == SBRK_ERROR)
+      exit(-105);
+
+    if(check_oom){
+      // Once RAM is restored, dynamic chunk allocation immediately scales past chunk 0.
+      int held[NOIPC];
+      int nheld = 0;
+      for(int i = 0; i < NOIPC - 2; i++){
+        int c = ipc_ep_create();
+        if(c < 0)
+          exit(-106);
+        held[nheld++] = c;
+      }
+      for(int i = 0; i < nheld; i++){
+        if(ipc_close(held[i]) != EIPC_OK)
+          exit(-107);
+      }
+    }
+
+    exit(n);
+  }
+
+  int st = -1;
+  ASSERT_EQ(wait(&st), pid, "measure_free_pages wait");
+  ASSERT_EQ(st > 0, 1, "measure_free_pages status > 0");
+  return st;
+}
+
+// 17. Stress dynamic 4 KiB page-chunked endpoints (>80 live) & AsyncCall pool
+//     (>160 concurrent in-flight ipc_acall slots, 11-bit rcvid indices >127,
+//     freed-dynamic-chunk stale rcvid UAF defense, OOM reserve protection, and
+//     exact physical page reclamation free1 == free0).
+static void
+test_dynamic_ep_and_async_pools(void)
+{
+  printf("[17/17] testing dynamic page-chunked endpoint & AsyncCall pools... ");
+
+  // Warm up COW/OOM check, then snapshot baseline free physical page count.
+  (void)measure_free_pages_and_oom(1);
+  int free0 = measure_free_pages_and_oom(0);
+
+  int srv_ep = ipc_ep_create();
+  int bar_ep = ipc_ep_create();
+  int ctl_ep = ipc_ep_create();
+  ASSERT_EQ(srv_ep >= 0 && bar_ep >= 0 && ctl_ep >= 0, 1, "dyn coord eps");
+
+  int bar_r = ipc_cap_mint(bar_ep, CAP_R, 0);
+  int bar_w = ipc_cap_mint(bar_ep, CAP_W, 0);
+  ASSERT_EQ(ipc_close(bar_ep), EIPC_OK, "close bar_ep factory");
+
+  int ctl_r = ipc_cap_mint(ctl_ep, CAP_R, 0);
+  int srv_w = ipc_cap_mint(srv_ep, CAP_W, 0xD19CULL);
+  ASSERT_EQ(bar_r >= 0 && bar_w >= 0 && ctl_r >= 0 && srv_w >= 0, 1,
+            "dyn coord caps");
+
+  struct cap_grant_spec srv_specs[2] = {
+    { srv_ep, CAP_R, 0 },
+    { ctl_ep, CAP_W, 0 },
+  };
+  int srv_slots[2];
+  int srv_pid = fork_with_caps(srv_specs, 2, srv_slots);
+  if(srv_pid == 0){
+    int s_rcap = srv_slots[0];
+    int c_wcap = srv_slots[1];
+    uint64 max_aidx = 0;
+    uint64 stale_high_rcvid = 0;
+    uint64 sum_payload = 0;
+
+    // Hold all 192 AsyncCall slots in ASYNC_IN_SERVICE simultaneously!
+    for(int i = 0; i < DYN_TOTAL_ACALLS; i++){
+      struct ipc_request_msg req;
+      ASSERT_EQ(ipc_recv(s_rcap, &req), EIPC_OK, "dyn srv recv 192");
+      ASSERT_EQ(req.badge, 0xD19CULL, "dyn srv badge");
+      ASSERT_EQ(req.rcvid != 0, 1, "dyn srv rcvid");
+      ASSERT_EQ(req.grant_len[0], 32, "dyn srv grant0 len");
+      ASSERT_EQ(req.grant_len[1], 32, "dyn srv grant1 len");
+      dyn_srv_rcvids[i] = req.rcvid;
+      dyn_srv_gids[i] = req.data[0];
+
+      uint64 aidx = (req.rcvid >> 1) & 0x7ffULL;
+      if(aidx > max_aidx)
+        max_aidx = aidx;
+      if(aidx >= 128 && stale_high_rcvid == 0)
+        stale_high_rcvid = req.rcvid;
+    }
+    ASSERT_EQ(max_aidx >= 128, 1, "11-bit rcvid index exceeded old 7-bit 128 limit");
+    ASSERT_EQ(stale_high_rcvid != 0, 1, "captured dynamic-chunk rcvid >= 128");
+
+    // While at peak load (~192 slots in chunks 0..14), probe:
+    //  (a) valid in-range index 800 (< NIPC_ASYNC_MAX) in an unallocated dynamic chunk -> EIPC_DEAD
+    //  (b) out-of-bounds 11-bit index 1800 (>= NIPC_ASYNC_TOTAL_SLOTS) -> EIPC_INVAL
+    uchar tmp[32];
+    struct ipc_reply_msg bad_rep;
+    memset(&bad_rep, 0, sizeof(bad_rep));
+    uint64 unalloc_rcvid = (1ULL << 12) | (800ULL << 1) | 1ULL;
+    uint64 oob_rcvid = (1ULL << 12) | (1800ULL << 1) | 1ULL;
+    ASSERT_EQ(ipc_reply(unalloc_rcvid, &bad_rep), EIPC_DEAD,
+              "reply to unallocated dynamic async chunk returns EIPC_DEAD");
+    ASSERT_EQ(ipc_grant_read(unalloc_rcvid, 0, tmp, 0, 16), EIPC_DEAD,
+              "grant_read on unallocated dynamic async chunk returns EIPC_DEAD");
+    ASSERT_EQ(ipc_reply(oob_rcvid, &bad_rep), EIPC_INVAL,
+              "reply to out-of-bounds 11-bit async index returns EIPC_INVAL");
+
+    // Synchronize with parent at peak simultaneous endpoint + async slot occupancy.
+    struct ipc_request_msg creq;
+    struct ipc_reply_msg crep;
+    memset(&creq, 0, sizeof(creq));
+    creq.tag = 1;
+    creq.data[0] = max_aidx;
+    ASSERT_EQ(ipc_call(c_wcap, &creq, &crep), EIPC_OK, "dyn srv peak barrier");
+
+    // Reply out-of-order (reverse) to all 192 requests with transformed grant data.
+    for(int i = DYN_TOTAL_ACALLS - 1; i >= 0; i--){
+      uint64 gid = dyn_srv_gids[i];
+      ASSERT_EQ(ipc_grant_read(dyn_srv_rcvids[i], 0, tmp, 0, 32), EIPC_OK,
+                "dyn srv grant_read");
+      for(int b = 0; b < 32; b++)
+        tmp[b] ^= (uchar)(0xA3U ^ (uint)(gid & 0x7fULL));
+      ASSERT_EQ(ipc_grant_write(dyn_srv_rcvids[i], 1, 0, tmp, 32), EIPC_OK,
+                "dyn srv grant_write");
+
+      struct ipc_reply_msg rep;
+      memset(&rep, 0, sizeof(rep));
+      rep.status = (int)(1000 + gid);
+      rep.data[0] = gid * 17ULL + 41ULL;
+      sum_payload += rep.data[0];
+      ASSERT_EQ(ipc_reply(dyn_srv_rcvids[i], &rep), EIPC_OK, "dyn srv reply");
+    }
+
+    // Wait until parent confirms all 12 workers reaped completions & exited
+    // (guaranteeing the dynamic async chunk pages have been kfree()d!).
+    memset(&creq, 0, sizeof(creq));
+    creq.tag = 2;
+    creq.data[0] = sum_payload;
+    ASSERT_EQ(ipc_call(c_wcap, &creq, &crep), EIPC_OK, "dyn srv post-reclaim barrier");
+
+    // Stale rcvid pointing into a now-kfree()d dynamic async chunk must fail
+    // cleanly with EIPC_DEAD without touching freed memory.
+    ASSERT_EQ(ipc_reply(stale_high_rcvid, &bad_rep), EIPC_DEAD,
+              "stale rcvid on kfree'd dynamic async chunk returns EIPC_DEAD");
+    ASSERT_EQ(ipc_grant_read(stale_high_rcvid, 0, tmp, 0, 16), EIPC_DEAD,
+              "stale grant_read on kfree'd dynamic async chunk returns EIPC_DEAD");
+
+    ipc_close(c_wcap);
+    ipc_close(s_rcap);
+    exit(0);
+  }
+  ASSERT_EQ(ipc_close(srv_ep), EIPC_OK, "close srv_ep factory");
+  ASSERT_EQ(ipc_close(ctl_ep), EIPC_OK, "close ctl_ep factory");
+
+  int wpids[DYN_NWORKERS];
+  for(int w = 0; w < DYN_NWORKERS; w++){
+    int pid = fork();
+    ASSERT_EQ(pid >= 0, 1, "dyn worker fork");
+    if(pid == 0){
+      // Inherited only vfs, procd, bar_w, srv_w (4 slots); 12 slots free!
+      int rep_raw = ipc_ep_create();
+      if(rep_raw < 0)
+        exit(10);
+      int rep_r = ipc_cap_mint(rep_raw, CAP_R, 0);
+      ipc_close(rep_raw);
+      if(rep_r < 0)
+        exit(11);
+
+      int extra_eps[DYN_EXTRA_EPS];
+      for(int e = 0; e < DYN_EXTRA_EPS; e++){
+        extra_eps[e] = ipc_ep_create();
+        if(extra_eps[e] < 0)
+          exit(20 + e);
+      }
+
+      for(int i = 0; i < DYN_ACALLS_PER_WORKER; i++){
+        uint64 gid = (uint64)(w * DYN_ACALLS_PER_WORKER + i);
+        for(int b = 0; b < 32; b++){
+          dyn_w_in[i][b] = (uchar)((gid * 13ULL + (uint64)b * 7ULL + 5ULL) & 0xffULL);
+          dyn_w_out[i][b] = 0;
+        }
+        struct ipc_request_msg req;
+        memset(&req, 0, sizeof(req));
+        req.tag = 0xD000ULL + gid;
+        req.data[0] = gid;
+        struct ipc_grant gs[2] = {
+          { (uint64)dyn_w_in[i],  32, IPC_GRANT_R },
+          { (uint64)dyn_w_out[i], 32, IPC_GRANT_W },
+        };
+        if(ipc_acall(srv_w, rep_r, 0xC000ULL + gid, &req, gs, 2) != EIPC_OK)
+          exit(40 + i);
+      }
+
+      // Per-proc quota (16) must still reject a 17th acall with EIPC_BUSY.
+      struct ipc_request_msg over_req;
+      memset(&over_req, 0, sizeof(over_req));
+      over_req.tag = 0xDEADULL;
+      if(ipc_acall(srv_w, rep_r, 0xFFFFULL, &over_req, 0, 0) != EIPC_BUSY)
+        exit(60);
+
+      // Park at parent barrier while holding all 10 endpoints & 16 acalls live!
+      struct ipc_request_msg breq;
+      struct ipc_reply_msg brep;
+      memset(&breq, 0, sizeof(breq));
+      breq.tag = 0xB0;
+      breq.data[0] = (uint64)w;
+      if(ipc_call(bar_w, &breq, &brep) != EIPC_OK || brep.status != 0)
+        exit(61);
+
+      // Reap and verify all 16 completions.
+      int seen[DYN_ACALLS_PER_WORKER];
+      memset(seen, 0, sizeof(seen));
+      int got = 0;
+      while(got < DYN_ACALLS_PER_WORKER){
+        struct ipc_async_done done[8];
+        int n = acall_recv_reap(rep_r, done, 8);
+        for(int k = 0; k < n; k++){
+          uint64 gid = done[k].cookie - 0xC000ULL;
+          int idx = (int)(gid - (uint64)(w * DYN_ACALLS_PER_WORKER));
+          if(idx < 0 || idx >= DYN_ACALLS_PER_WORKER || seen[idx])
+            exit(70);
+          seen[idx] = 1;
+          if(done[k].ipc_ret != EIPC_OK ||
+             done[k].reply.status != (int)(1000 + gid) ||
+             done[k].reply.data[0] != gid * 17ULL + 41ULL)
+            exit(71);
+          for(int b = 0; b < 32; b++){
+            uchar exp = (uchar)(((gid * 13ULL + (uint64)b * 7ULL + 5ULL) & 0xffULL) ^
+                                (0xA3U ^ (uint)(gid & 0x7fULL)));
+            if(dyn_w_out[idx][b] != exp)
+              exit(72);
+          }
+        }
+        got += n;
+      }
+
+      // Verify all 9 extra dynamically allocated endpoints are live & functional, then close.
+      for(int e = 0; e < DYN_EXTRA_EPS; e++){
+        int r = ipc_cap_mint(extra_eps[e], CAP_R, 0);
+        if(r < 0)
+          exit(80 + e);
+        if(ipc_close(r) != EIPC_OK || ipc_close(extra_eps[e]) != EIPC_OK)
+          exit(90 + e);
+      }
+
+      ipc_close(rep_r);
+      ipc_close(srv_w);
+      ipc_close(bar_w);
+      exit(0);
+    }
+    wpids[w] = pid;
+  }
+  ASSERT_EQ(ipc_close(bar_w), EIPC_OK, "parent close bar_w");
+  ASSERT_EQ(ipc_close(srv_w), EIPC_OK, "parent close srv_w");
+
+  // Wait for all 12 workers AND server to reach the peak-occupancy barrier:
+  // at this instant >= 123 test endpoints (>80) and 192 AsyncCall slots (>160) are live!
+  uint64 bar_rcvids[DYN_NWORKERS];
+  for(int w = 0; w < DYN_NWORKERS; w++){
+    struct ipc_request_msg bm;
+    ASSERT_EQ(ipc_recv(bar_r, &bm), EIPC_OK, "parent recv worker peak barrier");
+    ASSERT_EQ(bm.tag, 0xB0, "worker barrier tag");
+    bar_rcvids[w] = bm.rcvid;
+  }
+  struct ipc_request_msg cm;
+  ASSERT_EQ(ipc_recv(ctl_r, &cm), EIPC_OK, "parent recv srv peak barrier");
+  ASSERT_EQ(cm.tag, 1, "srv peak barrier tag");
+  ASSERT_EQ(cm.data[0] >= 128, 1, "parent observed max_aidx >= 128");
+
+  // Create & exercise one more endpoint right at peak occupancy (124th test ep).
+  int peak_ep = ipc_ep_create();
+  ASSERT_EQ(peak_ep >= 0, 1, "create 124th test ep at peak load");
+  int peak_r = ipc_cap_mint(peak_ep, CAP_R, 0);
+  int peak_w = ipc_cap_mint(peak_ep, CAP_W, 0);
+  ASSERT_EQ(peak_r >= 0 && peak_w >= 0, 1, "mint on 124th test ep");
+  struct ipc_request_msg sreq;
+  memset(&sreq, 0, sizeof(sreq));
+  ASSERT_EQ(ipc_send(peak_w, &sreq), EIPC_BUSY, "self-send on 124th test ep");
+  ASSERT_EQ(ipc_close(peak_w), EIPC_OK, "close peak_w");
+  ASSERT_EQ(ipc_close(peak_r), EIPC_OK, "close peak_r");
+  ASSERT_EQ(ipc_close(peak_ep), EIPC_OK, "close peak_ep");
+
+  // Release server and all 12 workers from the peak barrier.
+  struct ipc_reply_msg ok_rep;
+  memset(&ok_rep, 0, sizeof(ok_rep));
+  ASSERT_EQ(ipc_reply(cm.rcvid, &ok_rep), EIPC_OK, "release srv peak barrier");
+  for(int w = 0; w < DYN_NWORKERS; w++)
+    ASSERT_EQ(ipc_reply(bar_rcvids[w], &ok_rep), EIPC_OK, "release worker barrier");
+
+  // Receive server's post-reply barrier (carrying runtime sum across all 192 calls),
+  // wait for all 12 workers to exit (reclaiming all dynamic ep/async chunk pages),
+  // then release server to test stale-rcvid safety on kfree'd dynamic chunk memory.
+  ASSERT_EQ(ipc_recv(ctl_r, &cm), EIPC_OK, "parent recv srv post-reply barrier");
+  ASSERT_EQ(cm.tag, 2, "srv post-reply tag");
+  uint64 srv_sum = cm.data[0];
+  uint64 exp_sum = (uint64)DYN_TOTAL_ACALLS * 41ULL +
+                   17ULL * (uint64)(DYN_TOTAL_ACALLS - 1) * (uint64)DYN_TOTAL_ACALLS / 2ULL;
+  ASSERT_EQ(srv_sum, exp_sum, "192 concurrent ipc_acall payload sum");
+
+  for(int w = 0; w < DYN_NWORKERS; w++){
+    int wst = -1;
+    int reaped_pid = wait(&wst);
+    ASSERT_EQ(reaped_pid > 0, 1, "reap dyn worker pid");
+    ASSERT_EQ(wst, 0, "dyn worker clean exit");
+    (void)wpids;
+  }
+  ASSERT_EQ(ipc_close(bar_r), EIPC_OK, "close bar_r");
+
+  ASSERT_EQ(ipc_reply(cm.rcvid, &ok_rep), EIPC_OK, "release srv post-reclaim check");
+  int sst = -1;
+  ASSERT_EQ(wait(&sst), srv_pid, "reap dyn srv");
+  ASSERT_EQ(sst, 0, "dyn srv clean exit");
+  ASSERT_EQ(ipc_close(ctl_r), EIPC_OK, "close ctl_r");
+
+  // Verify 100% of dynamically allocated 4 KiB ep_chunks and async_chunks pages
+  // were kfree()d back to the physical page allocator!
+  int free1 = measure_free_pages_and_oom(0);
+  ASSERT_EQ(free1, free0, "zero physical pages leaked after dynamic pool storm");
+
+  int total_test_eps = DYN_NWORKERS * (1 + DYN_EXTRA_EPS) + 4;
+  printf("OK (eps=%d acalls=%d sum=%lu)\n",
+         total_test_eps, DYN_TOTAL_ACALLS, srv_sum);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2924,6 +3310,7 @@ main(int argc, char *argv[])
   test_cap_name_table_and_inheritance();
   test_audit_p1_regressions();
   test_async_call_primitive();
+  test_dynamic_ep_and_async_pools();
   printf("=== ALL IPC TESTS PASSED! ===\n");
   exit(0);
 }

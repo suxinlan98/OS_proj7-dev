@@ -35,7 +35,7 @@ extern char trampoline[]; // trampoline.S
 
 // Allocation-free Process Manager (procd) dead_queue & exclusive privilege masks.
 // Lock ordering:
-//   pm_lock -> p->lock (pm_lock is never acquired while holding p->lock)
+//   pm_lock -> ep->lock / p->lock (pm_lock is never acquired while holding ep->lock or p->lock)
 //   p->lock -> priv_lock (leaf lock protecting global exclusive claim masks)
 static struct spinlock pm_lock;
 static struct ipc_endpoint *pm_ep;
@@ -116,7 +116,6 @@ pm_bind_ep(int cap, uint64 bit)
   if(rc < 0)
     return rc;
 
-  int has_dead = 0;
   acquire(&pm_lock);
   if(pm_ep != 0 && ipc_ep_epoch_alive(pm_ep, pm_ep_gen)){
     release(&pm_lock);
@@ -126,11 +125,9 @@ pm_bind_ep(int cap, uint64 bit)
   pm_ep = ep;
   pm_ep_gen = ep_gen;
   pm_notify_bit = bit;
-  has_dead = (dead_head != 0);
-  release(&pm_lock);
-
-  if(has_dead)
+  if(dead_head != 0)
     ipc_ep_notify(ep, ep_gen, bit);
+  release(&pm_lock);
   return EIPC_OK;
 }
 
@@ -939,18 +936,10 @@ kproc_reap(uint64 uout, int max_n)
     reaped++;
   }
 
-  struct ipc_endpoint *ep = 0;
-  uint64 ep_gen = 0;
-  uint64 bit = 0;
   acquire(&pm_lock);
-  if(dead_head != 0 && pm_ep != 0){
-    ep = pm_ep;
-    ep_gen = pm_ep_gen;
-    bit = pm_notify_bit;
-  }
+  if(dead_head != 0 && pm_ep != 0)
+    ipc_ep_notify(pm_ep, pm_ep_gen, pm_notify_bit);
   release(&pm_lock);
-  if(ep != 0)
-    ipc_ep_notify(ep, ep_gen, bit);
 
   return reaped;
 }
@@ -1151,10 +1140,6 @@ kexit(int status)
   // ipc_ep_notify(), and transition to ZOMBIE so no timer preemption can occur
   // before sched() switches off p->kstack.
   push_off();
-  struct ipc_endpoint *ep = 0;
-  uint64 ep_gen = 0;
-  uint64 bit = 0;
-
   acquire(&pm_lock);
   acquire(&p->lock);
   p->exit_code = status;
@@ -1164,14 +1149,10 @@ kexit(int status)
   else
     dead_head = p;
   dead_tail = p;
-  ep = pm_ep;
-  ep_gen = pm_ep_gen;
-  bit = pm_notify_bit;
   release(&p->lock);
+  if(pm_ep != 0)
+    ipc_ep_notify(pm_ep, pm_ep_gen, pm_notify_bit);
   release(&pm_lock);
-
-  if(ep != 0)
-    ipc_ep_notify(ep, ep_gen, bit);
 
   acquire(&p->lock);
   pop_off();

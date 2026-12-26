@@ -18,8 +18,8 @@ Keep IPC transport clean, decoupled, and fault-isolated while enforcing strict s
 ## 2. Wire ABI & OOM Progress
 
 - **Pointer-free, fixed-width ABI**: Never pass kernel pointers, locks, or internal kernel structs across the boundary; lock wire layouts with `_Static_assert`.
-- **Allocation-free hot path & teardown**: IPC send/receive/reply, close, and crash-cleanup paths must make progress under zero free pages without calling `kalloc()`.
-- **Service resource reservations**: Reserve dedicated process slots and minimum physical pages for core services and the supervisor so user-space fork/memory bombs cannot starve recovery.
+- **Allocation-free hot path, dynamic 4 KiB page-chunked `kpool` & OOM reserves**: Synchronous IPC send/receive/reply, capability mint/grant/close, and crash-cleanup paths must make progress under zero free pages without calling `kalloc()`. Kernel `endpoints` (`NIPC_EP_MAX = NPROC * NOIPC`) and `async_pool` (`NIPC_ASYNC_MAX = NPROC * NIPC_ASYNC_PER_PROC`, 11-bit `rcvid` slot index + 52-bit generation) scale on demand in 4 KiB `kalloc()` page chunks via `struct kpool` (`src/kernel/mm/kpool.c`) outside all spinlocks, automatically unlinking and `kfree()`ing empty dynamic chunks (`c >= 1`) outside all spinlocks when `used_mask == 0` (with `ep->has_caps` + `ep->mem_pins` lifetime pinning and `async_lock`-guarded `kpool_get_locked` lookup to prevent SMP use-after-free). Static chunk `0` (`NIPC_EP_STATIC = 32`, `NIPC_ASYNC_STATIC = 16`) reserves its tail slots (`NIPC_EP_SVC_RSV = 8`, `NIPC_ASYNC_SVC_RSV = 8`) exclusively for root/service tasks (`pid == 1 || topo_tier >= PROC_TIER_SVC_MIN`) when `kalloc()` fails, and `bcache` falls back cleanly to synchronous RPC when `ipc_acall` returns `EIPC_BUSY` with zero inflight I/O.
+- **Service resource reservations**: Reserve dedicated process slots (`NPROC_SVC`) and static IPC OOM slots for core services and the supervisor so user-space fork/memory bombs cannot starve recovery.
 
 ## 3. Concurrency & Wait Interruptibility
 
