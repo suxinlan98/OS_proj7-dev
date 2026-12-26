@@ -4,9 +4,14 @@
 // and zero-fake event-driven causal fault/recovery pulses.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ARCH_PROFILES } from '../../shared/catalog';
+import {
+  ARCH_PROFILES,
+  formatKib,
+  formatSignedPct,
+} from '../../shared/catalog';
 import type {
   Arch,
+  KernelMetrics,
   PulseEvent,
   PulseHop,
   SelectableNodeId,
@@ -17,6 +22,7 @@ import type {
 interface TopologyGraphProps {
   snapshot: SessionSnapshot | null;
   arch: Arch;
+  kernelMetrics: KernelMetrics | null;
   selectedNode: SelectableNodeId;
   activePulses: PulseEvent[];
   latestRelayPulse: PulseEvent | null;
@@ -191,6 +197,7 @@ function nodeShortName(id: SelectableNodeId): string {
 export function TopologyGraph({
   snapshot,
   arch,
+  kernelMetrics,
   selectedNode,
   activePulses,
   latestRelayPulse,
@@ -1483,36 +1490,81 @@ export function TopologyGraph({
               进程调度 · COW 虚存 · 纯 IPC 传输与能力授权 · 默认拒绝 IRQ 路由 · dvmmap / pmem 硬件 DMA 静默
             </text>
 
-            <rect
-              x={698}
-              y={476}
-              width={196}
-              height={40}
-              rx={7}
-              fill="#242722"
-              stroke="#364135"
-            />
-            <text
-              x={796}
-              y={493}
-              textAnchor="middle"
-              fontFamily="var(--font-mono)"
-              fontSize={12}
-              fontWeight={700}
-              fill="#4ADE80"
-            >
-              {profile.tcbTextLabel}
-            </text>
-            <text
-              x={796}
-              y={508}
-              textAnchor="middle"
-              fontFamily="var(--font-mono)"
-              fontSize={9.5}
-              fill="#B7C2B6"
-            >
-              FS/驱动 0 残留 · 8/8 门禁
-            </text>
+            {(() => {
+              const archElf = kernelMetrics?.elf[arch];
+              const src = kernelMetrics?.source;
+              const violations = archElf?.symbolGate.violations.length ?? 0;
+              const hasViolation = Boolean(archElf?.available && violations > 0);
+              const line1 = !kernelMetrics
+                ? '实读 ELF .text…'
+                : archElf?.available && archElf.textBytes !== null
+                  ? `.text ${formatKib(archElf.textBytes)} (${formatSignedPct(archElf.deltaPct ?? 0)})`
+                  : 'ELF 尚未构建';
+              const symUnchecked = Boolean(
+                archElf?.available && archElf.symbolGate.rulesChecked < archElf.symbolGate.rulesTotal
+              );
+              const line2 = !kernelMetrics
+                ? '正在扫描 src/kernel'
+                : archElf?.available
+                  ? symUnchecked
+                    ? 'ELF 缺少 .symtab · 符号门禁未检'
+                    : `FS/驱动 ${violations} 残留 · ${archElf.symbolGate.rulesChecked}/${archElf.symbolGate.rulesTotal} 门禁`
+                  : `内核源码 ${src?.lines.toLocaleString('en-US') ?? '—'} LOC · ${src?.files ?? 0} 文件`;
+              const line1Fill = !kernelMetrics
+                ? '#D1D5DB'
+                : hasViolation
+                  ? '#F87171'
+                  : archElf?.available
+                    ? symUnchecked
+                      ? '#FBBF24'
+                      : '#4ADE80'
+                    : '#FBBF24';
+              const line2Fill = hasViolation ? '#FCA5A5' : '#B7C2B6';
+              const pillStroke = hasViolation ? '#991B1B' : '#364135';
+              const tooltipText =
+                kernelMetrics && archElf?.available && archElf.textBytes !== null
+                  ? `实读 ${archElf.elfPath}：.text ${archElf.textBytes.toLocaleString('en-US')} B` +
+                    `${archElf.rodataBytes !== null ? ` · .rodata ${formatKib(archElf.rodataBytes)}` : ''}` +
+                    `${archElf.bssBytes !== null ? ` · .bss ${formatKib(archElf.bssBytes)}` : ''}` +
+                    ` · 实检 ${archElf.symbolGate.definedSymbols} 符号 (${violations} 违规)` +
+                    ` · 纯内核源码 ${kernelMetrics.source.lines.toLocaleString('en-US')} LOC (${kernelMetrics.source.files} 文件)`
+                  : archElf?.error ?? '正在读取磁盘内核 ELF 与源码 LOC';
+              return (
+                <g>
+                  <title>{tooltipText}</title>
+                  <rect
+                    x={684}
+                    y={476}
+                    width={210}
+                    height={40}
+                    rx={7}
+                    fill="#242722"
+                    stroke={pillStroke}
+                  />
+                  <text
+                    x={789}
+                    y={493}
+                    textAnchor="middle"
+                    fontFamily="var(--font-mono)"
+                    fontSize={11.5}
+                    fontWeight={700}
+                    fill={line1Fill}
+                  >
+                    {line1}
+                  </text>
+                  <text
+                    x={789}
+                    y={508}
+                    textAnchor="middle"
+                    fontFamily="var(--font-mono)"
+                    fontSize={9.5}
+                    fill={line2Fill}
+                  >
+                    {line2}
+                  </text>
+                </g>
+              );
+            })()}
           </g>
         </svg>
       </div>

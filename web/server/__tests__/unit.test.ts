@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Unit tests for telemetry-parser, source-reader security boundaries, and fs-bridge validation.
 
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  formatKib,
+  formatSignedPct,
   IPC_LAB_CATALOG,
   IPC_LAB_ORDER,
   KERNEL_SOURCES,
+  MONOLITHIC_BASELINE,
   NODE_CAPABILITY_CONTRACTS,
   SERVICE_CATALOG,
   SH_SOURCES,
   TOPO_SOURCE_LINK,
   type SourceLink,
 } from '../../shared/catalog.js';
-import type { SelectableNodeId } from '../../shared/protocol.js';
+import type { KernelMetrics, SelectableNodeId } from '../../shared/protocol.js';
 import { validateGuestPath, validateTextContent } from '../fs-bridge.js';
 import { createConsoleServer } from '../index.js';
+import {
+  countTextLines,
+  parseKernelElfBuffer,
+  readKernelMetrics,
+  readKernelSourceMetrics,
+} from '../kernel-metrics.js';
 import { extractCommandBody } from '../qemu-session.js';
 import { readRepoSource, SourceAccessError } from '../source-reader.js';
 import {
@@ -524,5 +535,242 @@ describe('HTTP API validation and static Range serving', () => {
     expect(head.status).toBe(200);
     expect(Number(head.headers['content-length'])).toBe(full.body.length);
     expect(head.body.length).toBe(0);
+  });
+
+  it('serves live kernel metrics over GET /api/metrics and GET /api/state', async () => {
+    const metricsRes = await rawHttp(port, 'GET', '/api/metrics');
+    expect(metricsRes.status).toBe(200);
+    const metricsPayload = JSON.parse(metricsRes.body.toString('utf8')) as {
+      kernelMetrics: KernelMetrics;
+    };
+    expect(metricsPayload.kernelMetrics.baselineCommit).toBe(MONOLITHIC_BASELINE.commit);
+    expect(metricsPayload.kernelMetrics.source.files).toBeGreaterThanOrEqual(30);
+    expect(metricsPayload.kernelMetrics.source.lines).toBeGreaterThan(5000);
+
+    const stateRes = await rawHttp(port, 'GET', '/api/state');
+    expect(stateRes.status).toBe(200);
+    const statePayload = JSON.parse(stateRes.body.toString('utf8')) as {
+      kernelMetrics: KernelMetrics;
+    };
+    expect(statePayload.kernelMetrics.source.lines).toBe(
+      metricsPayload.kernelMetrics.source.lines
+    );
+  });
+});
+
+function buildSyntheticElf64(opts: {
+  textSize: number;
+  rodataSize?: number;
+  dataSize?: number;
+  bssSize?: number;
+  includeSymtab?: boolean;
+  symbols?: Array<{ name: string; type?: number; shndx?: number }>;
+}): Buffer {
+  const includeSymtab = opts.includeSymtab !== false;
+  const shNames = ['', '.text', '.rodata', '.data', '.bss', '.shstrtab'];
+  if (includeSymtab) shNames.push('.symtab', '.strtab');
+
+  const shstrOffsets = new Map<string, number>();
+  const shstrChunks: Buffer[] = [];
+  let curOff = 0;
+  for (const name of shNames) {
+    shstrOffsets.set(name, curOff);
+    const b = Buffer.from(name + '\0', 'utf8');
+    shstrChunks.push(b);
+    curOff += b.length;
+  }
+  const shstrBuf = Buffer.concat(shstrChunks);
+
+  const strChunks: Buffer[] = [Buffer.from('\0')];
+  let strOff = 1;
+  const symEntries: Buffer[] = [Buffer.alloc(24)];
+  for (const sym of opts.symbols ?? []) {
+    const nameOff = strOff;
+    const b = Buffer.from(sym.name + '\0', 'utf8');
+    strChunks.push(b);
+    strOff += b.length;
+    const entry = Buffer.alloc(24);
+    entry.writeUInt32LE(nameOff, 0);
+    entry[4] = (1 << 4) | ((sym.type ?? 2) & 0x0f);
+    entry.writeUInt16LE(sym.shndx ?? 1, 6);
+    symEntries.push(entry);
+  }
+  const strtabBuf = Buffer.concat(strChunks);
+  const symtabBuf = Buffer.concat(symEntries);
+
+  const shstrFileOff = 64;
+  const symtabFileOff = shstrFileOff + shstrBuf.length;
+  const strtabFileOff = symtabFileOff + (includeSymtab ? symtabBuf.length : 0);
+  const shoff = strtabFileOff + (includeSymtab ? strtabBuf.length : 0);
+  const shnum = shNames.length;
+  const shstrndx = 5;
+
+  const totalSize = shoff + shnum * 64;
+  const out = Buffer.alloc(totalSize);
+
+  out[0] = 0x7f;
+  out[1] = 0x45;
+  out[2] = 0x4c;
+  out[3] = 0x46;
+  out[4] = 2;
+  out[5] = 1;
+  out[6] = 1;
+  out.writeUInt16LE(2, 16);
+  out.writeUInt32LE(1, 20);
+  out.writeBigUInt64LE(BigInt(shoff), 40);
+  out.writeUInt16LE(64, 52);
+  out.writeUInt16LE(64, 58);
+  out.writeUInt16LE(shnum, 60);
+  out.writeUInt16LE(shstrndx, 62);
+
+  shstrBuf.copy(out, shstrFileOff);
+  if (includeSymtab) {
+    symtabBuf.copy(out, symtabFileOff);
+    strtabBuf.copy(out, strtabFileOff);
+  }
+
+  const writeSh = (
+    idx: number,
+    name: string,
+    type: number,
+    offset: number,
+    size: number,
+    link = 0,
+    entsize = 0
+  ) => {
+    const base = shoff + idx * 64;
+    out.writeUInt32LE(shstrOffsets.get(name) ?? 0, base);
+    out.writeUInt32LE(type, base + 4);
+    out.writeBigUInt64LE(BigInt(offset), base + 24);
+    out.writeBigUInt64LE(BigInt(size), base + 32);
+    out.writeUInt32LE(link, base + 40);
+    out.writeBigUInt64LE(BigInt(entsize), base + 56);
+  };
+
+  writeSh(0, '', 0, 0, 0);
+  writeSh(1, '.text', 1, 0, opts.textSize);
+  writeSh(2, '.rodata', 1, 0, opts.rodataSize ?? 0);
+  writeSh(3, '.data', 1, 0, opts.dataSize ?? 0);
+  writeSh(4, '.bss', 8, 0, opts.bssSize ?? 0);
+  writeSh(5, '.shstrtab', 3, shstrFileOff, shstrBuf.length);
+  if (includeSymtab) {
+    writeSh(6, '.symtab', 2, symtabFileOff, symtabBuf.length, 7, 24);
+    writeSh(7, '.strtab', 3, strtabFileOff, strtabBuf.length);
+  }
+  return out;
+}
+
+describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
+  it('counts lines with Python splitlines parity and formats KiB/percentages cleanly', () => {
+    expect(countTextLines('')).toBe(0);
+    expect(countTextLines('\n')).toBe(1);
+    expect(countTextLines('a\nb\n')).toBe(2);
+    expect(countTextLines('a\nb')).toBe(2);
+    expect(countTextLines('a\r\nb\r\n')).toBe(2);
+
+    expect(formatKib(53248)).toBe('52.0 KiB');
+    expect(formatKib(81920)).toBe('80.0 KiB');
+    expect(formatSignedPct(-0.01)).toBe('0.0%');
+    expect(formatSignedPct(-9.3)).toBe('-9.3%');
+    expect(formatSignedPct(7.7)).toBe('+7.7%');
+  });
+
+  it('parses clean, polluted, stripped, and malformed ELF64 binaries accurately', () => {
+    const cleanElf = buildSyntheticElf64({
+      textSize: 49152,
+      rodataSize: 12345,
+      dataSize: 32,
+      bssSize: 65536,
+      symbols: [
+        { name: '_entry' },
+        { name: 'main' },
+        { name: 'ipc_call' },
+        { name: 'early_putc' },
+        { name: 'consputc' },
+        { name: 'procdump' },
+        { name: 'uartputc_sync' },
+        { name: '$x' },
+        { name: 'ipc.c', type: 4 },
+        { name: '.text', type: 3 },
+        { name: 'vfs_open', shndx: 0 },
+      ],
+    });
+    const clean = parseKernelElfBuffer(cleanElf);
+    expect(clean.textBytes).toBe(49152);
+    expect(clean.rodataBytes).toBe(12345);
+    expect(clean.dataBytes).toBe(32);
+    expect(clean.bssBytes).toBe(65536);
+    expect(clean.symbolGate).toEqual({
+      rulesChecked: 8,
+      rulesTotal: 8,
+      definedSymbols: 7,
+      violations: [],
+      passed: true,
+    });
+
+    const pollutedElf = buildSyntheticElf64({
+      textSize: 57344,
+      symbols: [
+        { name: 'ext2_read' },
+        { name: 'fat32_mount' },
+        { name: 'vfs_open' },
+        { name: 'namei' },
+        { name: 'bread' },
+        { name: 'commit' },
+        { name: 'virtio_disk_rw' },
+        { name: 'uartintr' },
+      ],
+    });
+    const polluted = parseKernelElfBuffer(pollutedElf);
+    expect(polluted.symbolGate.passed).toBe(false);
+    expect(polluted.symbolGate.violations).toHaveLength(8);
+    expect(new Set(polluted.symbolGate.violations.map((v) => v.category)).size).toBe(8);
+
+    const strippedElf = buildSyntheticElf64({
+      textSize: 40960,
+      includeSymtab: false,
+    });
+    const stripped = parseKernelElfBuffer(strippedElf);
+    expect(stripped.textBytes).toBe(40960);
+    expect(stripped.symbolGate.rulesChecked).toBe(0);
+    expect(stripped.symbolGate.passed).toBe(false);
+
+    expect(() => parseKernelElfBuffer(Buffer.alloc(16))).toThrow(/too small/i);
+    expect(() => parseKernelElfBuffer(Buffer.alloc(128))).toThrow(/magic/i);
+  });
+
+  it('reads live src/kernel LOC and gracefully handles missing build ELFs', () => {
+    const src = readKernelSourceMetrics(REPO_ROOT);
+    expect(src.files).toBeGreaterThanOrEqual(30);
+    expect(src.lines).toBeGreaterThan(5000);
+    expect(src.headerFiles).toBeGreaterThan(10);
+    expect(src.headerLines).toBeGreaterThan(500);
+    expect(src.subsystems.reduce((s, x) => s + x.files, 0)).toBe(src.files);
+    expect(src.subsystems.reduce((s, x) => s + x.lines, 0)).toBe(src.lines);
+    expect(src.deltaLines).toBe(src.lines - MONOLITHIC_BASELINE.sourceLines);
+
+    const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xv6-metrics-empty-'));
+    try {
+      const m = readKernelMetrics(emptyRoot);
+      expect(m.source.files).toBe(0);
+      expect(m.source.lines).toBe(0);
+      expect(m.elf.riscv.available).toBe(false);
+      expect(m.elf.loongarch.available).toBe(false);
+    } finally {
+      fs.rmSync(emptyRoot, { recursive: true, force: true });
+    }
+
+    const live = readKernelMetrics(REPO_ROOT);
+    for (const arch of ['riscv', 'loongarch'] as const) {
+      const elfAbs = path.join(REPO_ROOT, 'build', arch, 'kernel', 'kernel');
+      if (fs.existsSync(elfAbs)) {
+        expect(live.elf[arch].available).toBe(true);
+        expect(live.elf[arch].textBytes).toBeGreaterThan(0);
+        expect(live.elf[arch].textBytes! % 4096).toBe(0);
+        expect(live.elf[arch].symbolGate.passed).toBe(true);
+        expect(live.elf[arch].symbolGate.definedSymbols).toBeGreaterThan(200);
+        expect(live.elf[arch].symbolGate.violations).toEqual([]);
+      }
+    }
   });
 });

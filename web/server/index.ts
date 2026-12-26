@@ -24,6 +24,7 @@ import type {
   VolumeId,
 } from '../shared/protocol.js';
 import { FsBridge } from './fs-bridge.js';
+import { readKernelMetrics } from './kernel-metrics.js';
 import { QemuSession } from './qemu-session.js';
 import { readRepoSource, SourceAccessError } from './source-reader.js';
 import {
@@ -198,6 +199,7 @@ export function createConsoleServer(opts?: {
   const session = new QemuSession(repoRoot);
   const fsBridge = new FsBridge(session);
   const clients = new Set<WebSocket>();
+  const getKernelMetrics = () => readKernelMetrics(repoRoot);
 
   const broadcast = (msg: ServerWsMessage) => {
     const raw = JSON.stringify(msg);
@@ -206,6 +208,12 @@ export function createConsoleServer(opts?: {
         ws.send(raw);
       }
     }
+  };
+
+  const broadcastMetrics = () => {
+    const metrics = getKernelMetrics();
+    broadcast({ type: 'metrics', metrics });
+    return metrics;
   };
 
   session.on('snapshot', (snapshot) => broadcast({ type: 'snapshot', snapshot }));
@@ -359,6 +367,13 @@ export function createConsoleServer(opts?: {
             snapshot: session.getSnapshot(),
             archProfiles: ARCH_PROFILES,
             benchmarks: BENCHMARK_BASELINES,
+            kernelMetrics: getKernelMetrics(),
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/metrics') {
+          return sendJson(res, 200, {
+            kernelMetrics: getKernelMetrics(),
           });
         }
 
@@ -387,12 +402,14 @@ export function createConsoleServer(opts?: {
             return sendJson(res, 400, { error: 'arch must be riscv or loongarch' });
           }
           const snapshot = await session.start(body.arch, 'switch_arch');
-          return sendJson(res, 200, { snapshot });
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
         if (method === 'POST' && pathname === '/api/session/reset') {
           const snapshot = await session.start(session.getArch(), 'reset');
-          return sendJson(res, 200, { snapshot });
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
         if (method === 'POST' && pathname === '/api/service/kill') {
@@ -622,6 +639,7 @@ export function createConsoleServer(opts?: {
   wss.on('connection', (ws) => {
     clients.add(ws);
     ws.send(JSON.stringify({ type: 'snapshot', snapshot: session.getSnapshot() } satisfies ServerWsMessage));
+    ws.send(JSON.stringify({ type: 'metrics', metrics: getKernelMetrics() } satisfies ServerWsMessage));
     const hist = session.getTerminalHistory();
     if (hist) {
       ws.send(JSON.stringify({ type: 'terminal_history', data: hist } satisfies ServerWsMessage));
@@ -653,7 +671,9 @@ export function createConsoleServer(opts?: {
 
   const boot = async () => {
     if (opts?.autoBoot !== false) {
-      return await session.start(opts?.initialArch ?? 'loongarch', 'initial_boot');
+      const snap = await session.start(opts?.initialArch ?? 'loongarch', 'initial_boot');
+      broadcastMetrics();
+      return snap;
     }
     return session.getSnapshot();
   };

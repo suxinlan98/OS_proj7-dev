@@ -13,6 +13,7 @@ import type {
   InvariantTestId,
   IpcLabCaseId,
   IpcLabCaseResult,
+  KernelMetrics,
   KillResult,
   ServerWsMessage,
   ServiceId,
@@ -34,7 +35,10 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const consoleApi = {
-  getState: () => apiFetch<{ snapshot: SessionSnapshot }>('/api/state'),
+  getState: () =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/state'),
+
+  getMetrics: () => apiFetch<{ kernelMetrics: KernelMetrics }>('/api/metrics'),
 
   switchArch: (arch: Arch) =>
     apiFetch<{ snapshot: SessionSnapshot }>('/api/session/arch', {

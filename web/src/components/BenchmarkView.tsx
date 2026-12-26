@@ -6,6 +6,8 @@ import { useState } from 'react';
 import {
   ARCH_PROFILES,
   BENCHMARK_BASELINES,
+  formatKib,
+  formatSignedPct,
   INVARIANT_TESTS,
 } from '../../shared/catalog';
 import type {
@@ -13,6 +15,8 @@ import type {
   BenchResult,
   InvariantResult,
   InvariantTestId,
+  KernelArchElfMetrics,
+  KernelMetrics,
   SessionSnapshot,
   VolumeId,
 } from '../../shared/protocol';
@@ -20,19 +24,54 @@ import type {
 interface BenchmarkViewProps {
   arch: Arch;
   snapshot: SessionSnapshot | null;
+  kernelMetrics: KernelMetrics | null;
+  refreshingMetrics: boolean;
   liveBench: Partial<Record<`${Arch}:${VolumeId}`, BenchResult>>;
   invariantResults: Partial<Record<`${Arch}:${InvariantTestId}`, InvariantResult>>;
   runningInvariant: InvariantTestId | null;
+  onRefreshMetrics: () => Promise<void>;
   onRunBench: (target: VolumeId | 'all') => Promise<void>;
   onRunInvariant: (test: InvariantTestId) => Promise<void>;
+}
+
+function deltaToneClass(deltaPct: number | null): string {
+  if (deltaPct === null) return 'danger';
+  if (Math.abs(deltaPct) < 0.05) return 'neutral';
+  return deltaPct < 0 ? 'good' : 'warn';
+}
+
+function formatElfTooltip(elf: KernelArchElfMetrics, baselineCommit: string): string {
+  if (!elf.available || elf.textBytes === null) {
+    return `${elf.elfPath}：${elf.error ?? '未构建'}`;
+  }
+  const parts = [
+    `实读 ${elf.elfPath}`,
+    `.text ${elf.textBytes.toLocaleString('en-US')} B (${formatKib(elf.textBytes)})`,
+  ];
+  if (elf.rodataBytes !== null) {
+    parts.push(`.rodata ${formatKib(elf.rodataBytes)} (含 initramfs)`);
+  }
+  if (elf.dataBytes !== null) {
+    parts.push(`.data ${elf.dataBytes.toLocaleString('en-US')} B`);
+  }
+  if (elf.bssBytes !== null) {
+    parts.push(`.bss ${formatKib(elf.bssBytes)}`);
+  }
+  parts.push(
+    `基线 ${baselineCommit}: ${elf.baselineTextBytes.toLocaleString('en-US')} B (${formatKib(elf.baselineTextBytes)})`
+  );
+  return parts.join(' · ');
 }
 
 export function BenchmarkView({
   arch,
   snapshot,
+  kernelMetrics,
+  refreshingMetrics,
   liveBench,
   invariantResults,
   runningInvariant,
+  onRefreshMetrics,
   onRunBench,
   onRunInvariant,
 }: BenchmarkViewProps) {
@@ -43,48 +82,167 @@ export function BenchmarkView({
   const ready = Boolean(snapshot?.ready);
   const profile = ARCH_PROFILES[arch];
 
+  const srcMetrics = kernelMetrics?.source ?? null;
+  const rvElf = kernelMetrics?.elf.riscv ?? null;
+  const laElf = kernelMetrics?.elf.loongarch ?? null;
+
+  const builtElfs = [rvElf, laElf].filter(
+    (e): e is KernelArchElfMetrics => Boolean(e && e.available)
+  );
+  const allViolations = builtElfs.flatMap((e) =>
+    e.symbolGate.violations.map((v) => `${e.arch === 'riscv' ? 'RV64' : 'LA64'}:${v.symbol} (${v.category})`)
+  );
+  const totalRules = rvElf?.symbolGate.rulesTotal ?? 8;
+  const gateCheckedAll =
+    builtElfs.length > 0 && builtElfs.every((e) => e.symbolGate.rulesChecked === e.symbolGate.rulesTotal);
+
+  const sourceTooltip = srcMetrics
+    ? `实时扫描 src/kernel/**/*.{c,S}：${srcMetrics.subsystems
+        .map((s) => `${s.name} ${s.lines.toLocaleString('en-US')} (${s.files})`)
+        .join(' · ')}；另含 .h 头文件 ${srcMetrics.headerFiles} 文件 ${srcMetrics.headerLines.toLocaleString('en-US')} 行`
+    : '正在扫描 src/kernel/**/*.{c,S}';
+
+  const gateTooltip =
+    builtElfs.length === 0
+      ? '尚未检测到已编译的 build/{riscv,loongarch}/kernel/kernel'
+      : !gateCheckedAll
+        ? '已检测到内核 ELF，但缺少 .symtab 符号表（可能已被 strip），无法完成符号门禁扫描'
+        : allViolations.length === 0
+          ? `实时解析 ELF .symtab / .strtab，8/8 类禁用符号（ext2 / fat32 / VFS / xv6fs / bcache / WAL / virtio / UART-console）均 0 残留：` +
+            builtElfs
+              .map(
+                (e) =>
+                  `${e.arch === 'riscv' ? 'RV64' : 'LA64'} ${e.symbolGate.definedSymbols} 个已定义符号`
+              )
+              .join(' · ')
+          : `检测到残留禁用内核符号：${allViolations.join(', ')}`;
+
   return (
     <>
       <div className="mod-header">
         <div className="mod-title-group">
           <span className="mod-title">双架构性能基准与不变量验真</span>
-          <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-            对照宏内核基线 c4efc2f
+          <span style={{ fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap' }}>
+            对照基线 {kernelMetrics?.baselineCommit ?? 'c4efc2f'} · 实读磁盘 ELF/LOC
           </span>
         </div>
-        <span
-          style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 11,
-            color: 'var(--ink-secondary)',
-          }}
-        >
-          当前实机：{profile.shortLabel} · {profile.blkBus} · {profile.irqCtrl}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <button
+            type="button"
+            className="chip-btn"
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            disabled={refreshingMetrics}
+            onClick={() => void onRefreshMetrics()}
+            title="立即重新扫描 src/kernel/**/*.{c,S} 并解析 build/{riscv,loongarch}/kernel/kernel ELF .text 与符号表"
+          >
+            {refreshingMetrics ? '实读中…' : '↻ 实读 ELF/LOC'}
+          </button>
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11,
+              color: 'var(--ink-secondary)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {profile.shortLabel} · {profile.blkBus} · {profile.irqCtrl}
+          </span>
+        </div>
       </div>
 
       <div className="panel-scroll">
-        {/* Top Static TCB Summary */}
+        {/* Top Live TCB Summary (read directly from src/kernel and build/<arch>/kernel/kernel ELF) */}
         <div className="tcb-summary-grid">
-          <div className="metric-tile">
-            <span className="metric-label">纯内核源码 (C / ASM)</span>
-            <span className="metric-main">10,884 → 8,311 LOC</span>
-            <span className="metric-delta">-23.6% · 37 文件</span>
+          <div className="metric-tile" title={sourceTooltip}>
+            <span className="metric-label">纯内核源码 (src/kernel)</span>
+            <span className="metric-main">
+              {srcMetrics
+                ? `${srcMetrics.baselineLines.toLocaleString('en-US')} → ${srcMetrics.lines.toLocaleString('en-US')} LOC`
+                : '扫描源码中…'}
+            </span>
+            <span className={`metric-delta ${srcMetrics ? deltaToneClass(srcMetrics.deltaPct) : 'neutral'}`}>
+              {srcMetrics
+                ? `${formatSignedPct(srcMetrics.deltaPct)} · ${srcMetrics.files} 文件 (基线 ${srcMetrics.baselineFiles})`
+                : '实时统计 C / ASM'}
+            </span>
           </div>
-          <div className="metric-tile">
-            <span className="metric-label">RV64 内核 .text</span>
-            <span className="metric-main">52.0 → 44.0 KiB</span>
-            <span className="metric-delta">-15.4% (Sv39)</span>
+
+          <div
+            className="metric-tile"
+            title={rvElf ? formatElfTooltip(rvElf, kernelMetrics!.baselineCommit) : '实读 RV64 ELF 中…'}
+          >
+            <span className="metric-label">RV64 内核 .text (实读 ELF)</span>
+            <span className="metric-main">
+              {!rvElf
+                ? '读取 ELF 中…'
+                : rvElf.available && rvElf.textBytes !== null
+                  ? `${(rvElf.baselineTextBytes / 1024).toFixed(1)} → ${formatKib(rvElf.textBytes)}`
+                  : 'ELF 未构建'}
+            </span>
+            <span className={`metric-delta ${rvElf ? deltaToneClass(rvElf.deltaPct) : 'neutral'}`}>
+              {!rvElf
+                ? 'build/riscv/kernel/kernel'
+                : rvElf.available && rvElf.textBytes !== null
+                  ? `${formatSignedPct(rvElf.deltaPct ?? 0)} · ${rvElf.textBytes.toLocaleString('en-US')} B (Sv39)`
+                  : '缺少 build/riscv/kernel/kernel'}
+            </span>
           </div>
-          <div className="metric-tile">
-            <span className="metric-label">LA64 内核 .text</span>
-            <span className="metric-main">80.0 → 68.0 KiB</span>
-            <span className="metric-delta">-15.0% (4级页表)</span>
+
+          <div
+            className="metric-tile"
+            title={laElf ? formatElfTooltip(laElf, kernelMetrics!.baselineCommit) : '实读 LA64 ELF 中…'}
+          >
+            <span className="metric-label">LA64 内核 .text (实读 ELF)</span>
+            <span className="metric-main">
+              {!laElf
+                ? '读取 ELF 中…'
+                : laElf.available && laElf.textBytes !== null
+                  ? `${(laElf.baselineTextBytes / 1024).toFixed(1)} → ${formatKib(laElf.textBytes)}`
+                  : 'ELF 未构建'}
+            </span>
+            <span className={`metric-delta ${laElf ? deltaToneClass(laElf.deltaPct) : 'neutral'}`}>
+              {!laElf
+                ? 'build/loongarch/kernel/kernel'
+                : laElf.available && laElf.textBytes !== null
+                  ? `${formatSignedPct(laElf.deltaPct ?? 0)} · ${laElf.textBytes.toLocaleString('en-US')} B (4级页表)`
+                  : '缺少 build/loongarch/kernel/kernel'}
+            </span>
           </div>
-          <div className="metric-tile">
-            <span className="metric-label">内核 ELF 符号门禁</span>
-            <span className="metric-main">0 违规 (8/8 清零)</span>
-            <span className="metric-delta">FS / 常规驱动彻底迁出</span>
+
+          <div className="metric-tile" title={gateTooltip}>
+            <span className="metric-label">内核 ELF 符号门禁 (实检)</span>
+            <span className="metric-main">
+              {!kernelMetrics
+                ? '扫描符号表中…'
+                : builtElfs.length === 0
+                  ? '待构建 ELF'
+                  : allViolations.length > 0
+                    ? `${allViolations.length} 违规 (门禁失败)`
+                    : !gateCheckedAll
+                      ? '无 .symtab 符号表'
+                      : `0 违规 (${totalRules}/${totalRules} 清零)`}
+            </span>
+            <span
+              className={`metric-delta ${
+                !kernelMetrics
+                  ? 'neutral'
+                  : allViolations.length > 0
+                    ? 'danger'
+                    : builtElfs.length === 0 || !gateCheckedAll
+                      ? 'warn'
+                      : 'good'
+              }`}
+            >
+              {!kernelMetrics
+                ? '解析 .symtab / .strtab'
+                : builtElfs.length === 0
+                  ? '请先编译 kernel/kernel'
+                  : !gateCheckedAll
+                    ? 'ELF 缺少符号表，请使用未 strip 镜像'
+                    : builtElfs.length === 2
+                      ? `RV64 ${rvElf!.symbolGate.definedSymbols} · LA64 ${laElf!.symbolGate.definedSymbols} 符号实检`
+                      : `${builtElfs[0].arch === 'riscv' ? 'RV64' : 'LA64'} ${builtElfs[0].symbolGate.definedSymbols} 符号实检 (单架构)`}
+            </span>
           </div>
         </div>
 

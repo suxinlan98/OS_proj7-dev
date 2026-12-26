@@ -221,8 +221,64 @@ export interface SourceResponse {
   lines: Array<{ line: number; text: string }>;
 }
 
+export interface KernelSourceSubsystemStat {
+  name: string;
+  files: number;
+  lines: number;
+}
+
+export interface KernelSourceMetrics {
+  files: number;
+  lines: number;
+  headerFiles: number;
+  headerLines: number;
+  baselineCommit: string;
+  baselineFiles: number;
+  baselineLines: number;
+  deltaLines: number;
+  deltaPct: number;
+  subsystems: KernelSourceSubsystemStat[];
+}
+
+export interface KernelElfSymbolViolation {
+  category: string;
+  symbol: string;
+}
+
+export interface KernelElfSymbolGate {
+  rulesChecked: number;
+  rulesTotal: number;
+  definedSymbols: number;
+  violations: KernelElfSymbolViolation[];
+  passed: boolean;
+}
+
+export interface KernelArchElfMetrics {
+  arch: Arch;
+  elfPath: string;
+  available: boolean;
+  error?: string;
+  mtimeMs: number | null;
+  textBytes: number | null;
+  rodataBytes: number | null;
+  dataBytes: number | null;
+  bssBytes: number | null;
+  baselineTextBytes: number;
+  deltaBytes: number | null;
+  deltaPct: number | null;
+  symbolGate: KernelElfSymbolGate;
+}
+
+export interface KernelMetrics {
+  measuredAt: number;
+  baselineCommit: string;
+  source: KernelSourceMetrics;
+  elf: Record<Arch, KernelArchElfMetrics>;
+}
+
 export type ServerWsMessage =
   | { type: 'snapshot'; snapshot: SessionSnapshot }
+  | { type: 'metrics'; metrics: KernelMetrics }
   | { type: 'terminal'; data: string }
   | { type: 'terminal_history'; data: string }
   | { type: 'terminal_reset'; arch: Arch; reason: string }

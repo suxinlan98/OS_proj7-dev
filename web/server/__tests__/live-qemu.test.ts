@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Arch } from '../../shared/protocol.js';
 import { FsBridge } from '../fs-bridge.js';
+import { readKernelMetrics } from '../kernel-metrics.js';
 import { QemuSession } from '../qemu-session.js';
 import {
   createIpcDemoLineTimings,
@@ -30,6 +31,14 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
     it(
       `verifies ${arch}: boot PIDs, mount/write/copy/fsck, kill ext2d/virtio_diskd/vfsd/init, and crash-loop fuse`,
       async () => {
+        const metrics = readKernelMetrics(REPO_ROOT);
+        expect(metrics.source.files).toBeGreaterThanOrEqual(30);
+        expect(metrics.source.lines).toBeGreaterThan(5000);
+        expect(metrics.elf[arch].available).toBe(true);
+        expect(metrics.elf[arch].textBytes).toBeGreaterThan(0);
+        expect(metrics.elf[arch].symbolGate.passed).toBe(true);
+        expect(metrics.elf[arch].symbolGate.violations).toEqual([]);
+
         const snap = await session.start(arch, 'test');
         expect(snap.ready).toBe(true);
         expect(snap.arch).toBe(arch);

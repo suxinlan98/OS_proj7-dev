@@ -18,16 +18,36 @@ export interface ArchProfile {
   blkBus: string;
   irqCtrl: string;
   memory: string;
-  tcbTextLabel: string;
-  tcbTextShort: string;
-  tcbDelta: string;
   dmaQuiesceShort: string;
   dmaQuiesceDetail: string;
-  coldBootRefSec: number;
   virtioSubtitle: string;
   kernelBanner: string;
   halFile: string;
   halQuiesceLine: number;
+}
+
+/**
+ * Immutable historical monolithic baseline (Git commit c4efc2f, before microkernel split).
+ * Current kernel LOC and ELF .text/.symtab metrics are ALWAYS read live on disk by
+ * web/server/kernel-metrics.ts — never hardcoded in catalog.ts.
+ */
+export const MONOLITHIC_BASELINE = {
+  commit: 'c4efc2f',
+  sourceFiles: 45,
+  sourceLines: 10884,
+  textBytes: {
+    riscv: 53248, // 52.0 KiB (readelf -SW .text at c4efc2f)
+    loongarch: 81920, // 80.0 KiB (readelf -SW .text at c4efc2f)
+  },
+} as const;
+
+export function formatKib(bytes: number): string {
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+export function formatSignedPct(pct: number): string {
+  if (Math.abs(pct) < 0.05) return '0.0%';
+  return `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
 }
 
 export const ARCH_PROFILES: Record<Arch, ArchProfile> = {
@@ -39,12 +59,8 @@ export const ARCH_PROFILES: Record<Arch, ArchProfile> = {
     blkBus: 'VirtIO-MMIO v2',
     irqCtrl: 'PLIC',
     memory: '128M',
-    tcbTextLabel: '44.0 KiB (-15.4%)',
-    tcbTextShort: '44K',
-    tcbDelta: '-15.4%',
     dmaQuiesceShort: 'MMIO Status=0 回读确认',
     dmaQuiesceDetail: '写入 VirtIO-MMIO Status=0 并经 io_fence() 回读确认停机',
-    coldBootRefSec: 0.18,
     virtioSubtitle: '无缓存 VirtIO-MMIO v2 块驱动 · 依内核盖戳 Badge 强隔离三分区 · 固定 DMA 页',
     kernelBanner: '纯机制微内核 TCB · RISC-V Sv39 & LoongArch64 4级页表 双架构 HAL',
     halFile: 'src/kernel/arch/riscv/hal.c',
@@ -58,12 +74,8 @@ export const ARCH_PROFILES: Record<Arch, ArchProfile> = {
     blkBus: 'VirtIO-PCI Modern',
     irqCtrl: 'EXTIOI',
     memory: '1G',
-    tcbTextLabel: '68.0 KiB (-15.0%)',
-    tcbTextShort: '68K',
-    tcbDelta: '-15.0%',
     dmaQuiesceShort: 'PCI BM=0 回读确认',
     dmaQuiesceDetail: '清除 ECAM PCI_COMMAND_MASTER 位并经 io_fence() 回读确认停机',
-    coldBootRefSec: 0.16,
     virtioSubtitle: '无缓存 VirtIO-PCI Modern 块驱动 · 依内核盖戳 Badge 强隔离三分区 · 固定 DMA 页',
     kernelBanner: '纯机制微内核 TCB · LoongArch64 4级页表 & RISC-V Sv39 双架构 HAL',
     halFile: 'src/kernel/arch/loongarch/hal.c',
@@ -1032,7 +1044,7 @@ export const NODE_CAPABILITY_CONTRACTS: Record<SelectableNodeId, NodeCapabilityC
       mmio: (arch) => `devmap.c 白名单校验 · ${ARCH_PROFILES[arch].blkBus}`,
       irq: (arch) => `irq.c 默认拒绝路由 · ${ARCH_PROFILES[arch].irqCtrl}`,
       dma: 'pmem.c 固定物理页 + HAL 硬件 DMA 静默回读门禁（失败即永久隔离）',
-      kernelHooks: '零文件系统/块/终端策略代码（8/8 ELF 符号门禁清零）',
+      kernelHooks: '零文件系统/块/终端策略代码（由 ELF 符号门禁实时检验）',
     },
     denials: [
       'EIPC_TOPO 内核强制截断同层/逆向同步 IPC，消除死锁',

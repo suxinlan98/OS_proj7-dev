@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ARCH_PROFILES,
+  formatKib,
+  formatSignedPct,
   KERNEL_SOURCES,
   SERVICE_CATALOG,
   SH_SOURCES,
@@ -17,6 +19,7 @@ import type {
   InvariantTestId,
   IpcLabCaseId,
   IpcLabCaseResult,
+  KernelMetrics,
   PulseEvent,
   SelectableNodeId,
   ServerWsMessage,
@@ -50,6 +53,8 @@ interface ToastState {
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('topology');
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
+  const [kernelMetrics, setKernelMetrics] = useState<KernelMetrics | null>(null);
+  const [refreshingMetrics, setRefreshingMetrics] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [selectedNode, setSelectedNode] =
     useState<SelectableNodeId>('virtio_diskd');
@@ -133,6 +138,9 @@ export function App() {
         switch (msg.type) {
           case 'snapshot':
             setSnapshot(msg.snapshot);
+            break;
+          case 'metrics':
+            setKernelMetrics(msg.metrics);
             break;
           case 'terminal':
             termRef.current?.write(msg.data);
@@ -234,6 +242,43 @@ export function App() {
     };
   }, [pushPulse, showToast, clearAllStepTimers]);
 
+  const handleRefreshMetrics = useCallback(
+    async (silent = false) => {
+      setRefreshingMetrics(true);
+      try {
+        const { kernelMetrics: next } = await consoleApi.getMetrics();
+        setKernelMetrics(next);
+        if (!silent) {
+          const rv = next.elf.riscv;
+          const la = next.elf.loongarch;
+          const rvText = rv.available && rv.textBytes !== null ? formatKib(rv.textBytes) : '未构建';
+          const laText = la.available && la.textBytes !== null ? formatKib(la.textBytes) : '未构建';
+          showToast(
+            'success',
+            `已实读磁盘 ELF 与源码：${next.source.lines.toLocaleString('en-US')} LOC (${next.source.files} 文件) · RV64 ${rvText} · LA64 ${laText}`
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          showToast('error', err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setRefreshingMetrics(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    void handleRefreshMetrics(true);
+  }, [handleRefreshMetrics]);
+
+  useEffect(() => {
+    if (activeTab === 'benchmark') {
+      void handleRefreshMetrics(true);
+    }
+  }, [activeTab, handleRefreshMetrics]);
+
   // Close SourceDrawer with Escape
   useEffect(() => {
     if (!sourceDrawerOpen) return;
@@ -246,6 +291,13 @@ export function App() {
 
   const arch: Arch = snapshot?.arch ?? 'loongarch';
   const profile = ARCH_PROFILES[arch];
+  const archElf = kernelMetrics?.elf[arch] ?? null;
+  const archViolations = archElf?.symbolGate.violations.length ?? 0;
+  const topBarTcbTooltip = kernelMetrics
+    ? archElf?.available && archElf.textBytes !== null
+      ? `实读 ${archElf.elfPath}：.text ${archElf.textBytes.toLocaleString('en-US')} B (${formatSignedPct(archElf.deltaPct ?? 0)} vs ${kernelMetrics.baselineCommit}) · 实检 ${archElf.symbolGate.definedSymbols} 符号 (${archViolations} 违规) · 纯内核源码 ${kernelMetrics.source.lines.toLocaleString('en-US')} LOC (${kernelMetrics.source.files} 文件) · ${profile.fullName} · ${profile.mmu} · ${profile.blkBus} · ${profile.irqCtrl}`
+      : `${archElf?.error ?? '内核 ELF 尚未构建'} · 纯内核源码 ${kernelMetrics.source.lines.toLocaleString('en-US')} LOC (${kernelMetrics.source.files} 文件) · ${profile.fullName}`
+    : `${profile.fullName} · ${profile.mmu} · ${profile.blkBus} · ${profile.irqCtrl}`;
 
   const handleSwitchArch = async (nextArch: Arch) => {
     interruptTheater();
@@ -526,8 +578,35 @@ export function App() {
               LA64
             </button>
           </div>
-          <div className="tcb-badge" title={`${profile.fullName} · ${profile.mmu} · ${profile.blkBus} · ${profile.irqCtrl}`}>
-            TCB <strong>{profile.tcbTextShort}</strong> · FS/驱动 <strong>0</strong> 残留 (8/8)
+          <div
+            className={`tcb-badge ${archElf?.available && archViolations > 0 ? 'has-violation' : ''}`}
+            title={topBarTcbTooltip}
+          >
+            {!kernelMetrics ? (
+              <>
+                TCB <strong>实读 ELF…</strong>
+              </>
+            ) : archElf?.available && archElf.textBytes !== null ? (
+              <>
+                TCB <strong>{formatKib(archElf.textBytes)}</strong> ·{' '}
+                {archElf.symbolGate.rulesChecked === 0 ? (
+                  <strong>无 .symtab</strong>
+                ) : (
+                  <>
+                    FS/驱动{' '}
+                    <strong className={archViolations > 0 ? 'tcb-violation' : undefined}>
+                      {archViolations}
+                    </strong>{' '}
+                    残留 ({archElf.symbolGate.rulesChecked}/{archElf.symbolGate.rulesTotal})
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                TCB <strong>ELF 未构建</strong> · 源码{' '}
+                <strong>{kernelMetrics.source.lines.toLocaleString('en-US')}</strong> LOC
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -564,6 +643,7 @@ export function App() {
               <TopologyGraph
                 snapshot={snapshot}
                 arch={arch}
+                kernelMetrics={kernelMetrics}
                 selectedNode={selectedNode}
                 activePulses={pulses}
                 latestRelayPulse={latestRelayPulse}
@@ -584,6 +664,7 @@ export function App() {
                 arch={arch}
                 selectedNode={selectedNode}
                 snapshot={snapshot}
+                kernelMetrics={kernelMetrics}
                 activeStepIndex={
                   selectedNode !== 'sh' && selectedNode !== 'kernel'
                     ? (recoverySteps[selectedNode] ?? null)
@@ -637,9 +718,12 @@ export function App() {
             <BenchmarkView
               arch={arch}
               snapshot={snapshot}
+              kernelMetrics={kernelMetrics}
+              refreshingMetrics={refreshingMetrics}
               liveBench={liveBench}
               invariantResults={invariantResults}
               runningInvariant={runningInvariant}
+              onRefreshMetrics={() => handleRefreshMetrics(false)}
               onRunBench={(target) => {
                 interruptTheater();
                 return handleRunBench(target);

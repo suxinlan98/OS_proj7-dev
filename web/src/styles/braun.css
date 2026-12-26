@@ -224,6 +224,15 @@ textarea {
   color: var(--ink);
 }
 
+.tcb-badge.has-violation {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tcb-badge strong.tcb-violation {
+  color: var(--danger);
+}
+
 /* ====== Dual-Module Main Workspace ====== */
 
 .workspace {
@@ -1556,16 +1565,33 @@ textarea {
 
 .metric-main {
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .metric-delta {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--emerald);
+}
+
+.metric-delta.good {
+  color: var(--emerald);
+}
+
+.metric-delta.neutral {
+  color: var(--ink-secondary);
+}
+
+.metric-delta.warn {
+  color: var(--braun-orange);
+}
+
+.metric-delta.danger {
+  color: var(--danger);
 }
 
 .bench-card {
@@ -2549,5 +2575,11 @@ textarea {
 
   .vol-card {
     padding: 8px 9px;
+  }
+}
+
+@media (max-width: 1340px) {
+  .tcb-summary-grid {
+    grid-template-columns: repeat(2, 1fr);
   }
 }

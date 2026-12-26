@@ -6,6 +6,8 @@
 import { useEffect, useState } from 'react';
 import {
   ARCH_PROFILES,
+  formatKib,
+  formatSignedPct,
   NODE_CAPABILITY_CONTRACTS,
   SERVICE_CATALOG,
   type CapRight,
@@ -13,6 +15,7 @@ import {
 } from '../../shared/catalog';
 import type {
   Arch,
+  KernelMetrics,
   SelectableNodeId,
   ServiceId,
   SessionSnapshot,
@@ -22,6 +25,7 @@ interface NodeDeckProps {
   arch: Arch;
   selectedNode: SelectableNodeId;
   snapshot: SessionSnapshot | null;
+  kernelMetrics: KernelMetrics | null;
   activeStepIndex: number | null;
   busy: boolean;
   ready: boolean;
@@ -58,6 +62,7 @@ export function NodeDeck({
   arch,
   selectedNode,
   snapshot,
+  kernelMetrics,
   activeStepIndex,
   busy,
   ready,
@@ -325,7 +330,11 @@ export function NodeDeck({
             {contract.hwGrants.kernelHooks && (
               <div>
                 <span className="hw-k">内核钩子</span>
-                <span className="hw-v">{contract.hwGrants.kernelHooks}</span>
+                <span className="hw-v">
+                  {selectedNode === 'kernel' && kernelMetrics?.elf[arch]?.available
+                    ? `零文件系统/块/终端策略代码（实检 ${kernelMetrics.elf[arch].symbolGate.definedSymbols} 符号，${kernelMetrics.elf[arch].symbolGate.rulesChecked}/${kernelMetrics.elf[arch].symbolGate.rulesTotal} 门禁 ${kernelMetrics.elf[arch].symbolGate.violations.length} 违规）`
+                    : contract.hwGrants.kernelHooks}
+                </span>
               </div>
             )}
           </div>
@@ -440,6 +449,28 @@ export function NodeDeck({
 
   // ====== Special Deck 2: Pure Microkernel TCB (kernel) ======
   if (selectedNode === 'kernel') {
+    const archElf = kernelMetrics?.elf[arch] ?? null;
+    const srcMetrics = kernelMetrics?.source ?? null;
+    const violations = archElf?.symbolGate.violations.length ?? 0;
+    const symUnchecked = Boolean(
+      archElf?.available && archElf.symbolGate.rulesChecked < archElf.symbolGate.rulesTotal
+    );
+    const kernelStatusPill = !kernelMetrics ? (
+      <span className="status-pill">实读 ELF / LOC…</span>
+    ) : archElf?.available && archElf.textBytes !== null ? (
+      <span
+        className={`status-pill ${violations > 0 ? 'fused' : symUnchecked ? '' : 'protected'}`}
+        title={`实读 ${archElf.elfPath}：.text ${archElf.textBytes.toLocaleString('en-US')} B (${formatSignedPct(archElf.deltaPct ?? 0)}) · 实检 ${archElf.symbolGate.definedSymbols} 符号 (${violations} 违规) · 纯内核源码 ${srcMetrics?.lines.toLocaleString('en-US')} LOC (${srcMetrics?.files} 文件)`}
+      >
+        .text {formatKib(archElf.textBytes)} · {srcMetrics?.lines.toLocaleString('en-US')} LOC
+        {violations > 0 ? ` · ${violations} 违规` : symUnchecked ? ' · 无 .symtab' : ''}
+      </span>
+    ) : (
+      <span className="status-pill" title={archElf?.error}>
+        ELF 未构建 · {srcMetrics?.lines.toLocaleString('en-US') ?? '—'} LOC
+      </span>
+    );
+
     const kernelActions = (
       <div className="deck-actions">
         <button
@@ -463,11 +494,9 @@ export function NodeDeck({
         <div className="deck-top">
           <div className="deck-selected-group">
             <span className="deck-selected-label">
-              SELECTED: 纯机制微内核 TCB（{profile.shortLabel}）
+              SELECTED: 内核 TCB ({profile.shortLabel})
             </span>
-            <span className="status-pill protected">
-              {profile.tcbTextLabel} · FS/驱动 0 残留
-            </span>
+            {kernelStatusPill}
             {genPill}
             {tabSwitcher}
             <button type="button" className="btn-outline-sm" onClick={onOpenSource}>

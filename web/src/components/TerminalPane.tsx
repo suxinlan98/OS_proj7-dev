@@ -209,7 +209,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const bootLabel =
       snapshot?.bootMs !== null && snapshot?.bootMs !== undefined
         ? `${(snapshot.bootMs / 1000).toFixed(2)}s`
-        : `${profile.coldBootRefSec.toFixed(2)}s`;
+        : '启动中…';
     const busy = Boolean(snapshot?.busy);
     const ready = Boolean(snapshot?.ready);
     const consoleFused =
