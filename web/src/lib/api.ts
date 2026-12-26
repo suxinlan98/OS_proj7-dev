@@ -3,6 +3,7 @@
 
 import type {
   Arch,
+  AvalancheResult,
   BenchResult,
   ClientWsMessage,
   CrashLoopResult,
@@ -57,6 +58,15 @@ export const consoleApi = {
       {
         method: 'POST',
         body: JSON.stringify({ service }),
+      }
+    ),
+
+  avalancheKillAll: () =>
+    apiFetch<{ result: AvalancheResult; snapshot: SessionSnapshot }>(
+      '/api/service/avalanche',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
       }
     ),
 

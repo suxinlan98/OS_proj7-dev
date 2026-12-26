@@ -12,6 +12,8 @@ import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import {
   type Arch,
+  type AvalancheResult,
+  type AvalancheServiceDelta,
   type CrashLoopResult,
   type FsckResult,
   type KillResult,
@@ -32,6 +34,16 @@ import {
 
 const ALL_SERVICES: ServiceId[] = [
   'init',
+  'uartd',
+  'consoled',
+  'virtio_diskd',
+  'xv6fsd',
+  'ext2d',
+  'fat32d',
+  'vfsd',
+];
+
+const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init'>> = [
   'uartd',
   'consoled',
   'virtio_diskd',
@@ -1443,6 +1455,185 @@ export class QemuSession extends EventEmitter {
         throw err;
       } finally {
         this.pendingKillStart.delete(service);
+      }
+    });
+  }
+
+  /**
+   * Kill all 7 user-space daemon services in a single `kill <p1> ... <p7>` command,
+   * leaving only the pure microkernel and PID 1 (/boot/init), then wait for init
+   * to respawn the full 4-tier service stack and a fresh interactive shell.
+   */
+  async avalancheKillAll(): Promise<AvalancheResult> {
+    return this.enqueue('全服务雪崩自愈 (kill 全 7 服务)', async () => {
+      await this.clearDirtyStdinLine();
+      await this.silentProcdumpProbe();
+
+      const fusedOrMissing = DAEMON_SERVICES.filter(
+        (id) => this.services[id].status === 'fused' || this.services[id].pid === null
+      );
+      if (fusedOrMissing.length > 0) {
+        throw new Error(
+          `${fusedOrMissing.join(', ')} 处于熔断/未运行态，请先点击 RESET 恢复 7/7 服务后再执行全服务雪崩自愈`
+        );
+      }
+
+      const oldPids = new Map<Exclude<ServiceId, 'init'>, number>();
+      const oldRestarts = new Map<Exclude<ServiceId, 'init'>, number>();
+      const pidList: number[] = [];
+      for (const id of DAEMON_SERVICES) {
+        const pid = this.services[id].pid!;
+        oldPids.set(id, pid);
+        oldRestarts.set(id, this.services[id].restartCount);
+        pidList.push(pid);
+      }
+      const oldShPid = this.shPid;
+      const command = `kill ${pidList.join(' ')}`;
+
+      const t0 = performance.now();
+      const startOff = this.rawLog.length;
+
+      for (const id of DAEMON_SERVICES) {
+        this.services[id].status = 'recovering';
+        this.pendingKillStart.set(id, t0);
+      }
+      this.emitSnapshot();
+
+      this.emitPulse(
+        [
+          'sh-vfsd',
+          'vfsd-xv6fsd',
+          'vfsd-ext2d',
+          'vfsd-fat32d',
+          'vfsd-consoled',
+          'xv6fsd-virtio',
+          'ext2d-virtio',
+          'fat32d-virtio',
+          'consoled-uartd',
+        ],
+        'dead',
+        '7 服务同时强杀'
+      );
+      this.emitPulse(['virtio-kernel', 'uartd-kernel'], 'dma', 'DMA 静默 + IRQ 回收 ✓');
+      this.emit('avalanche_event', {
+        phase: 'started',
+        killedCount: DAEMON_SERVICES.length,
+        recoveredCount: 0,
+        elapsedMs: null,
+        command,
+      });
+
+      const waitSh = this.waitForEvent(
+        (ev) => ev.kind === 'sh_started',
+        18000,
+        'Timed out waiting for init to respawn all 7 services and sh'
+      ).then(() => {
+        const idx = this.rawLog.lastIndexOf('init: starting sh');
+        return idx >= startOff ? idx : startOff;
+      });
+
+      try {
+        await this.writeChunked(command + '\n');
+        const shOff = await waitSh;
+        await this.waitForPromptSince(shOff, 10000, 100);
+        const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+
+        await this.silentProcdumpProbe();
+
+        // Because init.c suppresses per-service restart logs while console_alive()
+        // is false (until vfsd returns), reconcile all 7 daemons' prevPid,
+        // restartCount, lastRecoveryMs, and verified state directly from proc[].
+        const nowTs = Date.now();
+        const deltas: AvalancheServiceDelta[] = [];
+        let recoveredCount = 0;
+
+        for (const id of DAEMON_SERVICES) {
+          this.pendingKillStart.delete(id);
+          const svc = this.services[id];
+          const oldPid = oldPids.get(id) ?? null;
+          const newPid = svc.pid;
+          if (newPid !== null && newPid !== oldPid && svc.status !== 'fused') {
+            recoveredCount += 1;
+            svc.prevPid = oldPid;
+            svc.status = 'healthy';
+            svc.lastRecoveryMs = elapsedMs;
+            svc.lastEventAt = nowTs;
+            svc.verified = true;
+            if (svc.restartCount === (oldRestarts.get(id) ?? 0)) {
+              svc.restartCount += 1;
+            }
+          }
+          deltas.push({
+            service: id,
+            oldPid,
+            newPid,
+            status: svc.status,
+          });
+        }
+
+        if (this.shPid !== null && this.shPid !== oldShPid) {
+          this.shPrevPid = oldShPid;
+          this.shRecoveryMs = elapsedMs;
+          this.shVerified = true;
+        }
+        this.volumes.ext2.mounted = false;
+        this.volumes.fat32.mounted = false;
+
+        this.emitPulse(
+          [
+            'init-vfsd',
+            'init-xv6fsd',
+            'init-ext2d',
+            'init-fat32d',
+            'init-consoled',
+            'init-virtio_diskd',
+            'init-uartd',
+            'sh-vfsd',
+          ],
+          'init',
+          `PID 1 全员拉起 ${recoveredCount}/${DAEMON_SERVICES.length} ✓`
+        );
+        this.emit('avalanche_event', {
+          phase: 'recovered',
+          killedCount: DAEMON_SERVICES.length,
+          recoveredCount,
+          elapsedMs,
+          command,
+        });
+        this.emitSnapshot();
+
+        const newShPid = this.shPid;
+        const message =
+          recoveredCount === DAEMON_SERVICES.length
+            ? `全服务雪崩自愈完成：7/7 服务 + sh (${oldShPid ?? '?'} → ${newShPid ?? '?'}) 全部由 PID 1 自动重建（${elapsedMs} ms）`
+            : `雪崩自愈结束：已恢复 ${recoveredCount}/${DAEMON_SERVICES.length} 服务（${elapsedMs} ms）`;
+
+        return {
+          command,
+          killedCount: DAEMON_SERVICES.length,
+          recoveredCount,
+          elapsedMs,
+          oldShPid,
+          newShPid,
+          services: deltas,
+          message,
+          raw: this.rawLog.slice(startOff),
+        };
+      } catch (err) {
+        for (const id of DAEMON_SERVICES) {
+          this.pendingKillStart.delete(id);
+        }
+        const synced = await this.silentProcdumpProbe();
+        if (!synced) {
+          for (const id of DAEMON_SERVICES) {
+            if (this.services[id].status === 'recovering') {
+              this.services[id].status =
+                this.services[id].pid !== null ? 'healthy' : 'fused';
+            }
+          }
+          this.emitSnapshot();
+        }
+        throw err;
       }
     });
   }

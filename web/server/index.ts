@@ -210,6 +210,7 @@ export function createConsoleServer(opts?: {
   session.on('pulse', (pulse) => broadcast({ type: 'pulse', pulse }));
   session.on('recovery_step', (step) => broadcast({ type: 'recovery_step', ...step }));
   session.on('service_event', (ev) => broadcast({ type: 'service_event', ...ev }));
+  session.on('avalanche_event', (ev) => broadcast({ type: 'avalanche_event', ...ev }));
 
   async function runBenchVolume(volume: VolumeId): Promise<BenchResult> {
     const snap = session.getSnapshot();
@@ -375,6 +376,11 @@ export function createConsoleServer(opts?: {
             return sendJson(res, 400, { error: 'Invalid service name' });
           }
           const result = await session.crashLoopService(body.service as ServiceId);
+          return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
+        }
+
+        if (method === 'POST' && pathname === '/api/service/avalanche') {
+          const result = await session.avalancheKillAll();
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
 

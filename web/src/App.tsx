@@ -67,6 +67,7 @@ export function App() {
   >({});
   const [runningInvariant, setRunningInvariant] =
     useState<InvariantTestId | null>(null);
+  const [avalancheRunning, setAvalancheRunning] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode>('explore');
   const [interruptSeq, setInterruptSeq] = useState(0);
 
@@ -80,6 +81,8 @@ export function App() {
   const stepClearTimersRef = useRef<Partial<Record<ServiceId, number>>>({});
   const runningInvariantRef = useRef<InvariantTestId | null>(null);
   runningInvariantRef.current = runningInvariant;
+  const avalancheRunningRef = useRef(false);
+  avalancheRunningRef.current = avalancheRunning;
 
   const clearAllStepTimers = useCallback(() => {
     for (const timer of Object.values(stepClearTimersRef.current)) {
@@ -171,8 +174,8 @@ export function App() {
                 return next;
               });
             }
-            // Avoid spamming 15+ toasts while svcrecovertest / fscktest is executing
-            if (runningInvariantRef.current !== null) break;
+            // Avoid spamming toasts during svcrecovertest / fscktest / full avalanche
+            if (runningInvariantRef.current !== null || avalancheRunningRef.current) break;
             if (msg.event === 'restarted') {
               showToast(
                 'success',
@@ -187,6 +190,13 @@ export function App() {
               );
             } else if (msg.event === 'protected') {
               showToast('info', '内核 kkill() 显式拒绝终止 PID 1 (/boot/init)');
+            }
+            break;
+          case 'avalanche_event':
+            if (msg.phase === 'started') {
+              setAvalancheRunning(true);
+            } else {
+              setAvalancheRunning(false);
             }
             break;
           case 'toast':
@@ -265,6 +275,23 @@ export function App() {
       showToast(result.fused ? 'info' : 'warn', result.message);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAvalanche = async () => {
+    interruptTheater();
+    setAvalancheRunning(true);
+    try {
+      showToast('warn', '正在一条命令同时强杀全部 7 个用户态服务（仅留内核与 PID 1 init）...');
+      const { result } = await consoleApi.avalancheKillAll();
+      showToast(
+        result.recoveredCount === result.killedCount ? 'success' : 'warn',
+        result.message
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setAvalancheRunning(false);
     }
   };
 
@@ -491,8 +518,11 @@ export function App() {
                 }
                 busy={Boolean(snapshot?.busy)}
                 ready={Boolean(snapshot?.ready)}
+                hasFusedService={hasFusedService}
+                avalancheRunning={avalancheRunning}
                 onKill={(target) => void handleKillTarget(target)}
                 onCrashLoop={(svc) => void handleCrashLoop(svc)}
+                onAvalanche={() => void handleAvalanche()}
                 onReset={() => void handleReset()}
                 onRunKernelGuardCheck={() => {
                   interruptTheater();

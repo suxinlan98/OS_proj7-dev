@@ -131,8 +131,28 @@ export function TopologyGraph({
     const s = svc(id);
     if (!s) return '#?';
     if (s.status === 'fused') return '已熔断';
+    if (s.status === 'recovering') return '重建中…';
     if (s.pid === null) return '...';
+    if (s.verified && s.prevPid !== null && s.prevPid !== s.pid) {
+      return `#${s.prevPid}→${s.pid}`;
+    }
     return `#${s.pid}`;
+  };
+
+  const pidLabelFill = (id: ServiceId) => {
+    const s = svc(id);
+    if (!s) return '#7D7B73';
+    if (s.status === 'fused') return '#DC2626';
+    if (s.status === 'recovering') return '#EA580C';
+    if (s.verified && s.prevPid !== null && s.prevPid !== s.pid) return '#EA580C';
+    return '#7D7B73';
+  };
+
+  const nodeStatusClass = (id: ServiceId) => {
+    const st = svc(id)?.status;
+    if (st === 'fused') return 'fused';
+    if (st === 'recovering') return 'recovering';
+    return '';
   };
 
   const edgeStroke = (edgeId: string, base = '#7B7971') =>
@@ -690,9 +710,7 @@ export function TopologyGraph({
 
         {/* Tier 110: vfsd */}
         <g
-          className={`topo-node ${selectedNode === 'vfsd' ? 'selected' : ''} ${
-            svc('vfsd')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'vfsd' ? 'selected' : ''} ${nodeStatusClass('vfsd')}`}
           onClick={() => onSelectNode('vfsd')}
         >
           <rect
@@ -769,9 +787,7 @@ export function TopologyGraph({
 
         {/* Tier 120: xv6fsd */}
         <g
-          className={`topo-node ${selectedNode === 'xv6fsd' ? 'selected' : ''} ${
-            svc('xv6fsd')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'xv6fsd' ? 'selected' : ''} ${nodeStatusClass('xv6fsd')}`}
           onClick={() => onSelectNode('xv6fsd')}
         >
           <rect
@@ -802,7 +818,8 @@ export function TopologyGraph({
             textAnchor="end"
             fontFamily="var(--font-mono)"
             fontSize={10.5}
-            fill={svc('xv6fsd')?.status === 'fused' ? '#DC2626' : '#7D7B73'}
+            fontWeight={svc('xv6fsd')?.verified ? 700 : 400}
+            fill={pidLabelFill('xv6fsd')}
           >
             {pidLabel('xv6fsd')}
           </text>
@@ -816,9 +833,7 @@ export function TopologyGraph({
 
         {/* Tier 120: ext2d */}
         <g
-          className={`topo-node ${selectedNode === 'ext2d' ? 'selected' : ''} ${
-            svc('ext2d')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'ext2d' ? 'selected' : ''} ${nodeStatusClass('ext2d')}`}
           onClick={() => onSelectNode('ext2d')}
         >
           <rect
@@ -849,7 +864,8 @@ export function TopologyGraph({
             textAnchor="end"
             fontFamily="var(--font-mono)"
             fontSize={10.5}
-            fill={svc('ext2d')?.status === 'fused' ? '#DC2626' : '#7D7B73'}
+            fontWeight={svc('ext2d')?.verified ? 700 : 400}
+            fill={pidLabelFill('ext2d')}
           >
             {pidLabel('ext2d')}
           </text>
@@ -869,9 +885,7 @@ export function TopologyGraph({
 
         {/* Tier 120: fat32d */}
         <g
-          className={`topo-node ${selectedNode === 'fat32d' ? 'selected' : ''} ${
-            svc('fat32d')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'fat32d' ? 'selected' : ''} ${nodeStatusClass('fat32d')}`}
           onClick={() => onSelectNode('fat32d')}
         >
           <rect
@@ -902,7 +916,8 @@ export function TopologyGraph({
             textAnchor="end"
             fontFamily="var(--font-mono)"
             fontSize={10.5}
-            fill={svc('fat32d')?.status === 'fused' ? '#DC2626' : '#7D7B73'}
+            fontWeight={svc('fat32d')?.verified ? 700 : 400}
+            fill={pidLabelFill('fat32d')}
           >
             {pidLabel('fat32d')}
           </text>
@@ -922,9 +937,7 @@ export function TopologyGraph({
 
         {/* Tier 120: consoled */}
         <g
-          className={`topo-node ${selectedNode === 'consoled' ? 'selected' : ''} ${
-            svc('consoled')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'consoled' ? 'selected' : ''} ${nodeStatusClass('consoled')}`}
           onClick={() => onSelectNode('consoled')}
         >
           <rect
@@ -955,7 +968,8 @@ export function TopologyGraph({
             textAnchor="end"
             fontFamily="var(--font-mono)"
             fontSize={10.5}
-            fill={svc('consoled')?.status === 'fused' ? '#DC2626' : '#7D7B73'}
+            fontWeight={svc('consoled')?.verified ? 700 : 400}
+            fill={pidLabelFill('consoled')}
           >
             {pidLabel('consoled')}
           </text>
@@ -969,9 +983,7 @@ export function TopologyGraph({
 
         {/* Tier 130: virtio_diskd */}
         <g
-          className={`topo-node ${selectedNode === 'virtio_diskd' ? 'selected' : ''} ${
-            virtioSvc?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'virtio_diskd' ? 'selected' : ''} ${nodeStatusClass('virtio_diskd')}`}
           onClick={() => onSelectNode('virtio_diskd')}
         >
           <rect
@@ -1058,9 +1070,7 @@ export function TopologyGraph({
 
         {/* Tier 130: uartd */}
         <g
-          className={`topo-node ${selectedNode === 'uartd' ? 'selected' : ''} ${
-            svc('uartd')?.status === 'fused' ? 'fused' : ''
-          }`}
+          className={`topo-node ${selectedNode === 'uartd' ? 'selected' : ''} ${nodeStatusClass('uartd')}`}
           onClick={() => onSelectNode('uartd')}
         >
           <rect
@@ -1091,7 +1101,8 @@ export function TopologyGraph({
             textAnchor="end"
             fontFamily="var(--font-mono)"
             fontSize={10.5}
-            fill={svc('uartd')?.status === 'fused' ? '#DC2626' : '#7D7B73'}
+            fontWeight={svc('uartd')?.verified ? 700 : 400}
+            fill={pidLabelFill('uartd')}
           >
             {pidLabel('uartd')}
           </text>

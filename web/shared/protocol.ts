@@ -110,6 +110,25 @@ export interface CrashLoopResult {
   raw: string;
 }
 
+export interface AvalancheServiceDelta {
+  service: Exclude<ServiceId, 'init'>;
+  oldPid: number | null;
+  newPid: number | null;
+  status: ServiceStatus;
+}
+
+export interface AvalancheResult {
+  command: string;
+  killedCount: number;
+  recoveredCount: number;
+  elapsedMs: number;
+  oldShPid: number | null;
+  newShPid: number | null;
+  services: AvalancheServiceDelta[];
+  message: string;
+  raw: string;
+}
+
 export interface BenchResult {
   volume: VolumeId;
   path: string;
@@ -169,6 +188,14 @@ export type ServerWsMessage =
       newPid: number | null;
       recoveryMs: number | null;
       raw: string;
+    }
+  | {
+      type: 'avalanche_event';
+      phase: 'started' | 'recovered';
+      killedCount: number;
+      recoveredCount: number;
+      elapsedMs: number | null;
+      command: string;
     }
   | {
       type: 'toast';

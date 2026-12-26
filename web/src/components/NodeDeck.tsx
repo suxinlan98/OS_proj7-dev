@@ -18,8 +18,11 @@ interface NodeDeckProps {
   activeStepIndex: number | null;
   busy: boolean;
   ready: boolean;
+  hasFusedService: boolean;
+  avalancheRunning: boolean;
   onKill: (target: ServiceId | 'sh') => void;
   onCrashLoop: (svc: ServiceId) => void;
+  onAvalanche: () => void;
   onReset: () => void;
   onRunKernelGuardCheck: () => void;
   onOpenSource: () => void;
@@ -34,8 +37,11 @@ export function NodeDeck({
   activeStepIndex,
   busy,
   ready,
+  hasFusedService,
+  avalancheRunning,
   onKill,
   onCrashLoop,
+  onAvalanche,
   onReset,
   onRunKernelGuardCheck,
   onOpenSource,
@@ -47,6 +53,26 @@ export function NodeDeck({
   useEffect(() => {
     setConfirmFuseFor(null);
   }, [selectedNode]);
+
+  const avalancheBtn = (
+    <button
+      type="button"
+      className="btn-avalanche"
+      disabled={!ready || busy || hasFusedService}
+      onClick={() => {
+        setConfirmFuseFor(null);
+        onAvalanche();
+      }}
+      title={
+        hasFusedService
+          ? '存在已熔断服务，请先点击 RESET 恢复 7/7 服务后再演示全员雪崩自愈'
+          : '一条 kill 命令同时强杀全部 7 个用户态服务（仅留内核与 PID 1 /boot/init），验证 init 自动全员拉起'
+      }
+    >
+      <span>{avalancheRunning ? '⏳' : '⚡'}</span>
+      <span>{avalancheRunning ? '7 服务雪崩重建中...' : '全服务雪崩自愈 (杀全 7 服务)'}</span>
+    </button>
+  );
 
   // ====== Special Deck 1: Userland Shell (sh) ======
   if (selectedNode === 'sh') {
@@ -74,9 +100,7 @@ export function NodeDeck({
               查看源码
             </button>
           </div>
-          <span className="deck-hint">
-            普通用户进程仅持有命名 CAP_VFSD，无任何硬件或服务监管权限
-          </span>
+          {avalancheBtn}
         </div>
 
         <div className="deck-body">
@@ -148,9 +172,7 @@ export function NodeDeck({
               查看源码
             </button>
           </div>
-          <span className="deck-hint">
-            内核仅承担调度、虚存、纯 IPC 能力路由、默认拒绝 IRQ 与硬件 DMA 静默
-          </span>
+          {avalancheBtn}
         </div>
 
         <div className="deck-body">
@@ -257,9 +279,7 @@ export function NodeDeck({
             查看源码
           </button>
         </div>
-        <span className="deck-hint">
-          点击图中任意节点可查看隔离边界、源码或实机注入故障
-        </span>
+        {avalancheBtn}
       </div>
 
       {confirmFuseFor === selectedService && meta.crashLoopWarning && (
