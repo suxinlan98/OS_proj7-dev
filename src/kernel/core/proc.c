@@ -773,7 +773,7 @@ kproc_resume(int pid, uint64 ucommit)
   return 0;
 }
 
-// Write-once pre-start process dependency topology tier assignment:
+// Pre-start monotonic process dependency topology tier assignment:
 // - Only SYSCALL_MASK_TASK callers (initproc or procd) may assign a tier, and
 //   only on an exclusively owned pre-start (CREATED or FROZEN) task prior to
 //   proc_resume(). Self-assignment and runtime mutation are disallowed.
@@ -781,7 +781,9 @@ kproc_resume(int pid, uint64 ucommit)
 //   strictly to [1, PROC_TIER_USER_MAX] (1..99); system service tiers
 //   [PROC_TIER_SVC_MIN, PROC_TIER_MAX] (100..255) are reserved exclusively
 //   for initproc (PID 1).
-// - A task may transition from PROC_TIER_FREE (0) to a non-zero tier AT MOST ONCE.
+// - A pre-start task inherits parent->topo_tier on fork_frozen (or 0 on
+//   proc_create) and may monotonically keep or elevate its tier
+//   (cur <= tier <= max_tier), never lowering it (tier < cur rejected).
 int
 kproc_set_tier(int pid, int tier)
 {
@@ -798,7 +800,7 @@ kproc_set_tier(int pid, int tier)
   if(p == 0)
     return -1;
   int cur = __atomic_load_n(&p->topo_tier, __ATOMIC_RELAXED);
-  if(cur != PROC_TIER_FREE){
+  if(tier < cur){
     unlock_proc_pair(self, p);
     return -1;
   }

@@ -1067,7 +1067,7 @@ handle_fork(const struct ipc_request_msg *req)
     return -1;
   if(tier < PROC_TIER_FREE || tier > PROC_TIER_USER_MAX)
     return -1;
-  if(tier > PROC_TIER_FREE && parent->tier != PROC_TIER_FREE)
+  if(tier > PROC_TIER_FREE && tier < parent->tier)
     return -1;
   if(ncaps < 0 || ncaps > NOIPC)
     return -1;

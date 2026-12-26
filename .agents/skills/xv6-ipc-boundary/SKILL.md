@@ -24,7 +24,7 @@ Keep IPC transport clean, decoupled, and fault-isolated while enforcing strict s
 ## 3. Concurrency & Wait Interruptibility
 
 - **Cross-address-space transfer safety**: Never hold a spinlock across user-memory copies or RPCs. Pin active cross-address-space grants (`in_use` refcount) until completion before reusing or freeing their slots.
-- **Downward-only lifecycle coordination**: Process lifecycle (`VFS_OP_PM_FORK`, `VFS_OP_PM_EXIT`) and ELF streaming (`VFS_OP_PM_EXEC_*`) flow strictly downward from `procd` (tier 105) to `vfsd` (tier 110) over non-blocking `ipc_acall` / `ipc_areap` authenticated via `VFS_BADGE_PM`; the kernel never issues upward synchronous RPCs (`ipc_kcall*`) into user services.
+- **Downward-only lifecycle coordination**: Process lifecycle (`VFS_OP_PM_FORK`, `VFS_OP_PM_EXIT`) and ELF streaming (`VFS_OP_PM_EXEC_*`) flow strictly downward from `procd` (tier 105) to `vfsd` (tier 110) over non-blocking `ipc_acall` / `ipc_areap` authenticated via `VFS_BADGE_PM`; the kernel never issues upward synchronous RPCs (`ipc_kcall*`) into user services. Pre-start `proc_set_tier` / `proc_fork_cfg` allows monotonic hierarchical sub-DAG elevation (`parent->tier <= child->tier <= PROC_TIER_USER_MAX`, with `[PROC_TIER_SVC_MIN..PROC_TIER_MAX]` reserved for `initproc`) while rejecting tier lowering or post-`proc_resume` runtime mutation.
 - **Killable waits**: Blocking IPC and service waits must check `killed()` so terminated clients and services exit promptly (non-interruptible exit-cleanup hooks still unwind cleanly on `EIPC_DEAD`).
 
 ## 4. Service Fault Isolation & Recovery Policy
