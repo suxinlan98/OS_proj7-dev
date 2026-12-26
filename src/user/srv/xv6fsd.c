@@ -1406,7 +1406,7 @@ xv6_op_forget(void *ctx, uint64 inum, uint64 nlookup)
   }
 }
 
-// Minimal rollback unmount (used only when vfs_remount_root() fails mid-mount
+// Minimal rollback unmount (used only when root mount/recovery fails mid-staging
 // after FS_OP_MOUNT; normal user umount("/") remains blocked in vfsd).
 static int
 xv6_op_unmount(void *ctx)

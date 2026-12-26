@@ -460,9 +460,9 @@ fs_mount_rpc(struct mount *mnt, struct ipc_reply_msg *rep)
 }
 
 int
-fs_unmount_volume(struct mount *mnt)
+fs_unmount_fstype(enum fs_type fstype)
 {
-  int cap = fs_cap_for(mnt->fstype);
+  int cap = fs_cap_for(fstype);
   if(cap < 0)
     return -1;
 
@@ -477,4 +477,10 @@ fs_unmount_volume(struct mount *mnt)
   if(rc != EIPC_OK)
     return -1;
   return (rep.status == 0 || rep.status == FS_ERR_UNMOUNTED) ? 0 : -1;
+}
+
+int
+fs_unmount_volume(struct mount *mnt)
+{
+  return (mnt != 0) ? fs_unmount_fstype(mnt->fstype) : -1;
 }

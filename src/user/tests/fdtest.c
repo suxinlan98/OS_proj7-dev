@@ -11,6 +11,7 @@
 
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
+#include "kernel/include/elf.h"
 #include "include/fs_param.h"
 #include "include/stat.h"
 #include "include/fcntl.h"
@@ -1567,6 +1568,382 @@ test_dynamic_vfile_and_pipe_pools(void)
   printf("OK (vfiles=260 pipes=93 free=%d)\n", free1);
 }
 
+static void
+copy_file_exact(const char *src, const char *dst)
+{
+  unlink(dst);
+  int sfd = open(src, O_RDONLY);
+  if(sfd < 0)
+    fail("copy_file_exact open src failed");
+  int dfd = open(dst, O_CREATE | O_WRONLY | O_TRUNC);
+  if(dfd < 0){
+    close(sfd);
+    fail("copy_file_exact open dst failed");
+  }
+  static uchar cbuf[4096];
+  int n;
+  while((n = read(sfd, cbuf, sizeof(cbuf))) > 0){
+    if(write(dfd, cbuf, n) != n){
+      close(sfd);
+      close(dfd);
+      fail("copy_file_exact write failed");
+    }
+  }
+  close(sfd);
+  close(dfd);
+  if(n < 0)
+    fail("copy_file_exact read failed");
+}
+
+static uint64
+build_padded_echo_elf(const char *dst, uint64 extra_bytes)
+{
+  unlink(dst);
+  int sfd = open("/echo", O_RDONLY);
+  if(sfd < 0)
+    fail("open /echo for padded ELF failed");
+
+  static uchar hbuf[4096];
+  int got0 = read(sfd, hbuf, sizeof(hbuf));
+  if(got0 < (int)sizeof(struct elfhdr)){
+    close(sfd);
+    fail("short read on /echo ELF header");
+  }
+
+  struct elfhdr eh;
+  memmove(&eh, hbuf, sizeof(eh));
+  if(eh.magic != ELF_MAGIC ||
+     eh.phentsize != sizeof(struct proghdr) ||
+     eh.phnum == 0 || eh.phnum > 16 ||
+     eh.phoff + (uint64)eh.phnum * sizeof(struct proghdr) > (uint64)got0){
+    close(sfd);
+    fail("unexpected /echo ELF program header layout");
+  }
+
+  int last_idx = -1;
+  uint64 max_load_end = eh.phoff + (uint64)eh.phnum * sizeof(struct proghdr);
+  struct proghdr last_ph;
+  memset(&last_ph, 0, sizeof(last_ph));
+  for(int i = 0; i < (int)eh.phnum; i++){
+    struct proghdr ph;
+    memmove(&ph, hbuf + eh.phoff + (uint64)i * sizeof(struct proghdr), sizeof(ph));
+    if(ph.type != ELF_PROG_LOAD)
+      continue;
+    if(ph.off + ph.filesz > max_load_end)
+      max_load_end = ph.off + ph.filesz;
+    if(last_idx < 0 || ph.vaddr >= last_ph.vaddr){
+      last_idx = i;
+      last_ph = ph;
+    }
+  }
+  if(last_idx < 0 || last_ph.off + last_ph.filesz < max_load_end){
+    close(sfd);
+    fail("could not locate trailing PT_LOAD segment in /echo");
+  }
+
+  uint64 orig_end = last_ph.off + last_ph.filesz;
+  uint64 new_seg_sz = ((last_ph.memsz + 4095ULL) & ~4095ULL) + extra_bytes;
+  last_ph.filesz = new_seg_sz;
+  last_ph.memsz = new_seg_sz;
+  memmove(hbuf + eh.phoff + (uint64)last_idx * sizeof(struct proghdr),
+          &last_ph, sizeof(last_ph));
+
+  int dfd = open(dst, O_CREATE | O_WRONLY | O_TRUNC);
+  if(dfd < 0){
+    close(sfd);
+    fail("open padded ELF dst failed");
+  }
+
+  uint64 written = 0;
+  uint64 first_n = ((uint64)got0 < orig_end) ? (uint64)got0 : orig_end;
+  if(write(dfd, hbuf, (int)first_n) != (int)first_n){
+    close(sfd);
+    close(dfd);
+    fail("write padded ELF header chunk failed");
+  }
+  written += first_n;
+
+  while(written < orig_end){
+    uint64 rem = orig_end - written;
+    int ask = (rem > sizeof(hbuf)) ? (int)sizeof(hbuf) : (int)rem;
+    int r = read(sfd, hbuf, ask);
+    if(r <= 0 || write(dfd, hbuf, r) != r){
+      close(sfd);
+      close(dfd);
+      fail("copy padded ELF body failed");
+    }
+    written += (uint64)r;
+  }
+  close(sfd);
+
+  uint64 target_sz = last_ph.off + new_seg_sz;
+  memset(hbuf, 0, sizeof(hbuf));
+  while(written < target_sz){
+    uint64 rem = target_sz - written;
+    int chunk = (rem > sizeof(hbuf)) ? (int)sizeof(hbuf) : (int)rem;
+    if(write(dfd, hbuf, chunk) != chunk){
+      close(dfd);
+      fail("zero-pad trailing PT_LOAD segment failed");
+    }
+    written += (uint64)chunk;
+  }
+  close(dfd);
+  return target_sz;
+}
+
+static void
+expect_exec_fails(const char *path)
+{
+  int pid = fork();
+  if(pid < 0)
+    fail("fork for expect_exec_fails failed");
+  if(pid == 0){
+    char *eargv[] = { "etxt", "BAD", 0 };
+    if(exec((char *)path, eargv) != -1)
+      exit(2);
+    exit(0);
+  }
+  int st = -1;
+  if(wait(&st) != pid || st != 0)
+    fail("exec() unexpectedly succeeded while writable FD was open");
+}
+
+static void
+expect_exec_succeeds(const char *path, const char *tok)
+{
+  int p[2];
+  if(pipe(p) != 0)
+    fail("pipe for expect_exec_succeeds failed");
+  int pid = fork();
+  if(pid < 0)
+    fail("fork for expect_exec_succeeds failed");
+  if(pid == 0){
+    close(p[0]);
+    close(1);
+    if(dup(p[1]) != 1)
+      exit(2);
+    close(p[1]);
+    char *eargv[] = { "etxt", (char *)tok, 0 };
+    exec((char *)path, eargv);
+    exit(3);
+  }
+  close(p[1]);
+  char out[64];
+  int tot = 0, r;
+  while(tot < (int)sizeof(out) - 1 &&
+        (r = read(p[0], out + tot, (int)sizeof(out) - 1 - tot)) > 0)
+    tot += r;
+  out[tot] = '\0';
+  close(p[0]);
+  int st = -1;
+  int tlen = strlen(tok);
+  if(wait(&st) != pid || st != 0 ||
+     tot != tlen + 1 || memcmp(out, tok, (uint)tlen) != 0 || out[tlen] != '\n')
+    fail("expected exec() to succeed and emit exact token");
+}
+
+static void
+test_etxtbsy_write_exec_exclusion(void)
+{
+  printf("[9/9] POSIX ETXTBSY mutual exclusion (writable FDs <-> streaming exec)... ");
+
+  // Part 1: Open writable FD (O_WRONLY, O_RDWR, dup, fork-inherited) blocks exec(),
+  // while O_RDONLY allows exec() and closing all writable FDs unblocks exec().
+  copy_file_exact("/echo", "/fd_etxt_bin");
+  unlink("/fd_etxt_bin_ln");
+  if(link("/fd_etxt_bin", "/fd_etxt_bin_ln") != 0)
+    fail("link /fd_etxt_bin_ln failed");
+
+  int wfd = open("/fd_etxt_bin", O_WRONLY);
+  if(wfd < 0)
+    fail("open /fd_etxt_bin O_WRONLY failed");
+  expect_exec_fails("/fd_etxt_bin");
+  expect_exec_fails("/fd_etxt_bin_ln");
+
+  int wdup = dup(wfd);
+  if(wdup < 0)
+    fail("dup O_WRONLY fd failed");
+  close(wfd);
+  expect_exec_fails("/fd_etxt_bin");
+  close(wdup);
+
+  int rwfd = open("/fd_etxt_bin", O_RDWR);
+  if(rwfd < 0)
+    fail("open /fd_etxt_bin O_RDWR failed");
+  int hrdy[2], hrel[2];
+  if(pipe(hrdy) != 0 || pipe(hrel) != 0)
+    fail("pipe for inherited O_RDWR holder failed");
+  int hpid = fork();
+  if(hpid < 0)
+    fail("fork inherited O_RDWR holder failed");
+  if(hpid == 0){
+    close(hrdy[0]);
+    close(hrel[1]);
+    (void)write(hrdy[1], "H", 1);
+    close(hrdy[1]);
+    char c = 0;
+    (void)read(hrel[0], &c, 1);
+    close(hrel[0]);
+    exit(0); // exit() without explicit close(rwfd) tests VFS_OP_PM_EXIT write_vfiles release
+  }
+  close(hrdy[1]);
+  close(hrel[0]);
+  close(rwfd); // Parent closes its own O_RDWR FD; child still holds inherited vfile!
+  char hch = 0;
+  if(read(hrdy[0], &hch, 1) != 1 || hch != 'H')
+    fail("inherited O_RDWR holder handshake failed");
+  close(hrdy[0]);
+
+  expect_exec_fails("/fd_etxt_bin");
+
+  close(hrel[1]);
+  int hst = -1;
+  if(wait(&hst) != hpid || hst != 0)
+    fail("inherited O_RDWR holder exit failed");
+
+  expect_exec_succeeds("/fd_etxt_bin", "ETXT_AFTER_CLOSE_OK");
+
+  int rfd1 = open("/fd_etxt_bin", O_RDONLY);
+  int rfd2 = (rfd1 >= 0) ? dup(rfd1) : -1;
+  if(rfd1 < 0 || rfd2 < 0)
+    fail("open/dup O_RDONLY on /fd_etxt_bin failed");
+  expect_exec_succeeds("/fd_etxt_bin", "ETXT_RDONLY_ALLOWED_OK");
+  close(rfd1);
+  close(rfd2);
+  if(unlink("/fd_etxt_bin_ln") != 0 || unlink("/fd_etxt_bin") != 0)
+    fail("cleanup /fd_etxt_bin failed");
+
+  // Part 2: Active streaming VFS_OP_PM_EXEC_OPEN session (vn->exec_refs > 0)
+  // rejects O_WRONLY, O_RDWR, and O_RDONLY|O_TRUNC without truncating/mutating,
+  // while permitting O_RDONLY and POSIX unlink().
+  umount("/fd_etxt_m");
+  mkdir("/fd_etxt_m");
+  if(mount("ext2", "/fd_etxt_m", 2) != 0)
+    fail("mount ext2 for ETXTBSY streaming test failed");
+
+  int caught = 0;
+  for(int round = 0; round < 6 && !caught; round++){
+    unlink("/fd_etxt_m/big_link");
+    uint64 orig_sz = build_padded_echo_elf("/fd_etxt_m/big_echo", 256ULL * 1024ULL);
+    if(link("/fd_etxt_m/big_echo", "/fd_etxt_m/big_link") != 0)
+      fail("link /fd_etxt_m/big_link failed");
+
+    // Unmount + remount flushes ext2d's bcache cold so streaming 256+ KiB of
+    // ELF segments issues dozens of VirtIO disk reads while vn->exec_refs > 0.
+    if(umount("/fd_etxt_m") != 0 || mount("ext2", "/fd_etxt_m", 2) != 0)
+      fail("remount ext2 cold for ETXTBSY streaming test failed");
+
+    int go_p[2], out_p[2];
+    if(pipe(go_p) != 0 || pipe(out_p) != 0)
+      fail("pipe for ETXTBSY streaming child failed");
+
+    int epid = fork();
+    if(epid < 0)
+      fail("fork ETXTBSY streaming child failed");
+    if(epid == 0){
+      close(go_p[0]);
+      close(out_p[0]);
+      close(1);
+      if(dup(out_p[1]) != 1)
+        exit(2);
+      close(out_p[1]);
+      (void)write(go_p[1], "S", 1);
+      close(go_p[1]);
+      char *eargv[] = { "big_echo", "ETXT_STREAM_OK", 0 };
+      for(int k = 0; k < 200; k++)
+        exec("/fd_etxt_m/big_echo", eargv);
+      exit(3);
+    }
+    close(go_p[1]);
+    close(out_p[1]);
+    char sch = 0;
+    if(read(go_p[0], &sch, 1) != 1 || sch != 'S')
+      fail("ETXTBSY streaming child start handshake failed");
+    close(go_p[0]);
+
+    for(int tries = 0; tries < 20000; tries++){
+      int pfd = open("/fd_etxt_m/big_echo", O_WRONLY);
+      if(pfd >= 0){
+        close(pfd);
+        continue;
+      }
+
+      int rw_try = open("/fd_etxt_m/big_echo", O_RDWR);
+      if(rw_try >= 0){
+        close(rw_try);
+        break; // exec finished right between probes; retry cold round
+      }
+      int tr_try = open("/fd_etxt_m/big_echo", O_RDONLY | O_TRUNC);
+      if(tr_try >= 0){
+        close(tr_try);
+        break;
+      }
+      int cr_try = open("/fd_etxt_m/big_echo", O_CREATE | O_WRONLY | O_TRUNC);
+      if(cr_try >= 0){
+        close(cr_try);
+        break;
+      }
+
+      int ro_fd = open("/fd_etxt_m/big_echo", O_RDONLY);
+      if(ro_fd < 0)
+        fail("open(O_RDONLY) rejected during active streaming exec");
+      struct stat st;
+      uint32 magic = 0;
+      if(fstat(ro_fd, &st) != 0 || st.size != orig_sz ||
+         read(ro_fd, &magic, sizeof(magic)) != (int)sizeof(magic) ||
+         magic != ELF_MAGIC){
+        close(ro_fd);
+        fail("rejected O_TRUNC/writable open mutated active exec binary");
+      }
+      close(ro_fd);
+
+      if(unlink("/fd_etxt_m/big_echo") != 0)
+        fail("unlink() rejected during active streaming exec");
+
+      // Confirm vn->exec_refs > 0 remained active across every check above!
+      int post_wfd = open("/fd_etxt_m/big_link", O_WRONLY);
+      if(post_wfd >= 0){
+        close(post_wfd);
+        break;
+      }
+      caught = 1;
+      break;
+    }
+
+    char eout[64];
+    int etot = 0, er;
+    while(etot < (int)sizeof(eout) - 1 &&
+          (er = read(out_p[0], eout + etot, (int)sizeof(eout) - 1 - etot)) > 0)
+      etot += er;
+    eout[etot] = '\0';
+    close(out_p[0]);
+    int est = -1;
+    if(wait(&est) != epid || est != 0 || strcmp(eout, "ETXT_STREAM_OK\n") != 0)
+      fail("streaming exec child did not complete cleanly");
+
+    // Once exec session closes (vn->exec_refs == 0), writable + O_TRUNC open succeeds.
+    int after_wfd = open("/fd_etxt_m/big_link", O_RDWR | O_TRUNC);
+    if(after_wfd < 0)
+      fail("writable open still blocked after streaming exec closed");
+    struct stat ast;
+    if(fstat(after_wfd, &ast) != 0 || ast.size != 0)
+      fail("post-exec O_TRUNC did not truncate to 0");
+    close(after_wfd);
+
+    unlink("/fd_etxt_m/big_echo");
+    if(unlink("/fd_etxt_m/big_link") != 0)
+      fail("unlink /fd_etxt_m/big_link failed");
+  }
+
+  if(!caught)
+    fail("did not observe mid-stream vn->exec_refs > 0 ETXTBSY window");
+
+  if(umount("/fd_etxt_m") != 0 || unlink("/fd_etxt_m") != 0)
+    fail("cleanup /fd_etxt_m failed");
+
+  printf("OK\n");
+}
+
 int
 main(void)
 {
@@ -1580,6 +1957,7 @@ main(void)
   test_heap_base_and_stack_guard();
   test_async_vfs_concurrency();
   test_dynamic_vfile_and_pipe_pools();
+  test_etxtbsy_write_exec_exclusion();
   printf("ALL FDTESTS PASSED [TOKEN:FD_CENTRAL_VFSD_OK_9481]\n");
   exit(0);
 }

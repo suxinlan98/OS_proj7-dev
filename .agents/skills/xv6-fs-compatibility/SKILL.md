@@ -11,7 +11,7 @@ Preserve observable POSIX/xv6 syscall semantics and on-disk storage safety acros
 
 Preserve baseline return values, partial side effects, and final file offsets across:
 - invalid, read-only, or unmapped user buffers and cross-page I/O;
-- shared offsets across `fork`/`dup`, and `unlink` while open (in FAT32, clear the inode's directory-entry offset tracking on unlink so subsequent writes to an unlinked open FD cannot corrupt a reused slot);
+- shared offsets across `fork`/`dup`, POSIX `ETXTBSY` mutual exclusion between writable/truncating opens (`O_WRONLY`/`O_RDWR`/`O_TRUNC`) and active streaming `exec` sessions (`vnode::write_vfiles` vs. `vnode::exec_refs`, keeping `O_RDONLY` and `unlink` permitted during `exec`), and `unlink` while open (in FAT32, clear the inode's directory-entry offset tracking on unlink so subsequent writes to an unlinked open FD cannot corrupt a reused slot);
 - mount-root `..`, busy `umount`, mountpoint unlink rejection enforced in VFS (no backend-to-VFS reverse callbacks), failed mount rollback, and nested mounts;
 - user-space `$PATH` lookup via `execvp`/`sh` (no `"/" + path` fallback in `vfsd`) and `test-xv6.py crash` on-disk recovery invariants (committed physical redo WAL replay verified via clean WAL header + `ls`/`wc` integrity, and unlinked open/cwd orphan `dinode` reclamation from `nlink == 0` to reusable free inodes).
 
