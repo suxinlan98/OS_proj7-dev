@@ -278,9 +278,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             <button
               type="button"
               className="keycap"
-              disabled={!ready}
+              disabled={!ready || busy}
               onClick={onCtrlP}
-              title="发送 Ctrl-P 查看内核实时 procdump() 进程表"
+              title="空闲时发送 Ctrl-P 查看内核实时 procdump() 进程表"
             >
               Ctrl-P
             </button>
@@ -288,6 +288,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           <button
             type="button"
             className="keycap reset"
+            disabled={busy && Boolean(snapshot?.busyLabel?.startsWith('启动'))}
             onClick={onReset}
             title="冷重启干净的临时磁盘副本"
           >

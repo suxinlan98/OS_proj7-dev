@@ -77,8 +77,16 @@ export function App() {
   const termRef = useRef<TerminalPaneHandle | null>(null);
   const wsRef = useRef<ReturnType<typeof connectConsoleWs> | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const stepClearTimersRef = useRef<Partial<Record<ServiceId, number>>>({});
   const runningInvariantRef = useRef<InvariantTestId | null>(null);
   runningInvariantRef.current = runningInvariant;
+
+  const clearAllStepTimers = useCallback(() => {
+    for (const timer of Object.values(stepClearTimersRef.current)) {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+    stepClearTimersRef.current = {};
+  }, []);
 
   const showToast = useCallback(
     (level: ToastState['level'], text: string) => {
@@ -114,6 +122,7 @@ export function App() {
             termRef.current?.write(msg.data);
             break;
           case 'terminal_reset':
+            clearAllStepTimers();
             setRecoverySteps({});
             termRef.current?.reset(
               `# [HN-xv6] 启动干净隔离副本 (${
@@ -124,13 +133,44 @@ export function App() {
           case 'pulse':
             pushPulse(msg.pulse);
             break;
-          case 'recovery_step':
+          case 'recovery_step': {
+            const prevTimer = stepClearTimersRef.current[msg.service];
+            if (prevTimer !== undefined) {
+              window.clearTimeout(prevTimer);
+              delete stepClearTimersRef.current[msg.service];
+            }
             setRecoverySteps((prev) => ({
               ...prev,
               [msg.service]: msg.stepIndex,
             }));
+            // Once the final recovery step fires, hold orange briefly for visual
+            // feedback and then settle so all steps turn emerald `.done`.
+            if (msg.stepIndex >= msg.totalSteps - 1) {
+              stepClearTimersRef.current[msg.service] = window.setTimeout(() => {
+                delete stepClearTimersRef.current[msg.service];
+                setRecoverySteps((prev) => {
+                  const next = { ...prev };
+                  delete next[msg.service];
+                  return next;
+                });
+              }, 350);
+            }
             break;
+          }
           case 'service_event':
+            if (msg.event === 'fused' && msg.service !== 'sh') {
+              const svc = msg.service;
+              const prevTimer = stepClearTimersRef.current[svc];
+              if (prevTimer !== undefined) {
+                window.clearTimeout(prevTimer);
+                delete stepClearTimersRef.current[svc];
+              }
+              setRecoverySteps((prev) => {
+                const next = { ...prev };
+                delete next[svc];
+                return next;
+              });
+            }
             // Avoid spamming 15+ toasts while svcrecovertest / fscktest is executing
             if (runningInvariantRef.current !== null) break;
             if (msg.event === 'restarted') {
@@ -158,10 +198,11 @@ export function App() {
     );
     wsRef.current = conn;
     return () => {
+      clearAllStepTimers();
       conn.close();
       wsRef.current = null;
     };
-  }, [pushPulse, showToast]);
+  }, [pushPulse, showToast, clearAllStepTimers]);
 
   // Close SourceDrawer with Escape
   useEffect(() => {
@@ -477,15 +518,23 @@ export function App() {
             </>
           )}
 
-          {activeTab === 'volumes' && (
+          <div
+            style={{
+              display: activeTab === 'volumes' ? 'flex' : 'none',
+              flexDirection: 'column',
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
             <VolumeExplorer
+              active={activeTab === 'volumes'}
               snapshot={snapshot}
               onKillService={handleKillTarget}
               onReset={handleReset}
               onToast={showToast}
               onUserInteraction={interruptTheater}
             />
-          )}
+          </div>
 
           {activeTab === 'benchmark' && (
             <BenchmarkView
@@ -537,6 +586,7 @@ export function App() {
 
       <AudioNarrationBar
         ready={Boolean(snapshot?.ready)}
+        busy={Boolean(snapshot?.busy)}
         hasFusedService={hasFusedService}
         mode={consoleMode}
         interruptSignal={interruptSeq}

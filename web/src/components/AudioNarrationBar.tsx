@@ -16,6 +16,7 @@ export type ConsoleMode = 'auto' | 'explore';
 
 interface AudioNarrationBarProps {
   ready: boolean;
+  busy: boolean;
   hasFusedService: boolean;
   mode: ConsoleMode;
   interruptSignal: number;
@@ -33,6 +34,7 @@ function formatSec(sec: number): string {
 
 export function AudioNarrationBar({
   ready,
+  busy,
   hasFusedService,
   mode,
   interruptSignal,
@@ -186,6 +188,10 @@ export function AudioNarrationBar({
         hostRef.current.onToast('warn', '实机 QEMU 正在冷启动，请稍候...');
         return;
       }
+      if (busy && !playing) {
+        hostRef.current.onToast('warn', '当前有实机命令正在执行，请稍候再启动自动放映');
+        return;
+      }
       stopPlayback();
       const token = ++runTokenRef.current;
       const ac = new AbortController();
@@ -244,8 +250,8 @@ export function AudioNarrationBar({
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
-        setPlaying(false);
-        setWaitingGuest(false);
+        // Abort any in-flight Audio element & timers so audio never leaks in background
+        stopPlayback();
         onModeChange('explore');
         hostRef.current.onToast(
           'error',
@@ -255,6 +261,8 @@ export function AudioNarrationBar({
     },
     [
       ready,
+      busy,
+      playing,
       hasFusedService,
       manifest.cues,
       stopPlayback,

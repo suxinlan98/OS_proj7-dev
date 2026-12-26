@@ -12,6 +12,7 @@ import type {
 import { consoleApi } from '../lib/api';
 
 interface VolumeExplorerProps {
+  active: boolean;
   snapshot: SessionSnapshot | null;
   onKillService: (svc: ServiceId) => Promise<void>;
   onReset: () => Promise<void>;
@@ -53,7 +54,7 @@ const VOLUME_META: Array<{
 
 type FileKind = 'dir' | 'device' | 'text' | 'elf' | 'binary';
 
-function classifyEntry(entry: FsEntry): FileKind {
+function classifyEntry(entry: FsEntry, activeVol: VolumeId): FileKind {
   if (entry.type === 'dir') return 'dir';
   if (entry.type === 'device') return 'device';
   const lower = entry.name.toLowerCase();
@@ -61,8 +62,9 @@ function classifyEntry(entry: FsEntry): FileKind {
     return 'binary';
   }
   const hasExt = entry.name.includes('.');
-  // Stripped xv6 user ELF binaries on / or /tests/ (e.g. cat, ls, sh, ipctest, usertests)
-  if (!hasExt && entry.name !== 'README' && entry.size >= 4096) {
+  // Stripped xv6 user ELF binaries only reside on the root xv6fs volume (/ and /tests/);
+  // extensionless user files on /mnt (ext2) or /fat (FAT32) remain editable text files.
+  if (activeVol === 'xv6' && !hasExt && entry.name !== 'README' && entry.size >= 4096) {
     return 'elf';
   }
   if (entry.size > MAX_TEXT_PREVIEW_BYTES) {
@@ -78,6 +80,7 @@ function formatBytes(n: number): string {
 }
 
 export function VolumeExplorer({
+  active,
   snapshot,
   onKillService,
   onReset,
@@ -104,22 +107,36 @@ export function VolumeExplorer({
   const [savingFile, setSavingFile] = useState(false);
 
   const [fsckNotice, setFsckNotice] = useState<FsckResult | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string>('');
 
   const busy = Boolean(snapshot?.busy);
   const ready = Boolean(snapshot?.ready);
 
   const activeServiceId: 'xv6fsd' | 'ext2d' | 'fat32d' =
     activeVol === 'xv6' ? 'xv6fsd' : activeVol === 'ext2' ? 'ext2d' : 'fat32d';
-  const activeServiceFused =
-    snapshot?.services[activeServiceId]?.status === 'fused' ||
-    snapshot?.services.virtio_diskd?.status === 'fused' ||
-    snapshot?.services.vfsd?.status === 'fused';
+  const sharedFusedService: ServiceId | null =
+    snapshot?.services.vfsd?.status === 'fused'
+      ? 'vfsd'
+      : snapshot?.services.virtio_diskd?.status === 'fused'
+        ? 'virtio_diskd'
+        : null;
+  const activeFusedService: ServiceId | null =
+    snapshot?.services[activeServiceId]?.status === 'fused'
+      ? activeServiceId
+      : sharedFusedService;
+  const activeServiceFused = activeFusedService !== null;
+  const allNonRootFused =
+    sharedFusedService !== null ||
+    (snapshot?.services.ext2d?.status === 'fused' &&
+      snapshot?.services.fat32d?.status === 'fused');
 
   // Reset transient notices/editor when QEMU session resets or switches arch
   useEffect(() => {
     setFsckNotice(null);
     setEditingPath(null);
     setInlineMode(null);
+    setEntries([]);
+    setLoadedKey('');
   }, [snapshot?.sessionId]);
 
   const refreshDir = useCallback(
@@ -138,22 +155,32 @@ export function VolumeExplorer({
     [ready, onToast]
   );
 
-  // Refresh listing when session boots or currentDir / mount state changes
+  // Refresh listing only while View 02 is active and session is idle, avoiding
+  // redundant `ls /` spam across tab switches or queueing behind running tests.
+  const dirStateKey = `${snapshot?.sessionId ?? ''}|${activeVol}|${currentDir}|${snapshot?.volumes.ext2.mounted ? 1 : 0}|${snapshot?.volumes.fat32.mounted ? 1 : 0}`;
   useEffect(() => {
-    if (!ready || activeServiceFused) {
-      if (activeServiceFused) setEntries([]);
+    if (!active || !ready) return;
+    if (activeServiceFused) {
+      setEntries([]);
+      setLoadedKey('');
       return;
     }
     const volState = snapshot?.volumes[activeVol];
     if (activeVol !== 'xv6' && !volState?.mounted) {
       setEntries([]);
+      setLoadedKey('');
       return;
     }
+    if (busy || loadedKey === dirStateKey) return;
+    setLoadedKey(dirStateKey);
     void refreshDir(currentDir);
   }, [
+    active,
     ready,
+    busy,
     activeServiceFused,
-    snapshot?.sessionId,
+    dirStateKey,
+    loadedKey,
     currentDir,
     activeVol,
     snapshot?.volumes.ext2.mounted,
@@ -171,7 +198,7 @@ export function VolumeExplorer({
     };
     const annotated = entries.map((entry) => ({
       entry,
-      kind: classifyEntry(entry),
+      kind: classifyEntry(entry, activeVol),
     }));
     const filtered =
       activeVol === 'xv6' && hideRootBins
@@ -187,7 +214,7 @@ export function VolumeExplorer({
 
   const hiddenElfCount = useMemo(() => {
     if (activeVol !== 'xv6' || !hideRootBins) return 0;
-    return entries.filter((e) => classifyEntry(e) === 'elf').length;
+    return entries.filter((e) => classifyEntry(e, activeVol) === 'elf').length;
   }, [entries, activeVol, hideRootBins]);
 
   const selectVolume = (volId: VolumeId) => {
@@ -279,7 +306,7 @@ export function VolumeExplorer({
 
   const handleOpenFile = async (entry: FsEntry) => {
     onUserInteraction?.();
-    const kind = classifyEntry(entry);
+    const kind = classifyEntry(entry, activeVol);
     if (kind === 'dir') {
       setCurrentDir(entry.path);
       setEditingPath(null);
@@ -363,7 +390,11 @@ export function VolumeExplorer({
     onUserInteraction?.();
     try {
       if (copyTargetVol !== 'xv6' && !snapshot?.volumes[copyTargetVol].mounted) {
-        await consoleApi.mountVolume(copyTargetVol);
+        const m = await consoleApi.mountVolume(copyTargetVol);
+        if (!m.result.mounted) {
+          onToast('error', `目标卷 ${copyTargetVol} 挂载失败，已取消跨卷复制`);
+          return;
+        }
       }
       await consoleApi.copyFile(copySource.path, dst);
       onToast('success', `跨卷复制完成：${copySource.path} → ${dst}`);
@@ -419,7 +450,7 @@ export function VolumeExplorer({
         <button
           type="button"
           className="btn-outline-sm"
-          disabled={!ready || busy}
+          disabled={!ready || busy || allNonRootFused}
           onClick={() => void handleMountAll()}
         >
           一键挂载三卷
@@ -433,7 +464,8 @@ export function VolumeExplorer({
             const vState = snapshot?.volumes[vm.id];
             const sState = snapshot?.services[vm.service];
             const mounted = vm.id === 'xv6' ? true : Boolean(vState?.mounted);
-            const fused = sState?.status === 'fused';
+            const ownFused = sState?.status === 'fused';
+            const cardFused = ownFused || sharedFusedService !== null;
             return (
               <div
                 key={vm.id}
@@ -444,14 +476,21 @@ export function VolumeExplorer({
                   <span className="vol-mp">{vm.title}</span>
                   <span
                     className={`status-pill ${
-                      fused ? 'fused' : mounted ? 'protected' : ''
+                      cardFused ? 'fused' : mounted ? 'protected' : ''
                     }`}
                   >
-                    {fused ? '已熔断' : mounted ? '已挂载' : '未挂载'}
+                    {ownFused
+                      ? '已熔断'
+                      : sharedFusedService
+                        ? `${sharedFusedService} 已熔断`
+                        : mounted
+                          ? '已挂载'
+                          : '未挂载'}
                   </span>
                 </div>
                 <div className="vol-meta">
-                  {vm.spec} · {vm.service} {fused ? '已关闭' : `#${sState?.pid ?? '?'}`}
+                  {vm.spec} · {vm.service}{' '}
+                  {ownFused ? '已关闭' : `#${sState?.pid ?? '?'}`}
                 </div>
                 {vState?.lastFsck && (
                   <div
@@ -479,7 +518,7 @@ export function VolumeExplorer({
                       <button
                         type="button"
                         className={`chip-btn ${mounted ? '' : 'primary'}`}
-                        disabled={!ready || busy || fused}
+                        disabled={!ready || busy || cardFused}
                         onClick={() =>
                           void handleMountToggle(
                             vm.id as 'ext2' | 'fat32',
@@ -492,7 +531,7 @@ export function VolumeExplorer({
                       <button
                         type="button"
                         className="chip-btn"
-                        disabled={!ready || busy || fused}
+                        disabled={!ready || busy || cardFused}
                         onClick={() =>
                           void handleFsck(vm.id as 'ext2' | 'fat32')
                         }
@@ -504,7 +543,7 @@ export function VolumeExplorer({
                   <button
                     type="button"
                     className="chip-btn danger"
-                    disabled={!ready || busy || fused}
+                    disabled={!ready || busy || cardFused}
                     onClick={() => {
                       onUserInteraction?.();
                       void onKillService(vm.service).then(() => {
@@ -598,6 +637,7 @@ export function VolumeExplorer({
                 <button
                   type="button"
                   className="chip-btn"
+                  disabled={activeServiceFused || entries.length === 0}
                   onClick={() => setHideRootBins((v) => !v)}
                   title="切换是否隐藏根目录中已编译的 ELF 可执行程序"
                 >
@@ -722,10 +762,20 @@ export function VolumeExplorer({
             {activeServiceFused ? (
               <div style={{ padding: 24, textAlign: 'center', color: 'var(--danger)' }}>
                 <div style={{ fontWeight: 600, marginBottom: 8 }}>
-                  当前卷所属服务 <code>{activeServiceId}</code> 已触发崩溃循环熔断并关闭端点。
+                  {sharedFusedService ? (
+                    <>
+                      共享底层服务 <code>{sharedFusedService}</code> 已触发崩溃循环熔断并关闭端点。
+                    </>
+                  ) : (
+                    <>
+                      当前卷所属服务 <code>{activeFusedService}</code> 已触发崩溃循环熔断并关闭端点。
+                    </>
+                  )}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 12 }}>
-                  可点击上方其余卷卡片验证未受影响卷的零中断读写，或点击下方按钮冷重启恢复。
+                  {sharedFusedService
+                    ? '由于共享块设备/统一 VFS 端点已关闭，全部卷均无法访问，请点击下方按钮冷重启恢复。'
+                    : '可点击上方其余卷卡片验证未受影响卷的零中断读写，或点击下方按钮冷重启恢复。'}
                 </div>
                 <button
                   type="button"
