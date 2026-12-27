@@ -56,12 +56,16 @@ const ELF_FORBIDDEN_SYMBOL_RULES: ReadonlyArray<{
     regex:
       /^(?:uartinit|uartintr|uartstart|uartputc|uartgetc|uart_rx_pending|uart_tx_pending|consoleinit|consoleintr|consoleread|consolewrite)$/,
   },
+  {
+    category: 'process manager / boot CPIO / upward IPC hooks',
+    regex:
+      /^(?:kfork|kwait|kfindpid|reparent|kexec|kexec_boot|procdump|sys_procdump|initramfsinit|initramfs_lookup|proc_hook_register|exec_bind|ipc_kcall|ipc_kcall_grant|ipc_kgrant)$/,
+  },
 ];
 
 const ELF_ALLOWED_SYMBOLS = new Set([
   'early_putc',
   'consputc',
-  'procdump',
   'uartputc_sync',
 ]);
 
@@ -119,7 +123,7 @@ interface Elf64Section {
 
 /**
  * Parses an ELF64 little-endian kernel binary directly from memory and evaluates
- * the 8 forbidden residual FS/driver symbol rules from check_repo.py.
+ * the 9 forbidden residual FS/driver/PM/CPIO/hook symbol rules from check_repo.py.
  */
 export function parseKernelElfBuffer(buf: Buffer): ParsedKernelElf {
   if (buf.length < 64) {

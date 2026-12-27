@@ -278,10 +278,22 @@ export function createConsoleServer(opts?: {
     const snap = session.getSnapshot();
     const required: ServiceId[] =
       testId === 'svcrecovertest'
-        ? ['uartd', 'consoled', 'virtio_diskd', 'xv6fsd', 'ext2d', 'fat32d', 'vfsd']
+        ? [
+            'procd',
+            'timerd',
+            'uartd',
+            'consoled',
+            'virtio_diskd',
+            'xv6fsd',
+            'ext2d',
+            'fat32d',
+            'vfsd',
+          ]
         : testId === 'fscktest'
-          ? ['ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
-          : ['xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
+          ? ['procd', 'ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
+          : testId === 'ipctest'
+            ? ['procd', 'timerd', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
+            : ['procd', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
     const fusedList = required.filter((s) => snap.services[s].status === 'fused');
     if (fusedList.length > 0) {
       throw new Error(
@@ -323,7 +335,15 @@ export function createConsoleServer(opts?: {
 
   async function runIpcLab(target: IpcLabCaseId | 'all'): Promise<IpcLabCaseResult[]> {
     const snap = session.getSnapshot();
-    const required: ServiceId[] = ['xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
+    const required: ServiceId[] = [
+      'procd',
+      'timerd',
+      'xv6fsd',
+      'virtio_diskd',
+      'vfsd',
+      'consoled',
+      'uartd',
+    ];
     const fusedList = required.filter((s) => snap.services[s].status === 'fused');
     if (fusedList.length > 0) {
       throw new Error(

@@ -35,6 +35,8 @@ import {
 
 const ALL_SERVICES: ServiceId[] = [
   'init',
+  'procd',
+  'timerd',
   'uartd',
   'consoled',
   'virtio_diskd',
@@ -44,7 +46,10 @@ const ALL_SERVICES: ServiceId[] = [
   'vfsd',
 ];
 
-const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init'>> = [
+const PROTECTED_SERVICES = new Set<ServiceId>(['init', 'procd']);
+
+const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init' | 'procd'>> = [
+  'timerd',
   'uartd',
   'consoled',
   'virtio_diskd',
@@ -246,7 +251,15 @@ export class QemuSession extends EventEmitter {
    * not inherit prior crash streaks and trip the crash-loop circuit breaker.
    */
   async waitCrashWindowCooldown(
-    services: ServiceId[] = ['ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'consoled', 'uartd'],
+    services: ServiceId[] = [
+      'ext2d',
+      'fat32d',
+      'xv6fsd',
+      'virtio_diskd',
+      'consoled',
+      'uartd',
+      'timerd',
+    ],
     windowMs = 5600
   ): Promise<number> {
     let latest = 0;
@@ -429,7 +442,7 @@ export class QemuSession extends EventEmitter {
 
         svc.prevPid = oldPid;
         svc.pid = ev.pid;
-        svc.procState = 'brecv';
+        svc.procState = 'live';
         svc.status = 'healthy';
         svc.restartCount += 1;
         svc.lastRecoveryMs = recoveryMs;
@@ -700,10 +713,13 @@ export class QemuSession extends EventEmitter {
     if (!this.proc?.stdin || this.proc.killed || this.proc.stdin.destroyed) {
       return false;
     }
-    // If consoled or uartd has already been fused, Ctrl-P cannot reach procdump().
+    // `ps` runs in userland via sh -> vfsd/consoled/uartd + procd/init; if any
+    // console-plane service is fused, `ps` cannot be executed over the UART.
     if (
+      this.services.vfsd.status === 'fused' ||
       this.services.consoled.status === 'fused' ||
-      this.services.uartd.status === 'fused'
+      this.services.uartd.status === 'fused' ||
+      this.services.procd.status === 'fused'
     ) {
       return false;
     }
@@ -717,22 +733,26 @@ export class QemuSession extends EventEmitter {
     this.suppressTerminal = true;
     try {
       this.proc.stdin.write('ps\n');
-      const deadline = Date.now() + 1200;
+      const deadline = Date.now() + 2000;
       let lastLen = beforeLen;
       let quietSince: number | null = null;
       while (Date.now() < deadline) {
-        await this.waitForOutputTick(35);
-        if (this.rawLog.length !== lastLen) {
-          lastLen = this.rawLog.length;
+        await this.waitForOutputTick(30);
+        const curLen = this.rawLog.length;
+        if (curLen !== lastLen) {
+          lastLen = curLen;
           quietSince = null;
           continue;
         }
         const hasInit = collector.services.has('init');
+        const tail = this.rawLog.slice(beforeLen);
+        const hasPrompt = hasInit && /\$ $/.test(tail);
         if (lastLen > beforeLen) {
           if (quietSince === null) quietSince = Date.now();
           if (
-            (hasInit && Date.now() - quietSince >= 140) ||
-            Date.now() - quietSince >= 240
+            (hasPrompt && Date.now() - quietSince >= 35) ||
+            (hasInit && Date.now() - quietSince >= 220) ||
+            (!hasInit && Date.now() - quietSince >= 350)
           ) {
             break;
           }
@@ -743,14 +763,14 @@ export class QemuSession extends EventEmitter {
         return false;
       }
 
-      // Reconcile every service against the authoritative kernel proc[] dump.
+      // Reconcile every service against the authoritative init/procd `ps` listing.
       for (const id of ALL_SERVICES) {
         const seen = collector.services.get(id);
         const svc = this.services[id];
         if (seen) {
           svc.pid = seen.pid;
           svc.procState = seen.procState;
-          if (id === 'init') {
+          if (PROTECTED_SERVICES.has(id)) {
             svc.status = svc.verified ? 'protected' : 'healthy';
           } else {
             svc.status = 'healthy';
@@ -1064,9 +1084,13 @@ export class QemuSession extends EventEmitter {
   private inboundEdgesFor(service: ServiceId): string[] {
     switch (service) {
       case 'init':
-        return ['init-vfsd'];
+        return ['init-procd', 'init-vfsd'];
+      case 'procd':
+        return ['sh-procd', 'init-procd'];
+      case 'timerd':
+        return ['sh-timerd', 'timerd-kernel'];
       case 'vfsd':
-        return ['sh-vfsd'];
+        return ['sh-vfsd', 'procd-vfsd'];
       case 'xv6fsd':
         return ['vfsd-xv6fsd'];
       case 'ext2d':
@@ -1186,7 +1210,7 @@ export class QemuSession extends EventEmitter {
       return false;
     }
 
-    if (service === 'consoled' || service === 'uartd') {
+    if (service === 'vfsd' || service === 'consoled' || service === 'uartd') {
       this.markServiceFused(
         service,
         `init: ${service} crash loop detected, endpoint closed (console_alive=0)`,
@@ -1280,35 +1304,48 @@ export class QemuSession extends EventEmitter {
       await this.silentProcdumpProbe();
 
       const svc = this.services[service];
-      if (service === 'init') {
+      if (PROTECTED_SERVICES.has(service)) {
+        const targetPid = service === 'init' ? 1 : (svc.pid ?? 2);
         const startOff = this.rawLog.length;
-        this.emitRecoveryStep('init', 0, 3, '收到 kill 1');
-        await this.writeChunked('kill 1\n');
+        this.emitRecoveryStep(service, 0, 3, `收到 kill ${targetPid}`);
+        await this.writeChunked(`kill ${targetPid}\n`);
         const raw = await this.waitForPromptSince(startOff, 5000, 80);
-        this.emitRecoveryStep('init', 1, 3, 'kkill() 判据拦截');
+        this.emitRecoveryStep(service, 1, 3, 'kkill() TCB 判据拦截');
         await sleep(80);
-        this.emitRecoveryStep('init', 2, 3, '返回 -1 保持原 PID 1');
+        this.emitRecoveryStep(
+          service,
+          2,
+          3,
+          `返回 -1 保持原 PID ${targetPid}`
+        );
 
         svc.status = 'protected';
         svc.verified = true;
         svc.lastEventAt = Date.now();
-        this.emitPulse(['init-vfsd'], 'init', 'PID 1 防杀保护');
+        this.emitPulse(
+          service === 'init' ? ['init-procd'] : ['sh-procd', 'procd-init'],
+          'init',
+          service === 'init' ? 'PID 1 防杀保护' : `procd #${targetPid} 防杀保护`
+        );
         this.emit('service_event', {
           event: 'protected',
-          service: 'init',
-          oldPid: 1,
-          newPid: 1,
+          service,
+          oldPid: targetPid,
+          newPid: targetPid,
           recoveryMs: null,
-          raw: 'kkill(1) rejected by kernel',
+          raw: `kkill(${targetPid}) rejected by kernel`,
         });
         this.emitSnapshot();
         return {
-          service: 'init',
+          service,
           outcome: 'protected',
-          oldPid: 1,
-          newPid: 1,
+          oldPid: targetPid,
+          newPid: targetPid,
           recoveryMs: null,
-          message: '内核 kkill() 显式拒绝终止 PID 1，监管进程纹丝不动',
+          message:
+            service === 'init'
+              ? '内核 kkill() 显式拒绝终止 PID 1，监管根进程纹丝不动'
+              : `内核 kkill() 显式拒绝终止 procd (PID ${targetPid} · SYSCALL_MASK_PM)，守护用户态控制面 TCB`,
           raw,
         };
       }
@@ -1340,6 +1377,9 @@ export class QemuSession extends EventEmitter {
       } else if (service === 'uartd') {
         this.emitPulse(['uartd-kernel'], 'dma', '回收 UART0_IRQ');
         this.emitRecoveryStep(service, 1, totalSteps, '回收 IRQ & MMIO');
+      } else if (service === 'timerd') {
+        this.emitPulse(['timerd-kernel'], 'dma', '解绑 SYS_timer_ctl');
+        this.emitRecoveryStep(service, 1, totalSteps, '0-tick 即刻重启');
       }
 
       const shStartedPromise: Promise<number | null> =
@@ -1430,7 +1470,10 @@ export class QemuSession extends EventEmitter {
 
   async crashLoopService(service: ServiceId): Promise<CrashLoopResult> {
     if (service === 'init') {
-      throw new Error('PID 1 (/boot/init) 受内核 kkill() 硬保护，无法触发崩溃循环熔断');
+      throw new Error('PID 1 (init) 受内核 kkill() 硬保护，无法触发崩溃循环熔断');
+    }
+    if (service === 'procd') {
+      throw new Error('procd (Tier 105 · SYSCALL_MASK_PM) 受内核 kkill() 防杀保护，无法触发崩溃循环熔断');
     }
 
     return this.enqueue(`连杀熔断 ${service}`, async () => {
@@ -1565,12 +1608,12 @@ export class QemuSession extends EventEmitter {
   }
 
   /**
-   * Kill all 7 user-space daemon services in a single `kill <p1> ... <p7>` command,
-   * leaving only the pure microkernel and PID 1 (/boot/init), then wait for init
-   * to respawn the full 4-tier service stack and a fresh interactive shell.
+   * Kill all 8 restartable user-space daemon services in a single `kill <p1> ... <p8>`
+   * command, leaving only the pure microkernel, PID 1 (init), and procd (user-space TCB),
+   * then wait for init to respawn the full 8-daemon stack and a fresh interactive shell.
    */
   async avalancheKillAll(): Promise<AvalancheResult> {
-    return this.enqueue('全服务雪崩自愈 (kill 全 7 服务)', async () => {
+    return this.enqueue('全服务雪崩自愈 (kill 全 8 可重启服务)', async () => {
       await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
 
@@ -1579,12 +1622,12 @@ export class QemuSession extends EventEmitter {
       );
       if (fusedOrMissing.length > 0) {
         throw new Error(
-          `${fusedOrMissing.join(', ')} 处于熔断/未运行态，请先点击 RESET 恢复 7/7 服务后再执行全服务雪崩自愈`
+          `${fusedOrMissing.join(', ')} 处于熔断/未运行态，请先点击 RESET 恢复 8/8 可重启服务后再执行全服务雪崩自愈`
         );
       }
 
-      const oldPids = new Map<Exclude<ServiceId, 'init'>, number>();
-      const oldRestarts = new Map<Exclude<ServiceId, 'init'>, number>();
+      const oldPids = new Map<Exclude<ServiceId, 'init' | 'procd'>, number>();
+      const oldRestarts = new Map<Exclude<ServiceId, 'init' | 'procd'>, number>();
       const pidList: number[] = [];
       for (const id of DAEMON_SERVICES) {
         const pid = this.services[id].pid!;
@@ -1607,6 +1650,7 @@ export class QemuSession extends EventEmitter {
       this.emitPulse(
         [
           'sh-vfsd',
+          'sh-timerd',
           'vfsd-xv6fsd',
           'vfsd-ext2d',
           'vfsd-fat32d',
@@ -1617,9 +1661,13 @@ export class QemuSession extends EventEmitter {
           'consoled-uartd',
         ],
         'dead',
-        '7 服务同时强杀'
+        '8 服务同时强杀'
       );
-      this.emitPulse(['virtio-kernel', 'uartd-kernel'], 'dma', 'DMA 静默 + IRQ 回收 ✓');
+      this.emitPulse(
+        ['virtio-kernel', 'uartd-kernel', 'timerd-kernel'],
+        'dma',
+        'DMA 静默 + IRQ/Timer 回收 ✓'
+      );
       this.emit('avalanche_event', {
         phase: 'started',
         killedCount: DAEMON_SERVICES.length,
@@ -1631,7 +1679,7 @@ export class QemuSession extends EventEmitter {
       const waitSh = this.waitForEvent(
         (ev) => ev.kind === 'sh_started',
         18000,
-        'Timed out waiting for init to respawn all 7 services and sh'
+        'Timed out waiting for init to respawn all 8 services and sh'
       ).then(() => {
         const idx = this.rawLog.lastIndexOf('init: starting sh');
         return idx >= startOff ? idx : startOff;
@@ -1646,8 +1694,8 @@ export class QemuSession extends EventEmitter {
         await this.silentProcdumpProbe();
 
         // Because init.c suppresses per-service restart logs while console_alive()
-        // is false (until vfsd returns), reconcile all 7 daemons' prevPid,
-        // restartCount, lastRecoveryMs, and verified state directly from proc[].
+        // is false (until vfsd returns), reconcile all 8 daemons' prevPid,
+        // restartCount, lastRecoveryMs, and verified state directly from `ps`.
         const nowTs = Date.now();
         const deltas: AvalancheServiceDelta[] = [];
         let recoveredCount = 0;
@@ -1693,6 +1741,7 @@ export class QemuSession extends EventEmitter {
             'init-consoled',
             'init-virtio_diskd',
             'init-uartd',
+            'init-timerd',
             'sh-vfsd',
           ],
           'init',
@@ -1710,7 +1759,7 @@ export class QemuSession extends EventEmitter {
         const newShPid = this.shPid;
         const message =
           recoveredCount === DAEMON_SERVICES.length
-            ? `全服务雪崩自愈完成：7/7 服务 + sh (${oldShPid ?? '?'} → ${newShPid ?? '?'}) 全部由 PID 1 自动重建（${elapsedMs} ms）`
+            ? `全服务雪崩自愈完成：8/8 可重启服务 + sh (${oldShPid ?? '?'} → ${newShPid ?? '?'}) 全部由 PID 1 自动重建（${elapsedMs} ms，init + procd TCB 全程在线）`
             : `雪崩自愈结束：已恢复 ${recoveredCount}/${DAEMON_SERVICES.length} 服务（${elapsedMs} ms）`;
 
         return {
@@ -1780,13 +1829,20 @@ export class QemuSession extends EventEmitter {
     if (submittedCmd) {
       this.emitCommandRelay(submittedCmd);
     } else {
-      this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'CAP_N RX ↑');
+      this.emitPulse(['uartd-consoled'], 'notify', 'CAP_N RX ↑');
     }
   }
 
   sendCtrlP(): void {
     if (!this.proc?.stdin || this.proc.stdin.destroyed || this.busy) return;
+    if (
+      this.services.vfsd.status === 'fused' ||
+      this.services.consoled.status === 'fused' ||
+      this.services.uartd.status === 'fused'
+    ) {
+      return;
+    }
     this.proc.stdin.write('ps\n');
-    this.emitPulse(['sh-vfsd', 'vfsd-consoled'], 'sync', 'ps -> procd');
+    this.emitCommandRelay('ps');
   }
 }

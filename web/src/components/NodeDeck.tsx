@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// Selected node diagnostic deck supporting all 10 topology nodes:
-// 8 core services (init + 7 daemons), userland Shell (sh), and pure microkernel TCB.
+// Selected node diagnostic deck supporting all 12 topology nodes:
+// 10 core resident processes (init + 9 services), userland Shell (sh), and pure microkernel TCB.
 // Combines live fault-recovery telemetry with static init.c least-privilege capability contracts.
 
 import { useEffect, useState } from 'react';
@@ -129,6 +129,8 @@ export function NodeDeck({
       <span className="gen-pill">常驻内核态</span>
     ) : selectedNode === 'init' ? (
       <span className="gen-pill">PID 1 · 常驻根进程 (Gen 1)</span>
+    ) : selectedNode === 'procd' ? (
+      <span className="gen-pill">用户态 TCB · 防杀常驻 (Gen 1)</span>
     ) : isBootingNode ? (
       <span className="gen-pill">代次采集中…</span>
     ) : (
@@ -175,12 +177,12 @@ export function NodeDeck({
       }}
       title={
         hasFusedService
-          ? '存在已熔断服务，请先点击 RESET 恢复 7/7 服务后再演示全员雪崩自愈'
-          : '一条 kill 命令同时强杀全部 7 个用户态服务（仅留内核与 PID 1 /boot/init），验证 init 自动全员拉起'
+          ? '存在已熔断服务，请先点击 RESET 恢复 8/8 可重启服务后再演示全员雪崩自愈'
+          : '一条 kill 命令同时强杀全部 8 个可重启守护服务（仅留内核、PID 1 init 与 procd TCB），验证 init 自动全员拉起'
       }
     >
       <span>{avalancheRunning ? '⏳' : '⚡'}</span>
-      <span>{avalancheRunning ? '7 服务雪崩重建中...' : '全服务雪崩自愈 (7 服务)'}</span>
+      <span>{avalancheRunning ? '8 服务雪崩重建中...' : '全服务雪崩自愈 (8 服务)'}</span>
     </button>
   );
 
@@ -189,6 +191,8 @@ export function NodeDeck({
     const hasHw =
       selectedNode === 'virtio_diskd' ||
       selectedNode === 'uartd' ||
+      selectedNode === 'timerd' ||
+      selectedNode === 'procd' ||
       selectedNode === 'kernel' ||
       selectedNode === 'init';
     return (
@@ -209,14 +213,23 @@ export function NodeDeck({
                 <strong>{c.capName}</strong>
                 <span>:{c.rights.map((r) => r.replace('CAP_', '')).join('|')}</span>
                 {c.dynamicEpoch && <em> ep#{liveGen}</em>}
-                {!c.dynamicEpoch && c.badgeRule.startsWith('BLK_VOL_') && (
-                  <em> [{c.badgeRule.split(' ')[0].replace('BLK_VOL_', '')}]</em>
+                {!c.dynamicEpoch && c.badgeRule.startsWith('BLK_SLICE_BADGE') && (
+                  <em> [64b Slice]</em>
+                )}
+                {!c.dynamicEpoch && c.badgeRule.startsWith('VFS_BADGE_PM') && (
+                  <em> [PM]</em>
                 )}
               </span>
             );
           })}
           <span className={`cap-hw-pill ${hasHw ? 'privileged' : 'zero'}`}>
-            {hasHw ? mmioText.split('（')[0] : '0 MMIO · 0 IRQ · 0 DMA'}
+            {selectedNode === 'timerd'
+              ? 'SYSCALL_MASK_TIMER'
+              : selectedNode === 'procd'
+                ? 'SYSCALL_MASK_TASK | PM'
+                : hasHw
+                  ? mmioText.split('（')[0]
+                  : '0 MMIO · 0 IRQ · 0 DMA'}
           </span>
         </div>
         <button
@@ -421,11 +434,11 @@ export function NodeDeck({
               </div>
               <div className="diag-card">
                 <div className="diag-label">IPC 与隔离边界</div>
-                <div className="diag-value mono">仅持 CAP_VFSD · Tier 0</div>
+                <div className="diag-value mono">4 枚最小 CAP_W · Tier 0</div>
               </div>
               <div className="diag-card">
                 <div className="diag-label">能力剥离门禁</div>
-                <div className="diag-value mono">execve 前关闭全部主控端点</div>
+                <div className="diag-value mono">proc_fork_cfg(FORK_CLEAN_CAPS)</div>
               </div>
               <div className="diag-card">
                 <div className="diag-label">如何恢复（实时步骤）</div>
@@ -535,7 +548,7 @@ export function NodeDeck({
                   <span className="step-arrow">·</span>
                   <span className="step-chip done">默认拒绝 IRQ</span>
                   <span className="step-arrow">·</span>
-                  <span className="step-chip done">dvmmap/pmem 鉴权</span>
+                  <span className="step-chip done">dev_map/dev_ctl/pmem 鉴权</span>
                 </div>
               </div>
               {kernelActions}
@@ -547,10 +560,11 @@ export function NodeDeck({
     );
   }
 
-  // ====== Core 8 Services Deck ======
+  // ====== Core 10 Resident Processes Deck (init + 9 services) ======
   const selectedService: ServiceId = selectedNode;
   const meta = SERVICE_CATALOG[selectedService];
   const pid = serviceState?.pid ?? null;
+  const isProtectedTcb = selectedService === 'init' || selectedService === 'procd';
 
   const statusPill = () => {
     if (!serviceState || serviceState.status === 'booting') {
@@ -559,11 +573,15 @@ export function NodeDeck({
     if (serviceState.status === 'fused') {
       return <span className="status-pill fused">已熔断 · 端点已关闭</span>;
     }
-    if (selectedService === 'init') {
+    if (isProtectedTcb) {
       if (serviceState.verified) {
-        return <span className="status-pill protected">PID 1 防杀验证通过</span>;
+        return (
+          <span className="status-pill protected">
+            {selectedService === 'init' ? 'PID 1 防杀验证通过' : `PID ${pid ?? '?'} TCB 防杀通过`}
+          </span>
+        );
       }
-      return <span className="status-pill">PID 1</span>;
+      return <span className="status-pill">PID {pid ?? '?'} · 防杀 TCB</span>;
     }
     if (serviceState.verified && serviceState.prevPid !== null && pid !== null) {
       const ms = serviceState.lastRecoveryMs;
@@ -578,7 +596,7 @@ export function NodeDeck({
   };
 
   const handleFuseClick = () => {
-    if (selectedService === 'init') return;
+    if (isProtectedTcb) return;
     if (!meta.crashLoopSafe) {
       setConfirmFuseFor(selectedService);
       return;
@@ -615,8 +633,8 @@ export function NodeDeck({
         >
           <span>⚡</span>
           <span>
-            {selectedService === 'init'
-              ? '尝试终止 kill 1'
+            {isProtectedTcb
+              ? `尝试终止 kill ${pid ?? '?'}`
               : `强制终止 kill ${pid ?? '?'}`}
           </span>
         </button>
@@ -624,17 +642,21 @@ export function NodeDeck({
       <button
         type="button"
         className="btn-fuse"
-        disabled={!ready || busy || isFused || selectedService === 'init' || pid === null}
+        disabled={!ready || busy || isFused || isProtectedTcb || pid === null}
         onClick={handleFuseClick}
         title={
           isFused
             ? '已触发 5 秒窗崩溃循环熔断'
-            : selectedService === 'init'
-              ? 'PID 1 受内核 kkill() 保护无法连杀'
+            : isProtectedTcb
+              ? `${selectedService} 受内核 kkill() TCB 防杀保护，无法连杀熔断`
               : '5秒内连续崩溃超过5次触发 init 崩溃循环熔断'
         }
       >
-        {isFused ? '已触发崩溃循环熔断' : '连杀测试崩溃熔断'}
+        {isFused
+          ? '已触发崩溃循环熔断'
+          : isProtectedTcb
+            ? '防杀 TCB (无熔断)'
+            : '连杀测试崩溃熔断'}
       </button>
     </div>
   );

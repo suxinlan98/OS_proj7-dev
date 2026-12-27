@@ -18,6 +18,8 @@ import type {
 
 const SERVICE_ID_SET = new Set<string>([
   'init',
+  'procd',
+  'timerd',
   'uartd',
   'consoled',
   'virtio_diskd',
@@ -302,7 +304,7 @@ export function parseInvariantOutput(
       return {
         passed: ok,
         summary: ok
-          ? '17/17 项能力授权、命名表、EIPC_TOPO 与 AsyncCall 回归全部通过'
+          ? '19/19 项能力授权、FROZEN 装配、动态 kpool、EIPC_TOPO、timerd 与 AsyncCall 回归全部通过'
           : 'ipctest 未出现全部通过标记，请检查右侧 QEMU 终端输出',
       };
     }
@@ -341,7 +343,7 @@ export function parseInvariantOutput(
       return {
         passed: ok,
         summary: ok
-          ? 'dvmmaptest + pmemtest ALL_OK · 非特权 MMIO 与固定 DMA 页均被内核拒绝'
+          ? 'dvmmaptest + pmemtest ALL_OK · 非特权 dev_map/dev_ctl 与固定 DMA 页均被内核拒绝'
           : `dvmmap=${dvOk ? 'OK' : 'FAIL'}, pmem=${pmOk ? 'OK' : 'FAIL'}`,
       };
     }
@@ -362,7 +364,12 @@ function makeFsRelayHops(
   const fsNode = vol === 'xv6' ? 'xv6fsd' : vol === 'ext2' ? 'ext2d' : 'fat32d';
   const vfsToFs = vol === 'xv6' ? 'vfsd-xv6fsd' : vol === 'ext2' ? 'vfsd-ext2d' : 'vfsd-fat32d';
   const fsToBlk = vol === 'xv6' ? 'xv6fsd-virtio' : vol === 'ext2' ? 'ext2d-virtio' : 'fat32d-virtio';
-  const badge = vol === 'xv6' ? 'Badge: XV6 (1)' : vol === 'ext2' ? 'Badge: EXT2 (2)' : 'Badge: FAT32 (3)';
+  const badge =
+    vol === 'xv6'
+      ? '64b Slice: XV6 [0, FSSIZE)'
+      : vol === 'ext2'
+        ? '64b Slice: EXT2 [FSSIZE, +EXT2)'
+        : '64b Slice: FAT32 [FAT32START..)';
   const fsNote = vol === 'xv6' ? '根卷 WAL + 128b bcache' : vol === 'ext2' ? '/mnt 独立地址空间' : '/fat LFN 独立缓存';
 
   return [
@@ -373,7 +380,7 @@ function makeFsRelayHops(
       fromNode: 'sh',
       toNode: 'vfsd',
       protocol: 'vfs_abi · ipc_call_grant',
-      isolation: '仅持 CAP_VFSD · Tier 0→110',
+      isolation: 'CAP_VFSD · Tier 0→110',
     },
     {
       edge: vfsToFs,
@@ -391,7 +398,7 @@ function makeFsRelayHops(
       fromNode: fsNode,
       toNode: 'virtio_diskd',
       protocol: 'blk_abi · BLK_OP_READ/WRITE',
-      isolation: `内核盖戳 ${badge} · 分区强裁剪`,
+      isolation: `内核盖戳 ${badge} · 零 FS 耦合`,
     },
     {
       edge: 'virtio-kernel',
@@ -399,8 +406,8 @@ function makeFsRelayHops(
       kind: 'dma',
       fromNode: 'virtio_diskd',
       toNode: 'kernel',
-      protocol: 'dvmmap / pmem · VirtIO DMA',
-      isolation: '专属 DEV_ID_BLK0 · HAL DMA 静默门禁',
+      protocol: 'dev_map / dev_ctl / pmem · DMA',
+      isolation: '独占 DEV_ID_BLK0 · HAL DMA 静默门禁',
     },
     {
       edge: 'virtio-kernel',
@@ -410,7 +417,7 @@ function makeFsRelayHops(
       fromNode: 'kernel',
       toNode: 'virtio_diskd',
       protocol: 'IRQ → CAP_N 异步完成通知',
-      isolation: '默认拒绝 IRQ 路由 · 仅唤醒 blk_irq',
+      isolation: 'proc_priv.irq_mask 默认拒绝路由',
     },
     {
       edge: fsToBlk,
@@ -429,8 +436,8 @@ function makeFsRelayHops(
       kind: 'sync',
       fromNode: fsNode,
       toNode: 'vfsd',
-      protocol: 'ipc_areap · AsyncCall 完成收割',
-      isolation: '非阻塞收割 · 零阻塞事件循环',
+      protocol: 'IPC_TAG_ASYNC · ipc_areap 收割',
+      isolation: '非阻塞收割 · 4K 页池事件循环',
     },
     {
       edge: 'sh-vfsd',
@@ -454,7 +461,7 @@ function makeConsoleRelayHops(): PulseHop[] {
       fromNode: 'sh',
       toNode: 'vfsd',
       protocol: 'vfs_abi · VFS_OP_WRITE',
-      isolation: '仅持 CAP_VFSD · Tier 0→110',
+      isolation: 'CAP_VFSD · Tier 0→110',
     },
     {
       edge: 'vfsd-consoled',
@@ -462,8 +469,8 @@ function makeConsoleRelayHops(): PulseHop[] {
       kind: 'sync',
       fromNode: 'vfsd',
       toNode: 'consoled',
-      protocol: 'console_abi · CONSOLE_OP_WRITE',
-      isolation: '零 MMIO/IRQ 行规程 · Tier 110→120',
+      protocol: 'console_abi · 1-TX AsyncCall',
+      isolation: '零硬件特权 · 零反向能力 (T110→120)',
     },
     {
       edge: 'consoled-uartd',
@@ -480,8 +487,8 @@ function makeConsoleRelayHops(): PulseHop[] {
       kind: 'dma',
       fromNode: 'uartd',
       toNode: 'kernel',
-      protocol: 'dvmmap · 16550A MMIO',
-      isolation: '独占 DEV_ID_UART0 · UART0_IRQ',
+      protocol: 'dev_map(UART0, 0) · 16550A MMIO',
+      isolation: '独占 DEV_ID_UART0 · proc_priv 门控',
     },
     {
       edge: 'uartd-kernel',
@@ -491,7 +498,7 @@ function makeConsoleRelayHops(): PulseHop[] {
       fromNode: 'kernel',
       toNode: 'uartd',
       protocol: 'UART0_IRQ → CAP_N 异步中断',
-      isolation: '默认拒绝 IRQ 路由 · 仅唤醒 uart_irq',
+      isolation: 'proc_priv.irq_mask 默认拒绝路由',
     },
     {
       edge: 'uartd-consoled',
@@ -504,14 +511,14 @@ function makeConsoleRelayHops(): PulseHop[] {
       isolation: '非阻塞通知（免 EIPC_TOPO 死锁）',
     },
     {
-      edge: 'consoled-vfsd',
+      edge: 'vfsd-consoled',
       direction: 'up',
-      reversePath: false,
-      kind: 'notify',
+      reversePath: true,
+      kind: 'sync',
       fromNode: 'consoled',
       toNode: 'vfsd',
-      protocol: 'CAP_N · CONSOLE_TX/RX 唤醒',
-      isolation: '仅持 CAP_N · 严禁同步回呼上层',
+      protocol: 'IPC_TAG_ASYNC · AsyncCall 完成回复',
+      isolation: 'consoled 零反向能力 · 严格自顶向下 DAG',
     },
     {
       edge: 'sh-vfsd',
@@ -526,11 +533,104 @@ function makeConsoleRelayHops(): PulseHop[] {
   ];
 }
 
+function makeProcRelayHops(): PulseHop[] {
+  return [
+    {
+      edge: 'sh-procd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'sh',
+      toNode: 'procd',
+      protocol: 'pm_abi · PM_OP_PROCLIST / FORK',
+      isolation: 'CAP_PROCD · Tier 0→105 用户态 TCB',
+    },
+    {
+      edge: 'procd-vfsd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'procd',
+      toNode: 'vfsd',
+      protocol: 'vfs_abi · AsyncCall ELF/FD 协同',
+      isolation: '内核盖戳 VFS_BADGE_PM · Tier 105→110',
+    },
+    {
+      edge: 'procd-vfsd',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'vfsd',
+      toNode: 'procd',
+      protocol: 'IPC_TAG_ASYNC · 非阻塞收割',
+      isolation: 'vfsd 零 procd 反向能力',
+    },
+    {
+      edge: 'sh-procd',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'procd',
+      toNode: 'sh',
+      protocol: 'ipc_reply · 进程目录/状态返回',
+      isolation: '用户态进程树管理闭环',
+    },
+  ];
+}
+
+function makeTimerRelayHops(): PulseHop[] {
+  return [
+    {
+      edge: 'sh-timerd',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'sh',
+      toNode: 'timerd',
+      protocol: 'timer_abi · TIMER_OP_SLEEP',
+      isolation: 'CAP_TIMERD · Tier 0→135 叶子服务',
+    },
+    {
+      edge: 'timerd-kernel',
+      direction: 'down',
+      kind: 'dma',
+      fromNode: 'timerd',
+      toNode: 'kernel',
+      protocol: 'SYS_timer_ctl · 单截止期设定',
+      isolation: '独占 SYSCALL_MASK_TIMER 权限',
+    },
+    {
+      edge: 'timerd-kernel',
+      direction: 'up',
+      reversePath: true,
+      kind: 'notify',
+      fromNode: 'kernel',
+      toNode: 'timerd',
+      protocol: 'TIMER_NOTIFY_TICK · 到期唤醒',
+      isolation: '零内核全表扫描 · O(log N) 最小堆',
+    },
+    {
+      edge: 'sh-timerd',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'timerd',
+      toNode: 'sh',
+      protocol: 'ipc_reply · 定时延时完成返回',
+      isolation: '0-tick 瞬时自愈叶子节点',
+    },
+  ];
+}
+
 export function inferCommandPulses(command: string): InferredCommandPulse[] {
   const pulses: InferredCommandPulse[] = [];
   const lower = command.trim();
   if (!lower) return pulses;
 
+  const touchesProc =
+    lower === 'ps' ||
+    lower.startsWith('ps ') ||
+    lower.startsWith('forktest') ||
+    lower.startsWith('cowtest') ||
+    lower.startsWith('envtest');
+  const touchesTimer = lower.startsWith('sleep ') || lower.includes('timerd');
   const touchesExt2 =
     lower.includes('/mnt') || lower.includes('ext2') || lower.includes('fscktest');
   const touchesFat =
@@ -538,6 +638,8 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
   const touchesRoot =
     !touchesExt2 &&
     !touchesFat &&
+    !touchesProc &&
+    !touchesTimer &&
     (lower.startsWith('ls') ||
       lower.startsWith('cat') ||
       lower.startsWith('mkdir') ||
@@ -546,6 +648,24 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
       lower.startsWith('ipctest') ||
       lower.includes('vfsbench /'));
 
+  if (touchesProc) {
+    pulses.push({
+      edges: ['sh-procd', 'procd-vfsd'],
+      kind: 'sync',
+      label: 'pm_abi / ps',
+      command: lower,
+      hops: makeProcRelayHops(),
+    });
+  }
+  if (touchesTimer) {
+    pulses.push({
+      edges: ['sh-timerd', 'timerd-kernel'],
+      kind: 'sync',
+      label: 'timer_abi',
+      command: lower,
+      hops: makeTimerRelayHops(),
+    });
+  }
   if (touchesExt2) {
     pulses.push({
       edges: ['sh-vfsd', 'vfsd-ext2d', 'ext2d-virtio', 'virtio-kernel'],

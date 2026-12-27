@@ -5,6 +5,8 @@ export type Arch = 'riscv' | 'loongarch';
 
 export type ServiceId =
   | 'init'
+  | 'procd'
+  | 'timerd'
   | 'uartd'
   | 'consoled'
   | 'virtio_diskd'
@@ -126,7 +128,7 @@ export interface CrashLoopResult {
 }
 
 export interface AvalancheServiceDelta {
-  service: Exclude<ServiceId, 'init'>;
+  service: Exclude<ServiceId, 'init' | 'procd'>;
   oldPid: number | null;
   newPid: number | null;
   status: ServiceStatus;

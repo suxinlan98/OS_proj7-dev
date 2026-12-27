@@ -49,7 +49,7 @@ function formatElfTooltip(elf: KernelArchElfMetrics, baselineCommit: string): st
     `.text ${elf.textBytes.toLocaleString('en-US')} B (${formatKib(elf.textBytes)})`,
   ];
   if (elf.rodataBytes !== null) {
-    parts.push(`.rodata ${formatKib(elf.rodataBytes)} (含 initramfs)`);
+    parts.push(`.rodata ${formatKib(elf.rodataBytes)} (仅嵌 PID 1 init，9 服务 CPIO 已迁入用户态)`);
   }
   if (elf.dataBytes !== null) {
     parts.push(`.data ${elf.dataBytes.toLocaleString('en-US')} B`);
@@ -92,7 +92,7 @@ export function BenchmarkView({
   const allViolations = builtElfs.flatMap((e) =>
     e.symbolGate.violations.map((v) => `${e.arch === 'riscv' ? 'RV64' : 'LA64'}:${v.symbol} (${v.category})`)
   );
-  const totalRules = rvElf?.symbolGate.rulesTotal ?? 8;
+  const totalRules = rvElf?.symbolGate.rulesTotal ?? 9;
   const gateCheckedAll =
     builtElfs.length > 0 && builtElfs.every((e) => e.symbolGate.rulesChecked === e.symbolGate.rulesTotal);
 
@@ -108,7 +108,7 @@ export function BenchmarkView({
       : !gateCheckedAll
         ? '已检测到内核 ELF，但缺少 .symtab 符号表（可能已被 strip），无法完成符号门禁扫描'
         : allViolations.length === 0
-          ? `实时解析 ELF .symtab / .strtab，8/8 类禁用符号（ext2 / fat32 / VFS / xv6fs / bcache / WAL / virtio / UART-console）均 0 残留：` +
+          ? `实时解析 ELF .symtab / .strtab，${totalRules}/${totalRules} 类禁用符号（ext2 / fat32 / VFS / xv6fs / bcache / WAL / virtio / UART-console / procd-CPIO-ipc_kcall）均 0 残留：` +
             builtElfs
               .map(
                 (e) =>

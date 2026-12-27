@@ -42,7 +42,11 @@ const EIPC_NAMES: Record<number, string> = {
 };
 
 function fmtRc(rc: number, op?: string): string {
-  if (op && op.startsWith('proc_set_tier') && rc === -1) {
+  if (
+    op &&
+    (op.startsWith('proc_set_tier') || op.startsWith('proc_fork_cfg')) &&
+    rc === -1
+  ) {
     return '-1 (DENIED)';
   }
   const name = EIPC_NAMES[rc];
@@ -160,6 +164,7 @@ function buildSwimlaneSpec(
       const sib = findActor(actors, 'sib');
       const leaf = findActor(actors, 'leaf');
       const c1 = findCheck(checks, 'svc_tier_deny');
+      const c2 = findCheck(checks, 'tier_monotonic_deny');
       const c3 = findCheck(checks, 'down_call');
       const c4 = findCheck(checks, 'up_call_topo');
       const c5 = findCheck(checks, 'lateral_self_topo');
@@ -172,7 +177,7 @@ function buildSwimlaneSpec(
           },
           {
             title: 'Kernel EIPC_TOPO',
-            sub: 'caller_tier >= recv_tier',
+            sub: 'FROZEN 升层 · 单向截断',
           },
           {
             title: 'Leaf(30) / Sib(20)',
@@ -183,8 +188,11 @@ function buildSwimlaneSpec(
           {
             from: 0,
             to: 1,
-            label: '越权申请服务层 set_tier(110)',
-            badge: c1 ? `✕ rc=${c1.rc} (限 1..99)` : '✕ -1 (DENIED)',
+            label: '越权申请服务层 & 降层装配 (20→15)',
+            badge:
+              c1 && c2
+                ? `✕ rc=${c1.rc} / ${c2.rc} (限单调升层)`
+                : '✕ -1 (DENIED)',
             tone: 'blocked',
           },
           {
@@ -307,11 +315,11 @@ function buildSwimlaneSpec(
           },
           {
             title: 'Kernel AsyncPool',
-            sub: '静态 128 槽 · 零 kalloc',
+            sub: '动态 kpool · IPC_TAG_ASYNC',
           },
           {
             title: 'Worker Service',
-            sub: worker ? `PID #${worker.pid} · pause(1)` : '慢 I/O 模拟服务',
+            sub: worker ? `PID #${worker.pid} · timerd(1t)` : '慢 I/O 模拟服务',
           },
         ],
         steps: [
@@ -332,14 +340,14 @@ function buildSwimlaneSpec(
           {
             from: 1,
             to: 2,
-            label: '收齐 6 笔共享 1 次 pause(1)',
+            label: '收齐 6 笔共享 1 次 timerd pause(1)',
             badge: '消除队头阻塞',
             tone: 'ok',
           },
           {
             from: 2,
             to: 0,
-            label: '逆序回包 → IPC_NOTIFY_ASYNC + ipc_areap 收割',
+            label: '逆序回包 → IPC_TAG_ASYNC + ipc_areap 收割',
             badge: mAsync
               ? `${mAsync.wallMs} ms · ${mAsync.ticks}t · [${mAsync.extra?.order ?? '5..0'}]`
               : '~1t · 乱序 [5,4,3,2,1,0]',
@@ -704,7 +712,7 @@ export function IpcLabView({
   const ready = Boolean(snapshot?.ready);
   const profile = ARCH_PROFILES[arch];
   const fusedCoreServices = (
-    ['vfsd', 'xv6fsd', 'virtio_diskd', 'consoled', 'uartd'] as const
+    ['procd', 'timerd', 'vfsd', 'xv6fsd', 'virtio_diskd', 'consoled', 'uartd'] as const
   ).filter((s) => snapshot?.services[s]?.status === 'fused');
   const coreBlocked = fusedCoreServices.length > 0;
 

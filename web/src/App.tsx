@@ -262,7 +262,12 @@ export function App() {
                 `${msg.service} 触发崩溃循环熔断，监管端点已关闭`
               );
             } else if (msg.event === 'protected') {
-              showToast('info', '内核 kkill() 显式拒绝终止 PID 1 (/boot/init)');
+              showToast(
+                'info',
+                msg.service === 'procd'
+                  ? `内核 kkill() 显式拒绝终止用户态 TCB procd (PID ${msg.oldPid ?? '?'})`
+                  : '内核 kkill() 显式拒绝终止 PID 1 (init)'
+              );
             }
             break;
           case 'avalanche_event':
@@ -423,7 +428,7 @@ export function App() {
   const handleAvalanche = async () => {
     setAvalancheRunning(true);
     try {
-      showToast('warn', '正在一条命令同时强杀全部 7 个用户态服务（仅留内核与 PID 1 init）...');
+      showToast('warn', '正在一条命令同时强杀全部 8 个可重启用户态服务（仅留内核、PID 1 init 与 procd TCB）...');
       const { result } = await consoleApi.avalancheKillAll();
       showToast(
         result.recoveredCount === result.killedCount ? 'success' : 'warn',
@@ -863,7 +868,7 @@ export function App() {
                   <strong>无 .symtab</strong>
                 ) : (
                   <>
-                    FS/驱动{' '}
+                    禁用符号{' '}
                     <strong className={archViolations > 0 ? 'tcb-violation' : undefined}>
                       {archViolations}
                     </strong>{' '}
