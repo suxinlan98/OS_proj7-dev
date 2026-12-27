@@ -533,6 +533,54 @@ function makeConsoleRelayHops(): PulseHop[] {
   ];
 }
 
+function makePsRelayHops(svcOnly: boolean): PulseHop[] {
+  const hops: PulseHop[] = [
+    {
+      edge: 'sh-init',
+      direction: 'down',
+      kind: 'sync',
+      fromNode: 'sh',
+      toNode: 'init',
+      protocol: 'srv_abi · SRV_OP_LIST',
+      isolation: 'CAP_SRVD · SRV_BADGE_QUERY 只读目录',
+    },
+    {
+      edge: 'sh-init',
+      direction: 'up',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'init',
+      toNode: 'sh',
+      protocol: 'ipc_reply · 10 核心服务权威列表',
+      isolation: '用户进程不可伪造服务目录',
+    },
+  ];
+  if (!svcOnly) {
+    hops.push(
+      {
+        edge: 'sh-procd',
+        direction: 'down',
+        kind: 'sync',
+        fromNode: 'sh',
+        toNode: 'procd',
+        protocol: 'pm_abi · PM_OP_PROCLIST',
+        isolation: 'CAP_PROCD · Tier 0→105 用户进程表',
+      },
+      {
+        edge: 'sh-procd',
+        direction: 'up',
+        reversePath: true,
+        kind: 'sync',
+        fromNode: 'procd',
+        toNode: 'sh',
+        protocol: 'ipc_reply · 合并 PID 升序输出',
+        isolation: 'procd 仅托管 POSIX 用户进程树',
+      }
+    );
+  }
+  return hops;
+}
+
 function makeProcRelayHops(): PulseHop[] {
   return [
     {
@@ -541,7 +589,7 @@ function makeProcRelayHops(): PulseHop[] {
       kind: 'sync',
       fromNode: 'sh',
       toNode: 'procd',
-      protocol: 'pm_abi · PM_OP_PROCLIST / FORK',
+      protocol: 'pm_abi · PM_OP_FORK / EXEC',
       isolation: 'CAP_PROCD · Tier 0→105 用户态 TCB',
     },
     {
@@ -570,7 +618,7 @@ function makeProcRelayHops(): PulseHop[] {
       kind: 'sync',
       fromNode: 'procd',
       toNode: 'sh',
-      protocol: 'ipc_reply · 进程目录/状态返回',
+      protocol: 'ipc_reply · FROZEN 装配 / ELF 提交完成',
       isolation: '用户态进程树管理闭环',
     },
   ];
@@ -624,12 +672,13 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
   const lower = command.trim();
   if (!lower) return pulses;
 
+  const touchesPs = lower === 'ps' || lower.startsWith('ps ');
+  const psSvcOnly = /^ps\s+-s(?:\s|$)/.test(lower);
   const touchesProc =
-    lower === 'ps' ||
-    lower.startsWith('ps ') ||
-    lower.startsWith('forktest') ||
-    lower.startsWith('cowtest') ||
-    lower.startsWith('envtest');
+    !touchesPs &&
+    (lower.startsWith('forktest') ||
+      lower.startsWith('cowtest') ||
+      lower.startsWith('envtest'));
   const touchesTimer = lower.startsWith('sleep ') || lower.includes('timerd');
   const touchesExt2 =
     lower.includes('/mnt') || lower.includes('ext2') || lower.includes('fscktest');
@@ -638,6 +687,7 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
   const touchesRoot =
     !touchesExt2 &&
     !touchesFat &&
+    !touchesPs &&
     !touchesProc &&
     !touchesTimer &&
     (lower.startsWith('ls') ||
@@ -648,11 +698,20 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
       lower.startsWith('ipctest') ||
       lower.includes('vfsbench /'));
 
+  if (touchesPs) {
+    pulses.push({
+      edges: psSvcOnly ? ['sh-init'] : ['sh-init', 'sh-procd'],
+      kind: 'sync',
+      label: psSvcOnly ? 'srv_abi (ps -s)' : 'srv_abi + pm_abi (ps)',
+      command: lower,
+      hops: makePsRelayHops(psSvcOnly),
+    });
+  }
   if (touchesProc) {
     pulses.push({
       edges: ['sh-procd', 'procd-vfsd'],
       kind: 'sync',
-      label: 'pm_abi / ps',
+      label: 'pm_abi / fork-exec',
       command: lower,
       hops: makeProcRelayHops(),
     });

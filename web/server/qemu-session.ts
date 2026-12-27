@@ -1202,7 +1202,7 @@ export class QemuSession extends EventEmitter {
       if (this.services[service].status === 'fused') {
         this.markServiceFused(
           service,
-          `init: ${service} crash loop detected, endpoint closed (confirmed via procdump)`,
+          `init: ${service} crash loop detected, endpoint closed (confirmed via ps)`,
           oldPid
         );
         return true;

@@ -230,14 +230,35 @@ describe('telemetry-parser', () => {
       toNode: 'vfsd',
     });
 
-    // Verify new procd (Tier 105) and timerd (Tier 135) command relays
+    // Verify ps (srvd + procd), ps -s (srvd only), forktest (procd -> vfsd), and timerd relays
     const psPulses = inferCommandPulses('ps');
+    expect(psPulses[0].hops.length).toBe(4);
     expect(psPulses[0].hops[0]).toMatchObject({
+      edge: 'sh-init',
+      fromNode: 'sh',
+      toNode: 'init',
+    });
+    expect(psPulses[0].hops[2]).toMatchObject({
       edge: 'sh-procd',
       fromNode: 'sh',
       toNode: 'procd',
     });
-    expect(psPulses[0].hops[1]).toMatchObject({
+
+    const psSvcPulses = inferCommandPulses('ps -s');
+    expect(psSvcPulses[0].hops.length).toBe(2);
+    expect(psSvcPulses[0].hops[0]).toMatchObject({
+      edge: 'sh-init',
+      fromNode: 'sh',
+      toNode: 'init',
+    });
+
+    const forkPulses = inferCommandPulses('forktest');
+    expect(forkPulses[0].hops[0]).toMatchObject({
+      edge: 'sh-procd',
+      fromNode: 'sh',
+      toNode: 'procd',
+    });
+    expect(forkPulses[0].hops[1]).toMatchObject({
       edge: 'procd-vfsd',
       fromNode: 'procd',
       toNode: 'vfsd',
@@ -256,7 +277,16 @@ describe('telemetry-parser', () => {
     });
 
     // Verify hop-to-hop topological continuity (every hop[i].toNode === hop[i+1].fromNode)
-    for (const cmd of ['ls /mnt', 'cat /fat/a.txt', 'ls /', 'echo hello', 'ps', 'sleep 1']) {
+    for (const cmd of [
+      'ls /mnt',
+      'cat /fat/a.txt',
+      'ls /',
+      'echo hello',
+      'ps',
+      'ps -s',
+      'forktest',
+      'sleep 1',
+    ]) {
       const hops = inferCommandPulses(cmd)[0].hops;
       for (let i = 0; i + 1 < hops.length; i++) {
         expect(hops[i].toNode, `${cmd} hop ${i}->${i + 1}`).toBe(hops[i + 1].fromNode);
