@@ -58,6 +58,7 @@ date: 2026 年 12 月
 - [附录 D：关键模块源码索引](#附录-d关键模块源码索引)
 - [附录 E：测试模块与覆盖范围索引](#附录-e测试模块与覆盖范围索引)
 - [附录 F：术语表](#附录-f术语表)
+- [附录 G：开源协议与第三方来源说明](#附录-g开源协议与第三方来源说明)
 
 # 一、研究背景与目标
 
@@ -852,6 +853,7 @@ FREE → PREPARING → QUEUED / IN_SERVICE → COMPLETING → COMPLETED → FREE
 | `fscktest` | ext2 / FAT32 洁净检查、已挂载拒绝、脏位自愈与崩溃孤儿回收 |
 | `dvmmaptest` / `pmemtest` | 普通用户进程非法调用 `dev_map`/`dev_ctl`/`devinfo`/`pmem_alloc` 权限拒绝与固定页边界 |
 | `ipcdemo` | 5 项实机机制实验：`badge`、`topo`、`grant`、`async` 与直连 IPC vs VFS Pipe 对比 |
+| `microbench` | 5 维量化微基准：核心 IPC/Grant/`AsyncCall`、全服务 MTTR、块大小与 `dcache`、COW `fork`/`exec`、1–4 核 SMP 扩展 |
 
 本索引用于说明测试程序的功能覆盖范围；具体执行环境、源码版本和运行结果以相应测试记录为准。
 
@@ -876,6 +878,15 @@ FREE → PREPARING → QUEUED / IN_SERVICE → COMPLETING → COMPLETED → FREE
 | MMIO | Memory-Mapped I/O，内存映射 I/O |
 | PMEM | 项目中用于设备访问和 DMA 的固定内存管理机制 |
 | Tier | 用于约束服务同步通信关系的层级信息 |
+
+# 附录 G：开源协议与第三方来源说明
+
+本项目严格遵守开源协议规范，逐文件来源及许可证声明同步维护于仓库 [`NOTICE`](../../NOTICE) 与 [`docs/compliance.md`](../compliance.md)：
+
+- **上游基线（MIT License）**：原始 MIT `xv6-riscv rev5` 内核与基础用户态源码保留 MIT 协议（见 [`src/LICENSE`](../../src/LICENSE)）。
+- **扩展基线与本队自研实现（BSD-2-Clause License）**：2026 北航扩展版基线（`xv6-vfs-hal`）及本队（`OS_proj7-dev`）新增的全部微内核机制、9 个用户态常驻服务、双架构 HAL 改造、自动化测试框架与 Web 控制台均采用 BSD-2-Clause 协议（见 [`LICENSE`](../../LICENSE)），并参考 `xv6-loongarch-exp` 完成 LoongArch64 初始移植。
+- **独立第三方测试套件（GPL-3.0-only）**：赛题官方扩展 VFS 测例源自 `yanjun-wen/xv6-extend-vfs`（独立用户态测试源码，见 [`LICENSES/GPL-3.0-only.txt`](../../LICENSES/GPL-3.0-only.txt) 与 [`tests/VFS_TESTS_PIN.txt`](../../tests/VFS_TESTS_PIN.txt)），未混入内核或核心用户态服务。
+- **自撰文档与图示（CC-BY-SA 4.0）**：本设计方案正文、开发日志、基准报告与自绘机制/性能图示采用 CC-BY-SA 4.0 协议。
 
 ---
 

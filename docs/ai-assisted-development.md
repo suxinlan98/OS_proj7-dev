@@ -10,12 +10,15 @@
 
 团队在 [`docs/AI_prompts/`](AI_prompts/README.md) 中集中维护开发过程中的关键 Prompt 记录，按架构设计、缺陷排查、文档整理、Web 控制台、构建系统与 Agent 规范六个主题分类归档。当前纳入归档的关键记录分布如下：
 
-| 工具 | 关键归档记录数 |
-| :--- | ---: |
-| Antigravity / Antigravity CLI | 41 |
-| Claude Code | 5 |
-| Codex 桌面应用 | 1 |
-| **合计** | **47** |
+| 工具名称 | 版本跨度（随官方持续更新至最新） | 主要使用模型 | 活跃周期 | 关键归档数 |
+| :--- | :--- | :--- | :---: | ---: |
+| **Antigravity CLI（`agy`）** | `v1.5.16 → v1.6.4` | Gemini 4 / Gemini Neon（High / XHigh）、Gemini Carbon、Gemini Helium、Gemini Hydrogen | 2026-11-24 ~ 2026-12-27 | 35 |
+| **Antigravity 桌面应用** | `v2.4x`（滚动更新至 `v2.43`） | Gemini Carbon（Medium）、Gemini Helium（High）、Gemini Neon（XHigh） | 2026-12-23 ~ 2026-12-25 | 6 |
+| **Claude Code（`claude`）** | `v2.1.336 – v2.1.346` | DeepSeek Flash / `deepseek-v4-flash`（经自定义 API 端点） | 2026-12-06 ~ 2026-12-12 | 5 |
+| **Codex 桌面应用（OpenAI Codex）** | 2026-11 当期最新版（同期 CLI `v0.171.x`） | GPT-6 系列（会话标识） | 2026-11-24 | 1 |
+| **合计** | — | — | 2026-11-24 ~ 2026-12-27 | **47** |
+
+> 说明：团队成员在日常开发中均保持各 AI 工具自动或手动跟随官方最新稳定版本，因此无需在单份 Prompt 归档头部逐条考据小版本号，统一在上表集中记录工具版本跨度与模型配置。
 
 按主题分类分布：`architecture/`（23 份）、`web-console/`（9 份）、`debugging/`（6 份）、`documentation/`（5 份）、`agent-setup/`（2 份）、`build/`（2 份）。
 
