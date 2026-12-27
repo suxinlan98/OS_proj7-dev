@@ -11,6 +11,7 @@
 //   microbench fs              - block-size sweep (512B/4K/16K), dcache stat, meta, 3-FS conc
 //   microbench proc            - empty fork+exit, 4MiB COW fork, fork+exec
 //   microbench smp             - 4-pair parallel IPC + 3-FS concurrent I/O (run across CPUS=1..4)
+//   microbench tax             - 0..3-hop isolation tax ladder, hot-cache read sweep, cold 1K/16K read
 
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
@@ -35,6 +36,12 @@
 #define BENCH_FORK_EXEC_N     50
 #define BENCH_SMP_IPC_W        4
 #define BENCH_SMP_IPC_N     5000
+#define TAX_FSTAT_VFS_N     5000
+#define TAX_DUPCLOSE_N      5000
+#define TAX_FSTAT_FS_N      3000
+#define TAX_OPENCLOSE_N     1000
+#define TAX_HOT_BYTES      (48 * 1024)
+#define TAX_COLD_BYTES     (192 * 1024)
 
 #define MAX_GRANT_BYTES    65536
 #define MAX_FS_BS          16384
@@ -1377,6 +1384,156 @@ run_smp_suite(void)
   return fail;
 }
 
+// =========================================================================
+// Suite 6: Microkernel Isolation Tax Ladder & Controlled Cache/Disk Sweep
+// =========================================================================
+
+static int
+bench_tax_vfs_fstat(void)
+{
+  struct stat st;
+  int ok = (fstat(1, &st) == 0);
+  mb_start("tax_1hop_vfs_fstat", TAX_FSTAT_VFS_N, (int)sizeof(st));
+  int t0 = uptime();
+  for(int i = 0; ok && i < TAX_FSTAT_VFS_N; i++){
+    if(fstat(1, &st) < 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("tax_1hop_vfs_fstat", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_tax_dupclose(void)
+{
+  int ok = 1;
+  mb_start("tax_1hop_dupclose", TAX_DUPCLOSE_N, 0);
+  int t0 = uptime();
+  for(int i = 0; i < TAX_DUPCLOSE_N; i++){
+    int fd = dup(1);
+    if(fd < 0 || close(fd) < 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("tax_1hop_dupclose", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_tax_fs_fstat(const char *path)
+{
+  int fd = open(path, O_RDONLY);
+  if(fd < 0)
+    return 1;
+  struct stat st;
+  int ok = (fstat(fd, &st) == 0 && st.size == TAX_HOT_BYTES);
+  mb_start("tax_2hop_fs_fstat", TAX_FSTAT_FS_N, (int)sizeof(st));
+  int t0 = uptime();
+  for(int i = 0; ok && i < TAX_FSTAT_FS_N; i++){
+    if(fstat(fd, &st) < 0 || st.size != TAX_HOT_BYTES){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("tax_2hop_fs_fstat", ok, dt);
+  close(fd);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_tax_openclose(const char *path)
+{
+  // Warm dcache/bcache once before timing.
+  int wfd = open(path, O_RDONLY);
+  if(wfd < 0)
+    return 1;
+  close(wfd);
+
+  int ok = 1;
+  mb_start("tax_openclose", TAX_OPENCLOSE_N, 0);
+  int t0 = uptime();
+  for(int i = 0; i < TAX_OPENCLOSE_N; i++){
+    int fd = open(path, O_RDONLY);
+    if(fd < 0 || close(fd) < 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("tax_openclose", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_tax_read_sweep(const char *tag, const char *path, int total, int bs, int passes)
+{
+  int ok = 1;
+  mb_start(tag, passes, total);
+  int t0 = uptime();
+  for(int i = 0; i < passes; i++){
+    if(fs_rw_pass(path, total, bs, 0) < 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end(tag, ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+run_tax_suite(void)
+{
+  int fail = 0;
+
+  // 0-hop & 1-hop baseline primitives
+  fail |= bench_syscall_getpid();
+  fail |= bench_ipc_rtt();
+  fail |= bench_tax_vfs_fstat();
+  fail |= bench_tax_dupclose();
+  fail |= bench_pipe_rtt();
+
+  // Prepare 48 KiB hot-cached file (50 blocks < 62 NBUF in macro & 128 in micro)
+  memset(g_fs_wbuf, 'M', MAX_FS_BS);
+  if(fs_rw_pass("/tx_hot.dat", TAX_HOT_BYTES, MAX_FS_BS, 1) < 0)
+    return 1;
+  if(fs_rw_pass("/tx_hot.dat", TAX_HOT_BYTES, 4096, 0) < 0){
+    unlink("/tx_hot.dat");
+    return 1;
+  }
+
+  // 2-hop FS metadata & 1-hop cached open+close
+  fail |= bench_tax_fs_fstat("/tx_hot.dat");
+  fail |= bench_tax_openclose("/tx_hot.dat");
+  fail |= bench_fs_stat_hot("tax_2hop_stat_hit", "/txd1", "/txd1/txd2", "/txd1/txd2/f.dat");
+
+  // Re-warm 48 KiB file after stat_hot touched /txd1 blocks, then run 100% bcache-hit sweep
+  if(fs_rw_pass("/tx_hot.dat", TAX_HOT_BYTES, 4096, 0) < 0)
+    fail = 1;
+  fail |= bench_tax_read_sweep("tax_hot_r_64B",  "/tx_hot.dat", TAX_HOT_BYTES,    64,   4);
+  fail |= bench_tax_read_sweep("tax_hot_r_512B", "/tx_hot.dat", TAX_HOT_BYTES,   512,  16);
+  fail |= bench_tax_read_sweep("tax_hot_r_4K",   "/tx_hot.dat", TAX_HOT_BYTES,  4096,  64);
+  fail |= bench_tax_read_sweep("tax_hot_r_16K",  "/tx_hot.dat", TAX_HOT_BYTES, 16384, 128);
+  unlink("/tx_hot.dat");
+
+  // 3-hop cold disk read: 192 KiB file (> 62 & > 128 NBUF -> 0% cache hit on sequential pass).
+  // 1 KiB chunk disables xv6fsd lookahead prefetch (pure 3-hop single-block disk I/O);
+  // 16 KiB chunk amortizes IPC 16x and exercises xv6fsd async lookahead prefetch.
+  if(fs_rw_pass("/tx_cold.dat", TAX_COLD_BYTES, MAX_FS_BS, 1) < 0)
+    return 1;
+  fail |= bench_tax_read_sweep("tax_cold_r_1K",  "/tx_cold.dat", TAX_COLD_BYTES,  1024, 2);
+  fail |= bench_tax_read_sweep("tax_cold_r_16K", "/tx_cold.dat", TAX_COLD_BYTES, 16384, 2);
+  unlink("/tx_cold.dat");
+
+  return fail;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1398,8 +1555,10 @@ main(int argc, char *argv[])
     fail |= run_proc_suite();
   } else if(strcmp(mode, "smp") == 0){
     fail |= run_smp_suite();
+  } else if(strcmp(mode, "tax") == 0){
+    fail |= run_tax_suite();
   } else {
-    printf("usage: microbench [ipc|mttr|mttr_avalanche|fs|proc|smp|noop]\n");
+    printf("usage: microbench [ipc|mttr|mttr_avalanche|fs|proc|smp|tax|noop]\n");
     exit(1);
   }
 

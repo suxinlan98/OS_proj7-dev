@@ -36,3 +36,37 @@ microbench_fs,RV64,3-FS concurrent W+R,0.25,6.19,24.8x,MiB/s,MEASURED_3_MEDIAN,d
 microbench_fs,LA64,3-FS concurrent W+R,0.34,11.80,34.8x,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
 microbench_smp,RV64,4-pair IPC 1->4 CPUs,24.4,57.2,2.34x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
 microbench_smp,LA64,4-pair IPC 1->4 CPUs,39.5,124.4,3.15x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,0-hop getpid calibration,7.56,7.06,0.93x_vs_ctrl,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,0-hop getpid calibration,4.95,4.47,0.90x_vs_ctrl,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,cold boot (+9 services),101.6,124.4,1.22x_tax,ms,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,cold boot (+9 services),84.1,114.8,1.36x_tax,ms,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,1-hop vfsd fstat(console),18.85,59.99,3.18x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,1-hop vfsd fstat(console),9.87,35.56,3.60x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,1-hop vfsd dup+close,21.52,82.40,3.83x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,1-hop vfsd dup+close,11.67,48.92,4.19x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,POSIX pipe RTT 136B,63.32,232.34,3.67x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,POSIX pipe RTT 136B,33.21,139.27,4.19x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,2-hop fstat(file),19.02,164.66,8.66x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,2-hop fstat(file),10.60,96.89,9.14x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,hot-cache read 64B (0 disk),1.87,0.31,5.95x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,hot-cache read 64B (0 disk),3.93,0.54,7.21x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,hot-cache read 512B (0 disk),13.03,2.52,5.17x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,hot-cache read 512B (0 disk),28.05,4.32,6.49x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,hot-cache read 4KiB (0 disk),40.19,14.41,2.79x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,hot-cache read 4KiB (0 disk),93.17,24.11,3.86x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,hot-cache read 16KiB (0 disk),48.19,28.41,1.70x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,hot-cache read 16KiB (0 disk),117.97,48.09,2.45x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,3-hop cold read 1KiB (0 prefetch),9.13,2.07,4.41x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,3-hop cold read 1KiB (0 prefetch),4.25,4.16,1.02x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,3-hop cold read 16KiB (+prefetch),14.40,7.09,2.03x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,3-hop cold read 16KiB (+prefetch),28.16,13.68,2.06x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,empty fork+exit (procd),0.11,0.45,4.08x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,empty fork+exit (procd),0.07,0.27,3.69x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,4MiB COW fork (procd),0.23,0.57,2.47x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,4MiB COW fork (procd),0.15,0.36,2.33x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,fork+exec noop (streaming ELF),0.79,3.83,4.82x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,fork+exec noop (streaming ELF),0.50,2.34,4.68x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,xv6fs/ext2/FAT32 vfsbench 512B,0.65/0.82/1.20,1.49/2.06/2.34,2.29x/2.51x/1.95x_tax,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,xv6fs/ext2/FAT32 vfsbench 512B,0.35/0.52/0.71,0.83/1.17/1.32,2.37x/2.25x/1.86x_tax,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,RV64,usertests -q vs macro-ctrl,19.94,8.83,2.26x_faster_batch_dcache,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+macro_ctrl_tax,LA64,usertests -q vs macro-ctrl,18.65,8.92,2.09x_faster_batch_dcache,seconds,MEASURED_2_MEDIAN,docs/benchmark.md

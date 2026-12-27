@@ -65,7 +65,7 @@
 
 **Web 控制台与 Docker 集成（PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)、[#100](https://github.com/suxinlan98/OS_proj7-dev/pull/100)）。** 新增并持续演进 `web/` 宿主机演示控制台（运行在宿主机侧，独立于 Guest 内核与常驻服务），提供基于真实 QEMU PTY 的双架构交互终端、12 节点（含 9 核心服务）实时拓扑与三卷浏览、8 步交互式图文导览、1–8 核实时 SMP 核数切换、磁盘 ELF 9/9 符号门禁与 LOC 实读、`/ipcdemo` 机制实验与一键全 8 服务雪崩自愈，配套 `make web` 与 Docker 开发镜像。
 
-**系统设计方案与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93) 及收口同步）。** 输出 `docs/design/design-proposal.md` 与对应 Word 版（`design-proposal.docx`）、10 幅系统机制示意图、5 幅双架构性能与体量对比图及原始数据表，并随 9 服务架构同步最新实测数据（2026-12-27 提交 `d1df3cb` vs 宏内核基线 `c4efc2f`），同时完成答辩 PPT 与全套文档体系整理。
+**系统设计方案与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93) 及收口同步）。** 输出 `docs/design/design-proposal.md` 与对应 Word 版（`design-proposal.docx`）、10 幅系统机制示意图、10 幅双架构性能/体量/公平隔离税对比图及原始数据表，建立 `macro-raw`（`c4efc2f`）/ 公平对齐宏内核 `macro-ctrl` / 当前 9 服务微内核三路对照基准，同时完成答辩 PPT 与全套文档体系整理。
 
 **9 服务微内核收口与内核纯机制化（PR [#96](https://github.com/suxinlan98/OS_proj7-dev/pull/96)–[#109](https://github.com/suxinlan98/OS_proj7-dev/pull/109)）。** 将进程管理与流式 ELF64 装载迁入用户态 `procd`（Tier 105），将 9 个服务打包为 `services.cpio` 嵌入 `init` 用户态镜像并移除内核 `initramfs` 与 `exec.c`；引入 `struct proc_priv` 64 位 `syscall_mask` 入口门控、4 KiB 页分块动态 `kpool` 与 96 B 定型消息信封 `struct ipc_msg`（`IPC_MSG_REQUEST` / `IPC_MSG_NOTIFY` / `IPC_MSG_ASYNC`）；将定时器多路复用迁入叶子服务 `timerd`（Tier 135）并使 `init` 彻底事件驱动；为块驱动引入 64 位逻辑切片 `BLK_SLICE_BADGE`，在 VFS 中统一根/非根卷异步事务恢复并落地 `ETXTBSY` 互斥，将 Console 收发完全解耦为自顶向下 `AsyncCall` + 分层通知，并用零物理地址暴露的逻辑 `(dev_id, region)` `dev_map`/`dev_ctl` 与 `la_pci_init` 取代旧物理 `dvmmap`。通过 `check_repo.py` 全部 9/9 类内核 ELF 禁用符号强门禁。
 
@@ -146,7 +146,7 @@
 | 测试来源 | 版本与环境 | 结果 |
 |---|---|---|
 | 全量并发回归 `make verify-all` | 提交 `d1df3cb`（2026-12-27）；RISC-V64 & LoongArch64，QEMU 11.1.4，`-smp 3`，6 路并发 | **28/28 套件全部 PASS**（总壁钟 133.8 s，含双架构 `microkernel` 19 项 `ipctest` + `svcrecovertest` `[8c]` 4 波次 6 服务雪崩 + `fsck` + `crash` 及 `check_repo.py` 9/9 ELF 符号门禁全绿） |
-| 双架构量化性能基准 | 提交 `d1df3cb`（2026-12-27）；i7-13700HX / QEMU 11.1.4，`-smp 3`，独立镜像顺序多轮采样中位数 | 相对宏内核基线 `c4efc2f`：冷启动 **2.0×–2.8×**，三类文件系统 `vfsbench` 与 `usertests -q` 提速 **2.7×–6.3×**；`/ipcdemo` 双架构 `SUMMARY mode=all ok=1`（详见 [`docs/benchmark.md`](benchmark.md)） |
+| 双架构量化性能基准 | 2026-12-27；i7-13700HX / QEMU 11.1.4，`-smp 3`，独立镜像顺序 3 轮采样中位数（三路控制变量对照） | 在对齐 ASID/COW/64 位拷贝/无锁调度/2K 管道的 `macro-ctrl` 公平对照下（`getpid` ≈ 1.0× 校准），如实测得 512 B `vfsbench` 隔离税 `1.86×–2.51×`、`procd` `2.3×–4.8×`、16 KiB 热缓存读收敛至 `1.70×/2.45×`；叠加系统级批写与 `dcache` 优化后相对起点 `c4efc2f` 端到端净提速 **2.7×–6.3×**；`/ipcdemo` 双架构 `SUMMARY mode=all ok=1`（详见 [`docs/benchmark.md`](benchmark.md)） |
 | 历史里程碑 CI Run [51485433854](https://github.com/suxinlan98/OS_proj7-dev/actions/runs/51485433854) | 提交 `0346778`（2026-12-24）；RISC-V64 与 LoongArch64；含双架构 Baseline Quick 及各 12 项 VFS/SMP 套件 | 6/6 jobs 通过 |
 | 历史本地 QEMU 验证 | 提交 `0346778`（2026-12-24）；RISC-V64，`-smp 1` | `constest`、`svcrecovertest`、`vfsinflight` 全部 PASS |
 
