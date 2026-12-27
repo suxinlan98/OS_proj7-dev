@@ -1,6 +1,6 @@
 # HN-xv6 双架构微内核 Web 控制台设计方案
 
-本文档定义面向赛题 Demo 展示与交互式验收的 **HN-xv6 微内核实机 Web 控制台** 完整工程设计方案，涵盖评审维度映射、博朗工业仪表视觉与四视图详细规格、10 进程（`init` + 9 服务）交互式故障与熔断实验矩阵、自控节奏的交互式图文配图导览机制，以及基于仓库真实源码约束的零内核污染前后端实现架构。
+本文档定义面向赛题 Demo 展示与交互式验收的 **HN-xv6 微内核实机 Web 控制台** 完整工程设计方案，涵盖评审维度映射、界面布局与四视图详细规格、10 进程（`init` + 9 服务）交互式故障与熔断实验矩阵、自控节奏的交互式图文导览机制，以及宿主机侧前后端实现架构。
 
 ![HN-xv6 Web 控制台定稿概念图](assets/web-console-concept.png)
 
@@ -15,15 +15,15 @@
 | **`01 分层拓扑与 IPC 自愈` + `</> 查看源码`** | Demo 质量 · 设计精巧度 · 运行稳定性 | 一眼看清 12 节点多级用户态 DAG（`sh` / `init` + `procd` / `vfsd` + 3×FS / `consoled` + `virtio_diskd` / `uartd` / `timerd` + Kernel TCB）、用户/内核特权边界、`EIPC_TOPO` 单向截断、同步 IPC 与 `CAP_N` 异步通知；任意点击 10 个核心进程实机 `kill` 验证自愈/防杀（`init` + `procd`）/熔断，并直链真实 `src/` 源码 |
 | **`02 三卷文件系统`（实机命令 1:1 映射）** | 功能完成度 · 运行稳定性 | 同时操作 `xv6fs`（`/`）、`ext2`（`/mnt`）、`FAT32`（`/fat`，含 LFN），验证跨卷复制、在线强杀单卷服务时其余卷零中断、异步事务重挂与离线 `fsck` 一致性检查 |
 | **`03 双架构性能与不变量验真`** | 设计精巧度 · 功能完成度 · 运行稳定性 | 实时解析磁盘 `build/{riscv,loongarch}/kernel/kernel` ELF `.text`/`.symtab` 9/9 门禁与 `src/kernel/**/*.{c,S}` 源码 LOC 对照宏内核基线（`c4efc2f`），同屏对比双架构端到端 **2.7×–6.3×** 提速，并支持实机跑 `vfsbench` 及 4 项核心不变量测试（`ipctest` 19 项 / `svcrecovertest` 全 8 服务 / `fscktest` / `dvmmaptest+pmemtest`） |
-| **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 零内核修改、零新增 syscall，通过轻量用户态程序 `ipcdemo`（基于 `proc_fork_cfg`、`proclist`、`timerd` 与 `IPC_MSG_ASYNC`）实机演示 Badge 防伪造、`EIPC_TOPO` 单调升层与死锁截断、零拷贝 Grant 越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
-| **`MOD.B // LIVE QEMU PTY` + 交互式图文导览** | Demo 质量 · 现场答辩效率 | 100% 真实 QEMU 伪终端输出杜绝“假动画”质疑；8 步自控节奏交互引导框配合通俗中文讲解、定制 SVG 原理配图、一键实机演示与源码直达，零语音打扰、零节奏强推，随时无缝自由探索 |
+| **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 独立轻量用户态程序 `ipcdemo`（基于 `proc_fork_cfg`、`proclist`、`timerd` 与 `IPC_MSG_ASYNC`）实机演示 Badge 防伪造、`EIPC_TOPO` 单调升层与死锁截断、受控内存授权越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
+| **`MOD.B // LIVE QEMU PTY` + 交互式图文导览** | Demo 质量 · 现场答辩效率 | 由真实 QEMU 伪终端实时驱动；8 步自控节奏交互引导框配合简洁中文讲解、定制 SVG 原理配图、一键实机演示与源码直达，随时可无缝切入自由探索 |
 
 ---
 
 ## 二、总体视觉与四视图完整规格
 
-### 1. 视觉与空间约束（Braun Instrument 定稿）
-- **美学与直观平衡**：采用博朗工业精密仪表风——暖灰阳极氧化铝机身（`#E8E7E2` / `#F6F5F1`）、纯墨黑（`#1A1A18`）、博朗国际橙（`#EA580C`，专用于当前选中链路与故障焦点）、沉静翠绿（`#15803D` / `#22C55E`，专用于健康指示与 `CAP_N` 异步通知）。克制用色但**绝不为了极简隐藏层级与 IPC 语义**。
+### 1. 界面布局与视觉规格
+- **克制清晰的配色体系**：采用暖灰浅色面板（`#E8E7E2` / `#F6F5F1`）、深炭黑终端与主文字（`#1A1A18`）、橙色焦点高亮（`#EA580C`，专用于当前选中链路与故障焦点）与翠绿状态指示（`#15803D` / `#22C55E`，专用于健康状态与 `CAP_N` 异步通知），保持界面克制且完整呈现层级与 IPC 语义。
 - **双段式单屏骨架**：`50px 顶部仪表栏`（含四视图切换、`1× / 0.3× 慢动作` 开关、`架构导览` 开关、`RV64 / LA64` 切换、SMP 核数选择 `1/2/3/4/6/8 核` 与实读 TCB 徽章）+ `全高核心双模块工作区（MOD.A 左 61% · MOD.B 右 39% 始终常驻）`，去除冗余底栏以最大化拓扑与终端可视面积。
 - **硬件感知双架构切换（`RV64` ↔ `LA64`）**：拨动右上角架构开关即切换真实 QEMU 进程（`qemu-system-riscv64` / `qemu-system-loongarch64`，均 `-smp 3`），同步联动更新界面全部平台实证信息（TCB `.text` 与 `FS/驱动` 符号门禁均实时解析磁盘已编译 ELF，冷启动耗时来自本次 QEMU 实测）：
   - **`RV64`**：`Sv39` · `VirtIO-MMIO v2` · `PLIC` · `128M` · `MMIO Status=0 复位回读静默`；
@@ -35,8 +35,8 @@
   - 右侧竖向约束标尺标明 **`EIPC_TOPO · 同步调用单向下行 ↓`**，悬停/点击时展示 FROZEN 预启动锁定与截断判据（`caller->topo_tier >= ep->receiver->topo_tier → EIPC_TOPO`）并可一键跳转至 `src/kernel/ipc/ipc.c`。
   - `T130/T135` 与底部黑块之间以全宽虚线与居中胶囊清晰划出 **`▲ 用户态独立进程 · 特权边界 (IPC / 设备 / 中断) · 内核 TCB ▼`**。
 - **直观 IPC 图谱与真实因果脉冲**：
-  - 顶栏图例固定区分 4 类通路：**同步 IPC 下行实线箭头**、`CAP_N` 异步通知上行绿虚线箭头（`procd → init` 退出门铃与 `uartd → consoled` 硬件就绪；`consoled` 对 `vfsd` 零反向能力）、当前选中链路博朗橙高亮、`init` 9 服务监管重启点线弧；关键通道直接挂载协议与隔离徽章（`ipc_call · vfs_abi`、`pm_abi · fork/exec/ps`、`fs_abi (FS_OP_* · nlookup)`、`console_abi · AsyncCall`、`Slice: XV6 / EXT2 / FAT32`、`CAP_N RX/TX ↑`、`timer_abi · 叶子`、`dev_map · pmem · DMA 静默 ✓`、`dev_map · UART0_IRQ`、`SYS_timer_ctl`）。
-  - **分层逐跳接力示意动画（无虚假延迟/抓包）**：不做无意义的持续跑马灯；仅当真实 QEMU 命令触发时（无论是 UI 操作还是终端直接敲击命令），沿微内核分层（`Tier 0 → 105 → 110 → 120 → 130/135 → TCB → 回传 / CAP_N 异步通知`）逐跳推进并回传，在顶部路径示意条实时标明协议层（`pm_abi`/`vfs_abi`/`fs_abi`/`blk_abi`/`console_abi`/`uart_abi`/`timer_abi`/`dev_map`）与隔离属性（`CAP_VFSD`、`VFS_BADGE_PM`、单调 `Epoch Badge`、64 位 `BLK_SLICE_BADGE`、`CAP_N` 非阻塞上报等），并明确标注「架构路径示意 · 非抓包」且支持本地重放。
+  - 顶栏图例固定区分 4 类通路：**同步 IPC 下行实线箭头**、`CAP_N` 异步通知上行绿虚线箭头（`procd → init` 退出门铃与 `uartd → consoled` 硬件就绪；`consoled` 对 `vfsd` 无反向能力）、当前选中链路橙色高亮、`init` 9 服务监管重启点线弧；关键通道直接挂载协议与隔离徽章（`ipc_call · vfs_abi`、`pm_abi · fork/exec/ps`、`fs_abi (FS_OP_* · nlookup)`、`console_abi · AsyncCall`、`Slice: XV6 / EXT2 / FAT32`、`CAP_N RX/TX ↑`、`timer_abi · 叶子`、`dev_map · pmem · DMA 静默 ✓`、`dev_map · UART0_IRQ`、`SYS_timer_ctl`）。
+  - **分层逐跳路径示意动画**：仅在真实 QEMU 命令触发时（无论是 UI 操作还是终端直接输入命令），沿微内核分层（`Tier 0 → 105 → 110 → 120 → 130/135 → TCB → 回传 / CAP_N 异步通知`）逐跳推进并回传，在顶部路径示意条实时标明协议层（`pm_abi`/`vfs_abi`/`fs_abi`/`blk_abi`/`console_abi`/`uart_abi`/`timer_abi`/`dev_map`）与隔离属性（`CAP_VFSD`、`VFS_BADGE_PM`、单调 `Epoch Badge`、64 位 `BLK_SLICE_BADGE`、`CAP_N` 非阻塞上报等），并支持本地重放。
 - **底部选中节点实体操控区（Node Control Deck）**：
   - 节点卡片内不塞冗余按钮；点击任意 12 个节点后，下方操控区支持 **`[故障自愈]`** 与 **`[能力与权限契约]`** 双子页原位切换：
     - 标题行：`SELECTED: <svc>` + 真实 `PID` 状态胶囊 + **实时重启代次 `Gen N`（已重启次数）** + **`</> 源码`** 按钮 + **`⚡ 全服务雪崩自愈 (8 服务)`** 按钮（一条 `kill` 命令同时强杀全部 8 个可重启守护服务，仅留内核、PID 1 `init` 与 `procd` TCB 自动全员重建）；
@@ -53,7 +53,7 @@
 
 ### 4. 视图 `03`：双架构性能基准与不变量验真
 - **顶部实时体量与 ELF 门禁摘要**：服务端 `kernel-metrics.ts` 直接解析磁盘上的 `build/{riscv,loongarch}/kernel/kernel`（ELF64 `.text`/`.rodata`/`.data`/`.bss` 与 `.symtab`/`.strtab` **9/9 类禁用符号门禁**，新增第 9 类 `procd/initramfs/ipc_kcall`）并实时扫描 `src/kernel/**/*.{c,S}` LOC，对照历史宏内核基线（`c4efc2f`）动态计算真实增减百分比，彻底杜绝过时硬编码数字；支持一键 `↻ 实读 ELF/LOC` 立即刷新。
-- **中部双架构量化对比与实机测速**：展示 `xv6fs`、`ext2`、`FAT32` 与 `usertests -q` 的双架构加速比（`2.7×–6.3×`，见 [benchmark.md](benchmark.md)），并配备 **`当前实机运行 vfsbench`** 按钮——在 `MOD.B` 真实执行 `vfsbench` 并将本次实测 ticks 与壁钟耗时以博朗橙叠加标记在对比条上。
+- **中部双架构量化对比与实机测速**：展示 `xv6fs`、`ext2`、`FAT32` 与 `usertests -q` 的双架构加速比（`2.7×–6.3×`，见 [benchmark.md](benchmark.md)），并配备 **`当前实机运行 vfsbench`** 按钮——在 `MOD.B` 真实执行 `vfsbench` 并将本次实测 ticks 与壁钟耗时以橙色叠加标记在对比条上。
 - **底部微内核核心不变量一键验真（4 项真实测试芯片）**：点击后在 `MOD.B` 实机执行并实时解析 `PASS/FAIL`：
   1. **`ipctest`**（19 项能力授权、FROZEN 装配、动态 `kpool`、`EIPC_TOPO` 死锁截断、`timerd` 与 `AsyncCall` 回归）
   2. **`svcrecovertest`**（全 8 可重启服务含 `timerd` 崩溃重启、多波次雪崩与挂载/缓存洁净态幂等回归）
@@ -61,7 +61,7 @@
   4. **`dvmmaptest + pmemtest`**（普通用户进程非法调用 `dev_map` / `dev_ctl` / `devinfo` / `pmem_alloc` 权限拒绝验证）
 
 ### 5. 视图 `04`：IPC 核心机制实机攻防与对比实验
-- 在不修改内核源码、不新增任何内核 syscall 的前提下，打包独立轻量用户态程序 `src/user/tests/ipcdemo.c` 到 `fs.img`（内核与 TCB 字节级零变化），通过 `POST /api/ipc-lab/run` 支持单卡独立实测或一键运行全部 5 项实验：
+- 在不修改内核源码、不新增任何内核 syscall 的前提下，打包独立轻量用户态程序 `src/user/tests/ipcdemo.c` 到 `fs.img`，通过 `POST /api/ipc-lab/run` 支持单卡独立实测或一键运行全部 5 项实验：
   1. **`01 能力权限与防伪造 Badge`（攻防）**：工厂句柄拒收发（`EIPC_PERM`）、单 `CAP_R` 唯一性（`EIPC_BUSY`）、scoped `CAP_GRANT_W` 单调性防篡改（`EIPC_PERM`）、`proc_fork_cfg` / `fork()` 自动剥离管理能力（`CLOFORK`）、伪造 `req.badge=0xDEADBEEF` 被内核强制覆写为 `0xCAFE1234`。
   2. **`02 EIPC_TOPO 分层死锁截断`（攻防）**：普通进程通过 `proc_fork_cfg` 越权申请服务层 `Tier 100` 与运行期 `proc_set_tier` 遭拒、单调升层 `20→30` 放行而降层 `20→15`/`30→20` 遭拒、`Mid(20)→Leaf(30)` 合法下行放行、逆向/同层/自呼即时返回 `EIPC_TOPO (-7)`、`CAP_N` 异步通知合法上行。
   3. **`03 零拷贝临时内存授权边界`（攻防）**：`ipc_call_grant` 隐藏调用方 VA，攻击只读窗写入（`EIPC_PERM`）、越界读取（`EIPC_INVAL`）、读只写窗（`EIPC_PERM`）及回复后重用 `rcvid` 读取（`EIPC_DEAD` 自动撤销）。
@@ -87,7 +87,7 @@
 | **`xv6fsd`** | Tier 120 | **根卷 WAL 自动自愈** | 根卷端点立即返回 `EIPC_DEAD` 并置 `ROOT_DOWN` → `init` 从内置 CPIO 原位重启 → `vfsd` 经统一异步事务路径原位重挂 `/` 并重放 WAL 与回收孤儿 inode，子挂载点存活 | `src/user/srv/xv6fsd.c` · `src/user/srv/xv6fs_log.c` |
 | **`ext2d`** | Tier 120 | **可异步重挂 + 脏位自愈** | 唯一 `CAP_R` 关闭隔离故障 → `init` 原位重启 → `vfsd` 异步事务重挂 `/mnt` 并由 `s_state` 脏位触发 `ext2_fsck` 自愈；期间 `FAT32` 与根卷零中断 | `src/user/srv/ext2d.c` · `src/user/srv/vfs_mount.c` |
 | **`fat32d`** | Tier 120 | **可异步重挂 + 脏位自愈** | 唯一 `CAP_R` 关闭隔离故障 → `init` 原位重启 → `vfsd` 异步事务重挂 `/fat` 并由 `FAT[1]` 脏位触发 `fat32_fsck` 自愈；期间 `ext2` 与根卷零中断 | `src/user/srv/fat32d.c` · `src/user/srv/vfs_mount.c` |
-| **`consoled`** | Tier 120 | **零特权零反链透明自愈** | 零硬件特权且对 `vfsd` 零反向能力，原位重启经异步 `PING` 探活上线后规范输入/回显透明恢复，串口驱动 `uartd` 与文件系统零受影响 | `src/user/srv/consoled.c` · `src/abi/console_abi.h` |
+| **`consoled`** | Tier 120 | **无特权透明自愈** | 无硬件特权且对 `vfsd` 无反向能力，原位重启经异步 `PING` 探活上线后规范输入/回显透明恢复，串口驱动 `uartd` 与文件系统不受影响 | `src/user/srv/consoled.c` · `src/abi/console_abi.h` |
 | **`virtio_diskd`** | Tier 130 | **硬件 DMA 静默后透明自愈** | 内核调用 `hal_dev_quiesce_dma()`（RV64 复位 VirtIO-MMIO / LA64 清除 PCI Bus Master 并回读确认）→ 安全释放固定 `pmem` 页与回收 `VIRTIO0_IRQ`/`dev_map` → `init` 重启经 `PING` 上线，三卷透明恢复 | `src/user/srv/virtio_diskd.c` · `src/abi/blk_abi.h` |
 | **`uartd`** | Tier 130 | **回收 IRQ 后透明自愈** | 内核回收 `UART0_IRQ` 与 `dev_map` 16550A MMIO 映射 → `init` 原位重启经 `PING` 恢复串口收发，且挂起 `read(0)` 不被误杀 | `src/user/srv/uartd.c` · `src/abi/uart_abi.h` |
 | **`timerd`** | Tier 135 | **0-tick 瞬时自愈** | 退出时内核自动解绑 `SYS_timer_ctl` 并唤醒在途睡眠者 → `init` 以 0-tick 立即重建 `timerd` 并自动重装监管退避截止期 | `src/user/srv/timerd.c` · `src/kernel/core/timer.c` |
@@ -97,15 +97,15 @@
 
 ---
 
-## 四、自控节奏的交互式图文导览（零语音 · 零强推节奏）
+## 四、自控节奏的交互式图文导览
 
-为降低微内核概念（`EIPC_TOPO`、`Badge`、无 IOMMU 硬件 DMA 静默、`Epoch` 代次重建、`AsyncCall` 并发等）的理解门槛，并彻底避免 TTS 朗读专业术语违和或音频节奏过快的问题，控制台摒弃自动朗读放映，改用 **8 步交互式图文导览（`GuidedTour.tsx` + `GuideDiagram.tsx`）**：
+为降低微内核概念（`EIPC_TOPO`、`Badge`、无 IOMMU 硬件 DMA 静默、`Epoch` 代次重建、`AsyncCall` 并发等）的理解门槛，控制台内置 **8 步交互式图文导览（`GuidedTour.tsx` + `GuideDiagram.tsx`）**：
 
-### 1. 主动入场、原位导览区、聚焦高亮框与 `0.3×` 慢动作模式
-- **首次进入自然呈现 + 一键进入自由验证**：每次打开或刷新控制台均在 `MOD.A` 底部原位（`NodeDeck` 槽位）主动呈现 8 项「架构导览」面板与进度条，与上方 4 层拓扑图/各视图无缝衔接、绝不半遮挡任何拓扑卡片或右侧真实 QEMU 终端；随时可点击右上角「跳过导览 ✕」或按 `Esc` 立即切回节点控制栏与自由验证模式，之后随时可在顶栏点击「▸ 架构导览」重新展开。
-- **实时聚焦高亮框（`GuideSpotlight`）**：每一步自动追踪真实拓扑节点/界面区域并套出博朗橙脉冲聚焦框与简洁信标（`pointer-events: none` 不阻挡交互）。
+### 1. 原位导览区、聚焦高亮框与 `0.3×` 慢动作模式
+- **首次进入自然呈现 + 一键进入自由验证**：每次打开或刷新控制台均在 `MOD.A` 底部原位（`NodeDeck` 槽位）呈现 8 项「架构导览」面板与进度条，与上方 4 层拓扑图/各视图无缝衔接、不遮挡拓扑卡片与右侧真实 QEMU 终端；随时可点击右上角「跳过导览 ✕」或按 `Esc` 立即切回节点控制栏与自由验证模式，之后随时可在顶栏点击「▸ 架构导览」重新展开。
+- **实时聚焦高亮框（`GuideSpotlight`）**：每一步自动追踪真实拓扑节点/界面区域并套出橙色脉冲聚焦框与简洁信标（`pointer-events: none` 不阻挡交互）。
 - **`0.3×` 慢动作观察模式**：顶栏、拓扑路径条与导览栏均提供同步的 **`1× / 0.3× 慢动作`** 切换，可将逐跳 IPC 接力动画（`280 ms → 900 ms/跳`）、故障/自愈脉冲（`560 ms → 1800 ms`）、恢复步骤高亮及多阶段演练节奏放慢呈现，同时保持所有实机 `wallMs`、`recoveryMs` 与客机 `ticks` 测量值 100% 原始真实。
-- **同行技术简报风格与自控节奏**：左侧为精炼技术要点与实时阶段/验证回执，右侧为定制博朗风内联 SVG 原理配图，支持 `</>` 源码直达与 `←`/`→` 键盘切步，绝不定时自动翻页。
+- **技术简报风格与自控节奏**：左侧为精炼技术要点与实时阶段/验证回执，右侧为定制内联 SVG 原理配图，支持 `</>` 源码直达与 `←`/`→` 键盘切步，完全由用户手动控制翻页节奏。
 
 ### 2. 八步导览路线
 1. **Step 01 · 9 服务 DAG 与防死锁**：图解 10 核心进程（`init` + 9 服务）无环分层、`EIPC_TOPO` 单向截断与 `CAP_N` 异步通知，实机执行 `ps` 观察逐跳路径动画。
@@ -119,10 +119,10 @@
 
 ---
 
-## 五、零内核污染实现架构与实机底层防坑设计
+## 五、宿主机侧实现架构与底层工程约束
 
-### 1. 目录规划与启动入口
-控制台落地于独立目录 `web/`，并在顶层 `Makefile` 新增 `make web`（自动检测 `build/{riscv,loongarch}/` 预编译镜像与 Node.js `>= 20` 后启动服务，**不修改 `Dockerfile` 中 CI 共用的 `toolchain` 阶段**，保持 GitHub Actions 构建零额外耗时）：
+### 1. 目录结构与启动入口
+控制台位于独立目录 `web/`，并在顶层 `Makefile` 提供 `make web` 启动入口（自动检测 `build/{riscv,loongarch}/` 预编译镜像与 Node.js `>= 20` 后启动服务）：
 
 ```text
 web/
@@ -130,7 +130,7 @@ web/
 ├── server/
 │   ├── index.ts                # HTTP 静态托管 + WebSocket PTY 桥接 + 只读源码/指标 API
 │   ├── qemu-session.ts         # 隔离临时 fs.img 会话、单飞命令队列、UART 流控与进程组回收
-│   ├── telemetry-parser.ts     # 零轮询串口事件解析器（init 重启、熔断、procdump、vfsbench、fsck）
+│   ├── telemetry-parser.ts     # 事件驱动串口解析器（init 重启、熔断、ps、vfsbench、fsck）
 │   ├── fs-bridge.ts            # 严格遵循 xv6 sh 词法的三卷文件读写/挂载/fsck 桥接层
 │   ├── kernel-metrics.ts       # 纯 TypeScript ELF64 解析（.text/.symtab 9 规则门禁）与 src/kernel LOC 实时扫描
 │   └── source-reader.ts        # 白名单只读读取 src/ 真实源码片段（严防路径越界）
@@ -144,14 +144,14 @@ web/
     │   ├── VolumeExplorer.tsx  # 02 视图：三卷状态卡（含在线强杀）+ 实机文件浏览器 + fsck
     │   ├── BenchmarkView.tsx   # 03 视图：实读 ELF/LOC + 双架构基准对比 + 实机 vfsbench + 4 项不变量验真
     │   ├── IpcLabView.tsx      # 04 视图：5 项 IPC 实机攻防/对比实验卡片 + SVG 泳道图
-    │   ├── GuidedTour.tsx      # 原位架构导览区（无底栏、零遮挡拓扑）与实时聚焦高亮框
-    │   └── GuideDiagram.tsx    # 8 幅定制博朗风内联 SVG 原理配图
+    │   ├── GuidedTour.tsx      # 原位架构导览区与实时聚焦高亮框
+    │   └── GuideDiagram.tsx    # 8 幅定制内联 SVG 原理配图
     └── scenarios/
         └── guide.ts            # 8 步自控节奏导览剧本与按需触发的实机 QEMU 演示执行器
 ```
 
-### 2. 直接源自 `ours/src/` 的 5 项底层防坑约束
-1. **零轮询、零刷屏的真实 PID 追踪**：内核已彻底移除 `procdump()` 与 `proc::name`，改为冷启动首个 `$ ` 就绪时静默执行一次用户态 `ps`（经 `init` `srvlist` + `procd` `proclist` 聚合采集 10 核心进程与 `sh` PID，且等待 `$ ` 回执避免残留提示符污染终端），此后**100% 事件驱动**解析 `init.c` 的确定性输出（`init: restarted <svc> (pid <N>)`、`init: <svc> crash loop detected, endpoint closed`、`init: starting sh`）实时更新 PID、重启计数与宿主机恢复毫秒耗时；`MOD.B` 底部保留 `ps` 键帽供评委随时手动核对权威进程与服务目录。
+### 2. 直接源自 `src/` 的 5 项底层工程约束
+1. **事件驱动的真实 PID 追踪**：内核已移除 `procdump()` 与 `proc::name`，改为冷启动首个 `$ ` 就绪时静默执行一次用户态 `ps`（经 `init` `srvlist` + `procd` `proclist` 聚合采集 10 核心进程与 `sh` PID，且等待 `$ ` 回执避免残留提示符污染终端），此后完全事件驱动地解析 `init.c` 的确定性输出（`init: restarted <svc> (pid <N>)`、`init: <svc> crash loop detected, endpoint closed`、`init: starting sh`）实时更新 PID、重启计数与宿主机恢复毫秒耗时；`MOD.B` 底部保留 `ps` 键帽供评委随时手动核对权威进程与服务目录。
 2. **UART 缓冲与 `sh` `MAXPATH=512` 分块流控**：`uartd`（`RX_BUF_SZ = 1024 B`）、`consoled`（`INPUT_BUF_SIZE = 512 B`）与 `sh.c`（`MAXPATH = 512`）受限于串口 FIFO 与行缓冲容量。`qemu-session.ts` 统一使用单飞命令队列，程序化下发指令按 `24 B / 12 ms` 分块流控并等待精确 `$ ` 提示符回执，严防并发下发或长命令溢出丢字节；`kill vfsd` 后明确等待 `init: restarted vfsd` → `init: starting sh` → 新 `$ ` 完整闭环再释放队列。
 3. **严格适配 xv6 `sh.c` 真实词法与安全写文件**：`src/user/bin/sh.c` 仅支持 `symbols = "<|>&;()"` 与 `MAXARGS = 10`，**不支持 `&&`、`>>` 及引号去壳**（`echo "abc"` 会将双引号一并写入文件）。因此：
    - 命令拼接严格使用 `;` 或逐条顺序执行，绝不使用 `&&` 或外壳引号；
@@ -162,9 +162,9 @@ web/
 
 ---
 
-## 六、分阶段实施与验收计划
+## 六、交付模块与验收闭环
 
-1. **阶段 1 · 实机桥接与单测**：落地 `web/server/`（QEMU PTY 会话、隔离磁盘副本、UART 流控命令队列、零轮询事件解析器、`fs-bridge` 与白名单 `source-reader`），编写服务端单元测试并在 RV64 / LA64 实机跑通 `kill ext2d`、`kill virtio_diskd`、`kill vfsd`、`kill 1` 与熔断闭环。
-2. **阶段 2 · 博朗仪表界面与 `01` 拓扑核心**：按定稿概念图落地顶部仪表栏、`MOD.A` 分层拓扑图谱（含因果 IPC 脉冲）、底部 `NodeDeck`、`SourceDrawer` 与 `MOD.B` 暖炭色 `xterm.js` 终端。
-3. **阶段 3 · `02` 三卷与 `03` 性能验真**：落地三卷实机文件浏览器（含卷卡在线强杀与 `fsck` 保护演示）及双架构基线对比 + 实机 `vfsbench` + 4 项不变量一键验真。
-4. **阶段 4 · 交互式图文导览与整体验收**：落地 8 步自控节奏图文引导框、8 幅定制 SVG 原理配图与按需实机演示执行器，补充 `make web` 入口与 `docs/compliance.md` 登记，完成双架构端到端浏览器实机验证与 `check_repo.py` 全绿收口。
+1. **实机桥接与单测**：`web/server/` 完成 QEMU PTY 会话管理、隔离磁盘副本、UART 流控命令队列、事件驱动串口解析、`fs-bridge` 与白名单 `source-reader`，并通过服务端单测与 RV64 / LA64 实机故障注入验证（`kill ext2d`、`kill virtio_diskd`、`kill vfsd`、`kill 1` 与熔断闭环）。
+2. **`01` 拓扑核心与控制台界面**：完成顶部仪表栏、`MOD.A` 分层拓扑图谱、底部 `NodeDeck`、`SourceDrawer` 与 `MOD.B` 暖炭色 `xterm.js` 真实串口终端。
+3. **`02` 三卷与 `03`/`04` 验真视图**：完成三卷实机文件浏览器（含卷卡在线强杀与 `fsck` 保护演示）、双架构基线对比 + 实机 `vfsbench` + 4 项不变量一键验真，以及 5 项 `/ipcdemo` IPC 机制实验视图。
+4. **交互式图文导览与整体验收**：完成 8 步自控节奏图文导览、8 幅定制 SVG 原理配图与按需实机演示执行器，接入 `make web` 与 [compliance.md](compliance.md) 依赖登记，通过双架构端到端浏览器实机验证与 `check_repo.py` 静态门禁。

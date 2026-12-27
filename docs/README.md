@@ -7,7 +7,8 @@
 | 文档 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | 系统设计方案（Markdown） | [`design/design-proposal.md`](design/design-proposal.md) | 项目背景、9 服务微内核架构、IPC 与 Capability、异步机制、故障恢复、设备资源管理与双架构实测 |
-| 系统设计方案（Word） | [`design/design-proposal.docx`](design/design-proposal.docx) | 系统设计方案的 Word 版本，全部机制图与性能对比图已嵌入 |
+| 系统设计方案（PDF） | [`design/design-proposal.pdf`](design/design-proposal.pdf) | 系统设计方案的正式 PDF 审阅版，已嵌入全部 20 张机制与性能对比图 |
+| 系统设计方案（Word） | [`design/design-proposal.docx`](design/design-proposal.docx) | 系统设计方案的可编辑 Word 版本，全部机制图与性能对比图已嵌入 |
 | 设计目录与图表说明 | [`design/README.md`](design/README.md) | 设计正文、DOCX、10 张机制图、10 张双架构性能/体量/隔离税对比图及数据文件说明 |
 | 项目开发日志 | [`development-log.md`](development-log.md) | 开发阶段、重要进展、主要问题与解决方法、阶段性测试、团队协作与比赛收获 |
 | 优势与创新点分析 | [`innovation-analysis.md`](innovation-analysis.md) | 五项核心设计特点、三项工程贡献与实现差异分析 |
@@ -36,6 +37,7 @@ Prompt 按主题分类存放在 `AI_prompts/` 下：
 - [`AI_prompts/documentation/`](AI_prompts/documentation/)：文档、README 和许可证整理记录；
 - [`AI_prompts/web-console/`](AI_prompts/web-console/)：Web 控制台设计、实现与交互记录；
 - [`AI_prompts/build/`](AI_prompts/build/)：双架构构建和 CI 环境记录；
+- [`AI_prompts/testing/`](AI_prompts/testing/)：双架构机制与故障恢复测试套件记录；
 - [`AI_prompts/agent-setup/`](AI_prompts/agent-setup/)：Agent 配置和仓库规则记录。
 
 ## 4. 测试与性能
