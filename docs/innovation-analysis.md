@@ -54,15 +54,15 @@
 
 ![图 2：Capability、Memory Grant 与 AsyncCall](assets/advantage-ipc.svg)
 
-*图 2：Capability、单次调用 Memory Grant、AsyncCall 槽池与 FROZEN 预启动装配的职责分离。*
+*图 2：Capability、单次调用 Memory Grant、AsyncCall 槽池与预启动装配（CREATED / FROZEN）的职责分离。*
 
-### 2.3 FROZEN 预启动装配与同步 IPC 拓扑约束
+### 2.3 预启动装配（CREATED / FROZEN）与同步 IPC 拓扑约束
 
 **解决的问题。** 启动阶段如果一次性授予宽泛权限，运行期再靠文档约定依赖方向，最小权限与调用拓扑都会落空。
 
-**设计方案。** `init` 为每个服务维护声明式 `svc_manifest`，描述服务名、Tier、设备、私有权限、依赖关系、探活操作和端点能力模板。常驻服务在 FROZEN 预启动状态按 `proc_create → init_load_service → proc_set_tier / proc_set_priv → ipc_cap_grant → proc_resume` 一次完成装配，进程开始执行前已具备最小权限，不依赖运行期阻塞握手。
+**设计方案。** `init` 为每个服务维护声明式 `svc_manifest`，描述服务名、Tier、设备、私有权限、依赖关系、探活操作和端点能力模板。常驻服务在 CREATED 预启动状态按 `proc_create → init_load_service → proc_set_tier / proc_set_priv → ipc_cap_grant → proc_resume` 一次完成装配，进程开始执行前已具备最小权限，不依赖运行期阻塞握手。
 
-**关键实现。** `ipc_cap_grant()` 只允许对 FROZEN 子进程执行，并校验授予者所有权、系统调用掩码和派生关系。运行期同步阻塞 IPC 由内核检查 `caller_tier < receiver_tier`，逆向调用返回 `EIPC_TOPO`。Tier 不是调度优先级：`procd` 为 105，`vfsd` 为 110，`xv6fsd`、`ext2d`、`fat32d` 与 `consoled` 为 120，`virtio_diskd` 与 `uartd` 为 130，`timerd` 为 135，无层级进程为 0，由此锁定 `procd → vfsd → 文件系统/控制台 → 驱动/定时器` 的单向同步调用链；`timerd` 作为叶子服务可由各层调用。Tier 一次写入并跨 `fork` 继承。
+**关键实现。** `ipc_cap_grant()` 只允许对处于预启动状态（CREATED / FROZEN）的子进程执行，并校验授予者所有权、系统调用掩码和派生关系。运行期同步阻塞 IPC 由内核检查 `caller_tier < receiver_tier`，逆向调用返回 `EIPC_TOPO`。Tier 不是调度优先级：`procd` 为 105，`vfsd` 为 110，`xv6fsd`、`ext2d`、`fat32d` 与 `consoled` 为 120，`virtio_diskd` 与 `uartd` 为 130，`timerd` 为 135，无层级进程为 0，由此锁定 `procd → vfsd → 文件系统/控制台 → 驱动/定时器` 的单向同步调用链；`timerd` 作为叶子服务可由各层调用。Tier 一次写入并跨 `fork` 继承。
 
 **设计边界。** 自底向上的事件通过 `CAP_N` 通知走独立异步通路，不经过同步拓扑检查；但 `ipc_acall()` 发起的异步调用仍受同一拓扑约束。`svc_manifest` 静态固定能力集合，增加或调整服务时需同步更新清单、能力模板与依赖门控。
 
@@ -101,7 +101,7 @@
 
 **关键实现。**
 
-1. **服务监管。** 服务退出按批收割，探测期崩溃不累计为快速崩溃，运行期按窗口退避、超限熔断，`timerd` 享有退避豁免；重启服务通过异步探活后才向依赖服务发送 `RESTART`。
+1. **服务监管。** 服务退出按批收割，依赖未就绪时的探测期崩溃不累计为快速崩溃，运行期按窗口退避、超限熔断，`timerd` 享有退避豁免；重启服务通过异步探活后才向依赖服务发送 `RESTART`。
 2. **后端崩溃而 `vfsd` 存活。** `vfsd` 只对仍为 `MOUNTED` 的挂载发起异步重挂，通过 `FS_OP_MOUNT` 请求并校验挂载状态与代次，再用 `vfs_skel_plan_build()` / `vfs_skel_plan_commit()` 切换内存挂载骨架。磁盘层自愈由各后端负责：`xv6fsd` 重放 WAL 并回收孤儿 inode，`ext2d` 和 `fat32d` 依据脏位或洁净位触发 `fsck`。
 3. **`vfsd` 自身重启。** `init` 重新装载并启动新 `vfsd`，新进程只调用 `vfs_mount_root()` 自动挂载根文件系统，不扫描旧挂载表；旧 FD、管道、cwd、非根挂载和在途请求都会失效，旧会话能力句柄不可用。VFS 会话 badge 与后端会话合同用于区分新旧 `vfsd` 实例并回收孤儿。
 
@@ -139,7 +139,7 @@
 
 内核侧包括原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 160 B 紧凑陷阱帧，以及 `uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理；用户态与 IPC 侧包括 `ipc_reply_recv` 合并、每文件系统独立哈希 `bcache`、最多 8 个块（8 KiB）的批量块 I/O、WAL 连续批量写、延迟脏写回，以及后续主线加入的 `AsyncCall` 异步块流水线和 `mm_lock` 对跨进程内存访问与页表生命周期的同步保护。这些优化不是孤立的微观代码调整，而是围绕微内核服务化引入的 IPC 切换、跨进程数据复制和存储访问开销，在内核、IPC、虚存和文件系统缓存等层次协同展开。
 
-**核心实现见：** [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L17)、[uvm.c](../src/kernel/mm/uvm.c#L215)、[kernelvec.S](../src/kernel/arch/loongarch/kernelvec.S#L7)、[ipc.c](../src/kernel/ipc/ipc.c#L2597)、[bcache.c](../src/user/lib/bcache.c#L38)、[bcache.c](../src/user/lib/bcache.c#L86)、[xv6fs_log.c](../src/user/srv/xv6fs_log.c#L84)；阶段性能对比见 [docs/benchmark.md](benchmark.md)（2026-12-22，微内核提交 `7f7be24` 与宏内核基线 `c4efc2f`）。
+**核心实现见：** [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L17)、[uvm.c](../src/kernel/mm/uvm.c#L215)、[kernelvec.S](../src/kernel/arch/loongarch/kernelvec.S#L7)、[ipc.c](../src/kernel/ipc/ipc.c#L2597)、[bcache.c](../src/user/lib/bcache.c#L38)、[bcache.c](../src/user/lib/bcache.c#L86)、[xv6fs_log.c](../src/user/srv/xv6fs_log.c#L84)；阶段性能对比见 [docs/benchmark.md](benchmark.md)（2026-12-27，微内核提交 `d1df3cb` 与宏内核基线 `c4efc2f`）。
 
 ## 4. 成熟技术基线与本项目实现差异
 
@@ -151,7 +151,7 @@
 | Capability | 以不可伪造句柄表达访问权限 | `CAP_*` 仅限 IPC 端点权限；单活动 `CAP_R` 配合 `receiver_epoch`；`fork` 只继承数据面能力；VFS 会话与磁盘切片 badge 分层；设备/IRQ 走独立表。 |
 | IPC 数据传递 | 以消息或受控授权窗口跨进程传递数据 | 调用期 Memory Grant（最多 4 槽）不向服务端映射调用方 VA；同步检查 `BLOCKED_REPLY`，异步检查 `ASYNC_IN_SERVICE` 与未取消状态。 |
 | 异步 IPC 与背压 | 以非阻塞请求、完成事件和队列配额控制并发 | `ipc_acall()`/`ipc_reply()`/`ipc_areap()` 与 `IPC_TAG_ASYNC` 分离请求和完成；每进程配额 20，静态 16 槽含 8 个 OOM 保底槽，动态 4 KiB 页按需分配回收。 |
-| 依赖拓扑（Tier） | 以分层或 DAG 约束调用方向 | `svc_manifest` 在 FROZEN 预启动期完成装配；Tier 为 105/110/120/130/135；同步 IPC 与 `ipc_acall()` 受拓扑检查，`CAP_N` 通知独立。 |
+| 依赖拓扑（Tier） | 以分层或 DAG 约束调用方向 | `svc_manifest` 在 CREATED 预启动期完成装配；Tier 为 105/110/120/130/135；同步 IPC 与 `ipc_acall()` 受拓扑检查，`CAP_N` 通知独立。 |
 | WAL / fsck | 日志重放、脏位检测与文件系统修复 | `xv6fsd` 重放 WAL 并回收孤儿；`ext2d` 按 `s_state` 触发 `fsck`；`fat32d` 按两套 FAT 洁净位触发 `fsck` 并更新 `FSInfo`；磁盘切片 badge 与会话 badge 联动恢复。 |
 | DMA quiesce | 在释放缓冲前停止设备 DMA 活动 | 逻辑区域映射覆盖 RISC-V 固定 MMIO 与 LoongArch ECAM/非重叠 BAR；退出先 quiesce 再释放，失败仅保留 `claimed_devs` 所有权（fail-stop），无 IOMMU 不承诺物理内存隔离。 |
 | 服务监管 | 由监管进程监测退出并按策略重启 | `init` 监管八个可重启服务，`init`/`procd` 为 TCB；批量收割、退避熔断与异步探活；后端崩溃仅重挂 `MOUNTED`，`vfsd` 重启只挂根，旧 FD/pipe/cwd/非根挂载失效。 |

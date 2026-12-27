@@ -68,9 +68,9 @@
     <text x="48" y="544" font-size="10.8" fill="#166534">复制：CAP_W · CAP_N · topo_tier</text>
     <text x="48" y="562" font-size="10.8" fill="#991B1B">不继承：CAP_R · CAP_GRANT_R/W</text>
     <line x1="48" y1="574" x2="264" y2="574" stroke="#E2E8F0" stroke-width="1"/>
-    <text x="48" y="590" font-size="10.4" font-weight="700" fill="#334155">启动期能力安装（FROZEN 预启动）</text>
+    <text x="48" y="590" font-size="10.4" font-weight="700" fill="#334155">启动期能力安装（CREATED / FROZEN）</text>
     <text x="48" y="607" font-size="9.3" fill="#475569">init 依 manifest 调用 ipc_cap_grant</text>
-    <text x="48" y="624" font-size="9.3" fill="#475569">目标 FROZEN 预启动；完成后 proc_resume</text>
+    <text x="48" y="624" font-size="9.3" fill="#475569">目标 CREATED / FROZEN；完成后 proc_resume</text>
     <text x="48" y="641" font-size="9.3" fill="#475569">仅 init / procd 可授予；启动期完成装配</text>
 
     <rect x="38" y="666" width="236" height="96" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
@@ -202,7 +202,7 @@
     <!-- Bottom note -->
     <rect x="24" y="856" width="852" height="118" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
     <text x="40" y="878" font-size="12.5" font-weight="700" fill="#334155">图注与限制</text>
-    <text x="40" y="899" font-size="10.7" fill="#475569">源码依据：ipc.h / ipc.c / kpool.h / init.c / devdrv.h（权利位、Grant、AsyncCall 状态机、槽位池、FROZEN 装配）。</text>
+    <text x="40" y="899" font-size="10.7" fill="#475569">源码依据：ipc.h / ipc.c / kpool.h / init.c / devdrv.h（权利位、Grant、AsyncCall 状态机、槽位池、预启动装配）。</text>
     <text x="40" y="918" font-size="10.7" fill="#475569">边界：Capability 仅是 IPC 端点权限；Memory Grant 是单次调用数据窗；设备 / IRQ / DMA 固定页由独立内核表管理，不能互相替代。</text>
     <text x="40" y="937" font-size="10.7" fill="#475569">限制：Memory Grant 不把调用者 VA 映射到服务端，不是能力句柄；不提供任意运行期通用 revoke；完成门铃本身不是业务数据。</text>
     <text x="40" y="956" font-size="10.7" fill="#475569">测试覆盖范围：ipctest 权限 / badge / fork / 多槽位 / 代次 / 拓扑；异步槽位与事件路径见源码与测试入口。</text>

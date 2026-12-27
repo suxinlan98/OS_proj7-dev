@@ -67,7 +67,7 @@
     <line x1="177" y1="442" x2="177" y2="451" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
     <rect x="50" y="454" width="254" height="46" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
-    <text x="60" y="471" font-size="9.6" font-weight="700" fill="#4C1D95">2 FROZEN manifest 重新装配</text>
+    <text x="60" y="471" font-size="9.6" font-weight="700" fill="#4C1D95">2 CREATED manifest 重新装配</text>
     <text x="60" y="486" font-size="8.7" fill="#4C1D95">init_load_service + proc_create + cap 授予</text>
     <line x1="177" y1="500" x2="177" y2="509" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
@@ -115,7 +115,7 @@
     <text x="50" y="808" font-size="9.2" fill="#78350F">• 旧 FD、pipe、cwd、非根挂载表随旧进程</text>
     <text x="58" y="824" font-size="9.2" fill="#78350F">内存一并失效。</text>
     <text x="50" y="842" font-size="9.2" fill="#78350F">• 在途阻塞 I/O / pipe 不保证重放。</text>
-    <text x="50" y="860" font-size="9.2" fill="#78350F">• init 按 FROZEN manifest 重启 vfsd，</text>
+    <text x="50" y="860" font-size="9.2" fill="#78350F">• init 按 CREATED manifest 重启 vfsd，</text>
     <text x="58" y="876" font-size="9.2" fill="#78350F">授予新 VFS 会话 badge。</text>
     <text x="50" y="894" font-size="9.2" fill="#78350F">• 新 vfsd 启动只调用 vfs_mount_root()</text>
     <text x="58" y="910" font-size="9.2" fill="#78350F">挂载根文件系统，不扫描旧挂载表。</text>

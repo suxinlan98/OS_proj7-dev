@@ -26,14 +26,14 @@
 
     <!-- Row 1: init / driver / hardware -->
     <rect x="24" y="96" width="268" height="204" rx="11" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.3"/>
-    <text x="38" y="122" font-size="13.6" font-weight="700" fill="#3B0764">init：独立授权与 FROZEN 装配</text>
+    <text x="38" y="122" font-size="13.6" font-weight="700" fill="#3B0764">init：独立授权与 CREATED 装配</text>
     <text x="38" y="143" font-size="9.7" fill="#4C1D95">• manifest：dev_id / irq / 私有权掩码</text>
     <text x="38" y="162" font-size="9.7" fill="#4C1D95">• proc_set_priv() 独立写入：</text>
     <text x="46" y="179" font-size="9.4" fill="#4C1D95">dev_mask · irq_mask · PMEM 权限</text>
     <text x="38" y="200" font-size="9.5" fill="#4C1D95">• uartd：UART0 + IRQ</text>
     <text x="38" y="218" font-size="9.5" fill="#4C1D95">• virtio_diskd：BLK0 + IRQ + PMEM</text>
     <text x="38" y="236" font-size="9.5" fill="#4C1D95">• consoled：无直接设备 / IRQ</text>
-    <text x="38" y="257" font-size="9.4" fill="#4C1D95">• FROZEN 预启动装配；失败 proc_abort()</text>
+    <text x="38" y="257" font-size="9.4" fill="#4C1D95">• CREATED 预启动装配；失败 proc_abort()</text>
     <text x="38" y="278" font-size="9.4" fill="#6D28D9">IPC Capability 与设备权限互相独立</text>
 
     <rect x="306" y="96" width="272" height="204" rx="11" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3"/>
