@@ -15,33 +15,33 @@
       <text x="122" y="18" font-size="12.2" fill="#64748B">QEMU 10.0.13 · 3 核</text>
       <g transform="translate(0, 36)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">xv6fs 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 2.3× · 税 3.45×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 2.9× · 税 2.79×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">15.40 s</text>
-        <rect x="0" y="33" width="33.9" height="10" rx="3" fill="#F59E0B"/>
-        <text x="41.9" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.98 s</text>
-        <rect x="0" y="46" width="116.7" height="10" rx="3" fill="#2563EB"/>
-        <text x="124.7" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">6.81 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">15.09 s</text>
+        <rect x="0" y="33" width="33.1" height="10" rx="3" fill="#F59E0B"/>
+        <text x="41.1" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.89 s</text>
+        <rect x="0" y="46" width="92.2" height="10" rx="3" fill="#2563EB"/>
+        <text x="100.2" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">5.27 s</text>
       </g>
       <g transform="translate(0, 112)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">ext2 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 2.4× · 税 5.33×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 3.3× · 税 3.87×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">22.24 s</text>
-        <rect x="0" y="33" width="21.0" height="10" rx="3" fill="#F59E0B"/>
-        <text x="29.0" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.77 s</text>
-        <rect x="0" y="46" width="112.1" height="10" rx="3" fill="#2563EB"/>
-        <text x="120.1" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">9.44 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">21.92 s</text>
+        <rect x="0" y="33" width="20.7" height="10" rx="3" fill="#F59E0B"/>
+        <text x="28.7" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.72 s</text>
+        <rect x="0" y="46" width="80.1" height="10" rx="3" fill="#2563EB"/>
+        <text x="88.1" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">6.65 s</text>
       </g>
       <g transform="translate(0, 188)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">FAT32 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 3.5× · 税 4.46×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#1E40AF">较A 3.6× · 税 4.20×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">31.86 s</text>
-        <rect x="0" y="33" width="17.1" height="10" rx="3" fill="#F59E0B"/>
-        <text x="25.1" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">2.06 s</text>
-        <rect x="0" y="46" width="76.0" height="10" rx="3" fill="#2563EB"/>
-        <text x="84.0" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">9.17 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">31.09 s</text>
+        <rect x="0" y="33" width="17.5" height="10" rx="3" fill="#F59E0B"/>
+        <text x="25.5" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">2.06 s</text>
+        <rect x="0" y="46" width="73.5" height="10" rx="3" fill="#2563EB"/>
+        <text x="81.5" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#1E40AF">8.65 s</text>
       </g>
       <g transform="translate(0, 264)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">usertests -q 综合回归</text>
@@ -59,33 +59,33 @@
       <text x="122" y="18" font-size="12.2" fill="#64748B">QEMU 10.0.13 · 3 核</text>
       <g transform="translate(0, 36)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">xv6fs 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 1.9× · 税 2.27×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 2.0× · 税 2.27×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">5.84 s</text>
-        <rect x="0" y="33" width="61.6" height="10" rx="3" fill="#F59E0B"/>
-        <text x="69.6" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.36 s</text>
-        <rect x="0" y="46" width="139.6" height="10" rx="3" fill="#0D9488"/>
-        <text x="147.6" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">3.09 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">5.81 s</text>
+        <rect x="0" y="33" width="59.5" height="10" rx="3" fill="#F59E0B"/>
+        <text x="67.5" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.31 s</text>
+        <rect x="0" y="46" width="135.0" height="10" rx="3" fill="#0D9488"/>
+        <text x="143.0" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">2.97 s</text>
       </g>
       <g transform="translate(0, 112)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">ext2 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 2.3× · 税 3.54×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 2.2× · 税 3.46×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">8.77 s</text>
-        <rect x="0" y="33" width="32.8" height="10" rx="3" fill="#F59E0B"/>
-        <text x="40.8" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.09 s</text>
-        <rect x="0" y="46" width="116.1" height="10" rx="3" fill="#0D9488"/>
-        <text x="124.1" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">3.86 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">8.23 s</text>
+        <rect x="0" y="33" width="35.0" height="10" rx="3" fill="#F59E0B"/>
+        <text x="43.0" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.09 s</text>
+        <rect x="0" y="46" width="120.9" height="10" rx="3" fill="#0D9488"/>
+        <text x="128.9" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">3.77 s</text>
       </g>
       <g transform="translate(0, 188)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">FAT32 读写 (512B)</text>
-        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 2.8× · 税 3.37×</text>
+        <text x="404" y="13" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.2" font-weight="700" fill="#0F766E">较A 2.6× · 税 3.52×</text>
         <rect x="0" y="20" width="264.0" height="10" rx="3" fill="#CBD5E1"/>
-        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">12.00 s</text>
-        <rect x="0" y="33" width="28.5" height="10" rx="3" fill="#F59E0B"/>
-        <text x="36.5" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.29 s</text>
-        <rect x="0" y="46" width="96.0" height="10" rx="3" fill="#0D9488"/>
-        <text x="104.0" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">4.36 s</text>
+        <text x="272.0" y="29" font-family="'JetBrains Mono', monospace" font-size="11.0" fill="#64748B">11.83 s</text>
+        <rect x="0" y="33" width="28.8" height="10" rx="3" fill="#F59E0B"/>
+        <text x="36.8" y="42" font-family="'JetBrains Mono', monospace" font-size="11.0" font-weight="700" fill="#B45309">1.29 s</text>
+        <rect x="0" y="46" width="101.3" height="10" rx="3" fill="#0D9488"/>
+        <text x="109.3" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">4.54 s</text>
       </g>
       <g transform="translate(0, 264)">
         <text x="0" y="13" font-size="13.0" font-weight="600" fill="#1E293B">usertests -q 综合回归</text>
@@ -98,6 +98,6 @@
         <text x="76.8" y="55" font-family="'JetBrains Mono', monospace" font-size="11.3" font-weight="700" fill="#0F766E">17.27 s</text>
       </g>
     </g>
-    <text x="28" y="426" font-size="11.2" fill="#64748B">注：同机独占顺序实测 (i5-9300H, QEMU 10.0.13, JOBS=1)；Group B v2 已全量回移植 21 项通用优化，微内核在 usertests -q 上仍净快 1.32×/1.43×。</text>
+    <text x="28" y="426" font-size="11.2" fill="#64748B">注：同机低负载窗口独占顺序实测 (i5-9300H, QEMU 10.0.13, JOBS=1, --wait-idle)；Group B v2 已回移植 21 项优化，微内核在 usertests -q 上仍净快 1.32×/1.43×。</text>
   </g>
 </svg>

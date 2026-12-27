@@ -22,6 +22,7 @@ Collects:
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -103,6 +104,258 @@ MB_END_RE = re.compile(
 MB_SUITE_RE = re.compile(r"\[MB\] SUITE (?P<mode>[A-Za-z0-9_]+) ok=(?P<ok>[01])")
 VFSBENCH_W_RE = re.compile(r"vfsbench: write \d+ x \d+ bytes = (\d+) ticks")
 VFSBENCH_R_RE = re.compile(r"vfsbench: read \d+ x \d+ bytes = (\d+) ticks")
+
+
+class HostBusyError(RuntimeError):
+    """Raised in --fail-fast-busy mode when host CPU/loadavg exceeds idle thresholds."""
+
+
+def read_proc_stat_totals() -> tuple[int, int, int]:
+    """Return (busy_jiffies, idle_jiffies, steal_jiffies) across all logical CPUs."""
+    with open("/proc/stat", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("cpu "):
+                vals = [int(x) for x in line.split()[1:]]
+                # user(0), nice(1), system(2), idle(3), iowait(4), irq(5), softirq(6), steal(7)
+                idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+                steal = vals[7] if len(vals) > 7 else 0
+                busy = sum(vals[:8]) - idle
+                return busy, idle, steal
+    raise RuntimeError("failed to parse 'cpu ' aggregate line in /proc/stat")
+
+
+def read_loadavg() -> tuple[float, float, float, int, int]:
+    """Return (load1, load5, load15, running_tasks, total_tasks) from /proc/loadavg."""
+    raw = Path("/proc/loadavg").read_text(encoding="utf-8").strip().split()
+    run_s, tot_s = raw[3].split("/", 1)
+    return float(raw[0]), float(raw[1]), float(raw[2]), int(run_s), int(tot_s)
+
+
+def read_pid_jiffies(pid: int) -> int:
+    """Return total user+system jiffies consumed by thread-group `pid`."""
+    try:
+        data = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        after_comm = data.rsplit(")", 1)[1].split()
+        # after_comm[0] is state (field 3); utime=field 14 (idx 11), stime=field 15 (idx 12),
+        # cutime=field 16 (idx 13), cstime=field 17 (idx 14).
+        return int(after_comm[11]) + int(after_comm[12]) + int(after_comm[13]) + int(after_comm[14])
+    except OSError:
+        return 0
+
+
+def sample_host_cpu_window(duration_sec: float, sub_sec: float = 0.5) -> dict[str, float]:
+    """Sample /proc/stat over duration_sec and return aggregate + peak sub-window busy%."""
+    steps = max(1, int(round(duration_sec / sub_sec)))
+    step_dt = duration_sec / steps
+    b0, i0, s0 = read_proc_stat_totals()
+    prev_b, prev_i = b0, i0
+    max_sub_pct = 0.0
+    for _ in range(steps):
+        time.sleep(step_dt)
+        bn, in_, _ = read_proc_stat_totals()
+        db_s = max(0, bn - prev_b)
+        di_s = max(0, in_ - prev_i)
+        tot_s = db_s + di_s
+        sub_pct = (100.0 * db_s / tot_s) if tot_s > 0 else 0.0
+        if sub_pct > max_sub_pct:
+            max_sub_pct = sub_pct
+        prev_b, prev_i = bn, in_
+    b1, i1, s1 = read_proc_stat_totals()
+    db = max(0, b1 - b0)
+    di = max(0, i1 - i0)
+    ds = max(0, s1 - s0)
+    tot = db + di
+    busy_pct = (100.0 * db / tot) if tot > 0 else 0.0
+    steal_pct = (100.0 * ds / tot) if tot > 0 else 0.0
+    l1, l5, l15, running, total_tasks = read_loadavg()
+    return {
+        "busy_pct": round(busy_pct, 2),
+        "max_sub_pct": round(max_sub_pct, 2),
+        "steal_pct": round(steal_pct, 2),
+        "load1": l1,
+        "load5": l5,
+        "load15": l15,
+        "running_tasks": running,
+        "total_tasks": total_tasks,
+    }
+
+
+class HostIdleGate:
+    """Pre-trial, during-trial (non-QEMU subtraction), and post-trial host CPU gate."""
+
+    def __init__(
+        self,
+        enabled: bool = False,
+        pre_sample_sec: float = 3.5,
+        post_sample_sec: float = 1.0,
+        max_idle_cpu_pct: float = 10.0,
+        max_sub_cpu_pct: float = 12.0,
+        max_bg_cpu_pct: float = 10.0,
+        max_loadavg: float = 1.8,
+        strict_loadavg: bool = False,
+        max_running_tasks: int = 2,
+        max_trial_retries: int = 8,
+        idle_timeout_sec: float = 600.0,
+        fail_fast_busy: bool = False,
+    ):
+        self.enabled = enabled
+        self.pre_sample_sec = pre_sample_sec
+        self.post_sample_sec = post_sample_sec
+        self.max_idle_cpu_pct = max_idle_cpu_pct
+        self.max_sub_cpu_pct = max_sub_cpu_pct
+        self.max_bg_cpu_pct = max_bg_cpu_pct
+        self.max_loadavg = max_loadavg
+        self.strict_loadavg = strict_loadavg
+        self.max_running_tasks = max_running_tasks
+        self.max_trial_retries = max_trial_retries
+        self.idle_timeout_sec = idle_timeout_sec
+        self.fail_fast_busy = fail_fast_busy
+
+        self.accepted_trials = 0
+        self.discarded_trials = 0
+        self.wait_polls = 0
+        self.max_observed_pre_pct = 0.0
+        self.max_observed_bg_pct = 0.0
+        self.max_observed_post_pct = 0.0
+        self._own_load1 = 0.0
+        self._last_ts = time.monotonic()
+
+    def _decay_own_load(self, now: float | None = None) -> float:
+        ts = time.monotonic() if now is None else now
+        dt = max(0.0, ts - self._last_ts)
+        self._own_load1 *= math.exp(-dt / 60.0)
+        self._last_ts = ts
+        return self._own_load1
+
+    def record_own_qemu_run(self, duration_sec: float, avg_qemu_cores: float) -> None:
+        now = time.monotonic()
+        # First decay up to the start of the QEMU run if needed, then integrate run window.
+        idle_dt = max(0.0, (now - self._last_ts) - max(0.0, duration_sec))
+        if idle_dt > 0:
+            self._own_load1 *= math.exp(-idle_dt / 60.0)
+        if duration_sec > 0:
+            decay = math.exp(-duration_sec / 60.0)
+            self._own_load1 = self._own_load1 * decay + max(0.0, avg_qemu_cores) * (1.0 - decay)
+        self._last_ts = now
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "pre_sample_sec": self.pre_sample_sec,
+            "post_sample_sec": self.post_sample_sec,
+            "max_idle_cpu_pct": self.max_idle_cpu_pct,
+            "max_bg_cpu_pct": self.max_bg_cpu_pct,
+            "max_loadavg": self.max_loadavg,
+            "accepted_trials": self.accepted_trials,
+            "discarded_trials": self.discarded_trials,
+            "wait_polls": self.wait_polls,
+            "max_accepted_pre_cpu_pct": round(self.max_observed_pre_pct, 2),
+            "max_accepted_bg_cpu_pct": round(self.max_observed_bg_pct, 2),
+            "max_accepted_post_cpu_pct": round(self.max_observed_post_pct, 2),
+        }
+
+    def _is_pre_quiet(self, snap: dict[str, float]) -> tuple[bool, str]:
+        own_l1 = self._decay_own_load()
+        ext_load1 = max(0.0, snap["load1"] - own_l1)
+        reasons: list[str] = []
+        if snap["busy_pct"] > self.max_idle_cpu_pct:
+            reasons.append(f"busy={snap['busy_pct']:.2f}%>{self.max_idle_cpu_pct:.1f}%")
+        if snap["max_sub_pct"] > self.max_sub_cpu_pct:
+            reasons.append(f"peak_sub={snap['max_sub_pct']:.2f}%>{self.max_sub_cpu_pct:.1f}%")
+        ultra_quiet_now = (
+            not self.strict_loadavg
+            and snap["busy_pct"] <= 6.0
+            and snap["max_sub_pct"] <= 12.0
+            and int(snap["running_tasks"]) <= 2
+        )
+        if ext_load1 > self.max_loadavg and not ultra_quiet_now:
+            reasons.append(
+                f"ext_load1={ext_load1:.2f}>{self.max_loadavg:.2f} "
+                f"(raw={snap['load1']:.2f}, own={own_l1:.2f})"
+            )
+        if int(snap["running_tasks"]) > self.max_running_tasks:
+            reasons.append(f"runnable={int(snap['running_tasks'])}>{self.max_running_tasks}")
+        return (len(reasons) == 0), ", ".join(reasons)
+
+    def wait_for_pre_idle(self, label: str) -> dict[str, float]:
+        if not self.enabled:
+            return {}
+        deadline = time.monotonic() + self.idle_timeout_sec
+        attempt = 0
+        while True:
+            snap = sample_host_cpu_window(self.pre_sample_sec, sub_sec=1.0)
+            quiet, why = self._is_pre_quiet(snap)
+            if quiet:
+                return snap
+            self.wait_polls += 1
+            attempt += 1
+            msg = (
+                f"[idle-gate] host busy before {label}: {why} "
+                f"(busy={snap['busy_pct']:.2f}%, load={snap['load1']:.2f}, "
+                f"run={int(snap['running_tasks'])}/{int(snap['total_tasks'])})"
+            )
+            log(msg)
+            if self.fail_fast_busy and attempt >= 2:
+                raise HostBusyError(msg)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for idle host before {label}: {why}")
+
+    def verify_post_trial(
+        self,
+        label: str,
+        pre_snap: dict[str, float],
+        bg_cpu_pct: float,
+        steal_pct: float,
+    ) -> tuple[bool, str]:
+        if not self.enabled:
+            return True, ""
+        post_snap = sample_host_cpu_window(self.post_sample_sec, sub_sec=1.0)
+        reasons: list[str] = []
+        if bg_cpu_pct > self.max_bg_cpu_pct:
+            reasons.append(f"during_bg_cpu={bg_cpu_pct:.2f}%>{self.max_bg_cpu_pct:.1f}%")
+        if steal_pct > 2.0:
+            reasons.append(f"steal={steal_pct:.2f}%>2.0%")
+        post_limit = self.max_idle_cpu_pct + 3.0
+        if post_snap["busy_pct"] > post_limit:
+            reasons.append(f"post_busy={post_snap['busy_pct']:.2f}%>{post_limit:.1f}%")
+        if int(post_snap["running_tasks"]) > self.max_running_tasks + 1:
+            reasons.append(f"post_runnable={int(post_snap['running_tasks'])}")
+        if reasons:
+            self.discarded_trials += 1
+            why = ", ".join(reasons)
+            log(
+                f"[idle-gate] DISCARDING tainted trial {label}: {why} "
+                f"(pre={pre_snap.get('busy_pct', 0.0):.2f}%, bg={bg_cpu_pct:.2f}%, "
+                f"post={post_snap['busy_pct']:.2f}%, load1={post_snap['load1']:.2f})"
+            )
+            return False, why
+
+        self.accepted_trials += 1
+        self.max_observed_pre_pct = max(self.max_observed_pre_pct, pre_snap.get("busy_pct", 0.0))
+        self.max_observed_bg_pct = max(self.max_observed_bg_pct, bg_cpu_pct)
+        self.max_observed_post_pct = max(self.max_observed_post_pct, post_snap["busy_pct"])
+        log(
+            f"[idle-gate] CLEAN trial {label}: pre={pre_snap.get('busy_pct', 0.0):.2f}%, "
+            f"bg_non_qemu={bg_cpu_pct:.2f}%, post={post_snap['busy_pct']:.2f}%, "
+            f"load1={post_snap['load1']:.2f}"
+        )
+        return True, ""
+
+    def run_gated_trial(self, label: str, fn: Any) -> Any:
+        """Execute `fn() -> (result, bg_cpu_pct, steal_pct)` with automatic spike retry."""
+        if not self.enabled:
+            res, _, _ = fn()
+            return res
+        for retry in range(self.max_trial_retries):
+            tlabel = label if retry == 0 else f"{label}[retry#{retry}]"
+            pre_snap = self.wait_for_pre_idle(tlabel)
+            res, bg_cpu_pct, steal_pct = fn()
+            ok, _ = self.verify_post_trial(tlabel, pre_snap, bg_cpu_pct, steal_pct)
+            if ok:
+                return res
+        raise HostBusyError(
+            f"Exceeded {self.max_trial_retries} spike-discard retries on {label}"
+        )
 
 
 def log(msg: str) -> None:
@@ -458,10 +711,22 @@ class QemuSession:
         self.proc: subprocess.Popen[bytes] | None = None
         self.raw_log = bytearray()
         self.boot_wall_ns = 0
+        self._host_b0 = 0
+        self._host_i0 = 0
+        self._host_s0 = 0
+        self._self_j0 = 0
+        self._t_enter = 0.0
+        self.session_wall_sec = 0.0
+        self.avg_qemu_cores = 0.0
+        self.bg_cpu_pct = 0.0
+        self.steal_pct = 0.0
 
     def __enter__(self) -> "QemuSession":
         self.tmp_img = copy_temp_fs_img(self.src_img, f"{self.label}-{self.arch}")
         cmd = make_qemu_cmd(self.tree_dir, self.arch, self.cpus, self.tmp_img)
+        self._host_b0, self._host_i0, self._host_s0 = read_proc_stat_totals()
+        self._self_j0 = read_pid_jiffies(os.getpid())
+        self._t_enter = time.monotonic()
         t0 = time.monotonic_ns()
         self.proc = subprocess.Popen(
             cmd,
@@ -476,8 +741,27 @@ class QemuSession:
         self.boot_wall_ns = time.monotonic_ns() - t0
         return self
 
+    def snapshot_bg_cpu(self) -> tuple[float, float]:
+        """Compute non-QEMU background host CPU% and steal% accumulated during session."""
+        qemu_j = read_pid_jiffies(self.proc.pid) if self.proc is not None else 0
+        hb1, hi1, hs1 = read_proc_stat_totals()
+        sj1 = read_pid_jiffies(os.getpid())
+        self.session_wall_sec = max(0.001, time.monotonic() - self._t_enter)
+        clk_tck = float(os.sysconf("SC_CLK_TCK"))
+        self.avg_qemu_cores = qemu_j / (clk_tck * self.session_wall_sec)
+        d_hb = max(0, hb1 - self._host_b0)
+        d_hi = max(0, hi1 - self._host_i0)
+        d_hs = max(0, hs1 - self._host_s0)
+        d_tot = d_hb + d_hi
+        d_self = max(0, sj1 - self._self_j0)
+        d_other = max(0, d_hb - qemu_j - d_self)
+        self.bg_cpu_pct = (100.0 * d_other / d_tot) if d_tot > 0 else 0.0
+        self.steal_pct = (100.0 * d_hs / d_tot) if d_tot > 0 else 0.0
+        return self.bg_cpu_pct, self.steal_pct
+
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         if self.proc is not None:
+            self.snapshot_bg_cpu()
             try:
                 if self.proc.poll() is None and self.proc.stdin:
                     self.proc.stdin.write(b"\x01x")
@@ -629,79 +913,126 @@ def run_macro_suite(
     arch: str,
     trials: int,
     long_trials: int,
+    idle_gate: HostIdleGate,
+    run_boot_vfs: bool = True,
+    run_usertests: bool = True,
+    skip_completed: bool = False,
+    existing: dict[str, Any] | None = None,
+    on_progress: Any = None,
 ) -> dict[str, Any]:
-    boot_sec: list[float] = []
-    xv6_sec: list[float] = []
-    xv6_ticks: list[str] = []
-    ext2_sec: list[float] = []
-    ext2_ticks: list[str] = []
-    fat_sec: list[float] = []
-    fat_ticks: list[str] = []
+    out: dict[str, Any] = dict(existing) if existing else {}
 
-    for t in range(trials):
-        log(f"[{group_id}:{arch}] macro boot + vfsbench trial {t + 1}/{trials}")
-        with QemuSession(tree_dir, arch, cpus=3, label=f"{group_id}-macro-t{t + 1}") as sess:
-            boot_sec.append(sess.boot_wall_ns / 1e9)
+    if run_boot_vfs and not (skip_completed and "vfsbench_fat32_s" in out):
+        partial_bv: list[list[Any]] = list(out.get("_partial_boot_vfs", []))
+        for t in range(len(partial_bv), trials):
+            label = f"{group_id}:{arch}:macro-t{t + 1}/{trials}"
+            log(f"[{group_id}:{arch}] macro boot + vfsbench trial {t + 1}/{trials}")
 
-            out_x, ns_x = sess.run_cmd(
-                "vfsbench /bench.tmp 3 128",
-                timeout_sec=120.0,
-                expect_substr="vfsbench: read",
-            )
-            mw = VFSBENCH_W_RE.search(out_x)
-            mr = VFSBENCH_R_RE.search(out_x)
-            if not mw or not mr:
-                raise RuntimeError(f"failed to parse xv6fs vfsbench output:\n{out_x}")
-            xv6_sec.append(ns_x / 1e9)
-            xv6_ticks.append(f"{mw.group(1)}t/{mr.group(1)}t")
+            def _once(idx: int = t) -> tuple[tuple[float, float, str, float, str, float, str], float, float]:
+                with QemuSession(
+                    tree_dir, arch, cpus=3, label=f"{group_id}-macro-t{idx + 1}"
+                ) as sess:
+                    b_s = sess.boot_wall_ns / 1e9
 
-            sess.run_cmd("mkdir /mnt", timeout_sec=30.0)
-            sess.run_cmd("mount ext2 /mnt", timeout_sec=30.0, expect_substr="mount: ext2")
-            out_e, ns_e = sess.run_cmd(
-                "vfsbench /mnt/bench.tmp 3 256",
-                timeout_sec=180.0,
-                expect_substr="vfsbench: read",
-            )
-            mw = VFSBENCH_W_RE.search(out_e)
-            mr = VFSBENCH_R_RE.search(out_e)
-            if not mw or not mr:
-                raise RuntimeError(f"failed to parse ext2 vfsbench output:\n{out_e}")
-            ext2_sec.append(ns_e / 1e9)
-            ext2_ticks.append(f"{mw.group(1)}t/{mr.group(1)}t")
+                    out_x, ns_x = sess.run_cmd(
+                        "vfsbench /bench.tmp 3 128",
+                        timeout_sec=120.0,
+                        expect_substr="vfsbench: read",
+                    )
+                    mw_x = VFSBENCH_W_RE.search(out_x)
+                    mr_x = VFSBENCH_R_RE.search(out_x)
+                    if not mw_x or not mr_x:
+                        raise RuntimeError(f"failed to parse xv6fs vfsbench output:\n{out_x}")
 
-            sess.run_cmd("mkdir /fat", timeout_sec=30.0)
-            sess.run_cmd("mount fat32 /fat", timeout_sec=30.0, expect_substr="mount: fat32")
-            out_f, ns_f = sess.run_cmd(
-                "vfsbench /fat/bench.tmp 3 256",
-                timeout_sec=180.0,
-                expect_substr="vfsbench: read",
-            )
-            mw = VFSBENCH_W_RE.search(out_f)
-            mr = VFSBENCH_R_RE.search(out_f)
-            if not mw or not mr:
-                raise RuntimeError(f"failed to parse fat32 vfsbench output:\n{out_f}")
-            fat_sec.append(ns_f / 1e9)
-            fat_ticks.append(f"{mw.group(1)}t/{mr.group(1)}t")
+                    sess.run_cmd("mkdir /mnt", timeout_sec=30.0)
+                    sess.run_cmd("mount ext2 /mnt", timeout_sec=30.0, expect_substr="mount: ext2")
+                    out_e, ns_e = sess.run_cmd(
+                        "vfsbench /mnt/bench.tmp 3 256",
+                        timeout_sec=180.0,
+                        expect_substr="vfsbench: read",
+                    )
+                    mw_e = VFSBENCH_W_RE.search(out_e)
+                    mr_e = VFSBENCH_R_RE.search(out_e)
+                    if not mw_e or not mr_e:
+                        raise RuntimeError(f"failed to parse ext2 vfsbench output:\n{out_e}")
 
-    ut_sec: list[float] = []
-    for t in range(long_trials):
-        log(f"[{group_id}:{arch}] usertests -q trial {t + 1}/{long_trials}")
-        with QemuSession(tree_dir, arch, cpus=3, label=f"{group_id}-ut-t{t + 1}") as sess:
-            _, ns_u = sess.run_cmd(
-                "usertests -q",
-                timeout_sec=600.0,
-                expect_substr="ALL TESTS PASSED",
-            )
-            ut_sec.append(ns_u / 1e9)
+                    sess.run_cmd("mkdir /fat", timeout_sec=30.0)
+                    sess.run_cmd(
+                        "mount fat32 /fat", timeout_sec=30.0, expect_substr="mount: fat32"
+                    )
+                    out_f, ns_f = sess.run_cmd(
+                        "vfsbench /fat/bench.tmp 3 256",
+                        timeout_sec=180.0,
+                        expect_substr="vfsbench: read",
+                    )
+                    mw_f = VFSBENCH_W_RE.search(out_f)
+                    mr_f = VFSBENCH_R_RE.search(out_f)
+                    if not mw_f or not mr_f:
+                        raise RuntimeError(f"failed to parse fat32 vfsbench output:\n{out_f}")
 
-    return {
-        "cold_boot_s": summarize_trials(boot_sec, 4),
-        "cold_boot_ms": summarize_trials([v * 1000.0 for v in boot_sec], 2),
-        "vfsbench_xv6fs_s": {**summarize_trials(xv6_sec, 4), "ticks": xv6_ticks},
-        "vfsbench_ext2_s": {**summarize_trials(ext2_sec, 4), "ticks": ext2_ticks},
-        "vfsbench_fat32_s": {**summarize_trials(fat_sec, 4), "ticks": fat_ticks},
-        "usertests_q_s": summarize_trials(ut_sec, 4),
-    }
+                    bg_pct, st_pct = sess.snapshot_bg_cpu()
+                    idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+                return (
+                    (
+                        b_s,
+                        ns_x / 1e9,
+                        f"{mw_x.group(1)}t/{mr_x.group(1)}t",
+                        ns_e / 1e9,
+                        f"{mw_e.group(1)}t/{mr_e.group(1)}t",
+                        ns_f / 1e9,
+                        f"{mw_f.group(1)}t/{mr_f.group(1)}t",
+                    ),
+                    bg_pct,
+                    st_pct,
+                )
+
+            b_s, x_s, x_t, e_s, e_t, f_s, f_t = idle_gate.run_gated_trial(label, _once)
+            partial_bv.append([b_s, x_s, x_t, e_s, e_t, f_s, f_t])
+            out["_partial_boot_vfs"] = partial_bv
+            if on_progress is not None:
+                on_progress(out)
+
+        boot_sec = [float(r[0]) for r in partial_bv[:trials]]
+        xv6_sec = [float(r[1]) for r in partial_bv[:trials]]
+        xv6_ticks = [str(r[2]) for r in partial_bv[:trials]]
+        ext2_sec = [float(r[3]) for r in partial_bv[:trials]]
+        ext2_ticks = [str(r[4]) for r in partial_bv[:trials]]
+        fat_sec = [float(r[5]) for r in partial_bv[:trials]]
+        fat_ticks = [str(r[6]) for r in partial_bv[:trials]]
+        out.pop("_partial_boot_vfs", None)
+        out["cold_boot_s"] = summarize_trials(boot_sec, 4)
+        out["cold_boot_ms"] = summarize_trials([v * 1000.0 for v in boot_sec], 2)
+        out["vfsbench_xv6fs_s"] = {**summarize_trials(xv6_sec, 4), "ticks": xv6_ticks}
+        out["vfsbench_ext2_s"] = {**summarize_trials(ext2_sec, 4), "ticks": ext2_ticks}
+        out["vfsbench_fat32_s"] = {**summarize_trials(fat_sec, 4), "ticks": fat_ticks}
+        if on_progress is not None:
+            on_progress(out)
+
+    if run_usertests and not (skip_completed and "usertests_q_s" in out):
+        ut_sec: list[float] = []
+        for t in range(long_trials):
+            label = f"{group_id}:{arch}:usertests-t{t + 1}/{long_trials}"
+            log(f"[{group_id}:{arch}] usertests -q trial {t + 1}/{long_trials}")
+
+            def _ut_once(idx: int = t) -> tuple[float, float, float]:
+                with QemuSession(
+                    tree_dir, arch, cpus=3, label=f"{group_id}-ut-t{idx + 1}"
+                ) as sess:
+                    _, ns_u = sess.run_cmd(
+                        "usertests -q",
+                        timeout_sec=600.0,
+                        expect_substr="ALL TESTS PASSED",
+                    )
+                    bg_pct, st_pct = sess.snapshot_bg_cpu()
+                    idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+                return ns_u / 1e9, bg_pct, st_pct
+
+            ut_sec.append(idle_gate.run_gated_trial(label, _ut_once))
+        out["usertests_q_s"] = summarize_trials(ut_sec, 4)
+        if on_progress is not None:
+            on_progress(out)
+
+    return out
 
 
 def run_special_microkernel_suites(
@@ -709,6 +1040,11 @@ def run_special_microkernel_suites(
     arch: str,
     trials: int,
     long_trials: int,
+    idle_gate: HostIdleGate,
+    only_targets: set[str] | None = None,
+    skip_completed: bool = False,
+    existing: dict[str, Any] | None = None,
+    on_progress: Any = None,
 ) -> dict[str, Any]:
     specs = [
         ("ipctest", "ipctest", "=== ALL IPC TESTS PASSED! ===", long_trials, 240.0),
@@ -716,15 +1052,37 @@ def run_special_microkernel_suites(
         ("fscktest", "fscktest", "fscktest: ALL_OK [TOKEN:FSCK_SELF_HEAL_OK_6204]", trials, 120.0),
         ("ipcdemo", "ipcdemo", "[ipcdemo] SUMMARY mode=all ok=1", trials, 120.0),
     ]
-    results: dict[str, Any] = {}
+    results: dict[str, Any] = dict(existing) if existing else {}
     for key, cmd, expect, n_trials, timeout_sec in specs:
+        if only_targets and key not in only_targets:
+            continue
+        if skip_completed and f"{key}_s" in results:
+            log(f"[c:{arch}] skipping already-completed special.{key}")
+            continue
         vals: list[float] = []
         for t in range(n_trials):
+            label = f"c:{arch}:{key}-t{t + 1}/{n_trials}"
             log(f"[c:{arch}] {key} trial {t + 1}/{n_trials}")
-            with QemuSession(tree_dir, arch, cpus=3, label=f"c-{key}-t{t + 1}") as sess:
-                _, wall_ns = sess.run_cmd(cmd, timeout_sec=timeout_sec, expect_substr=expect)
-                vals.append(wall_ns / 1e9)
+
+            def _sp_once(
+                idx: int = t,
+                c_key: str = key,
+                c_cmd: str = cmd,
+                c_exp: str = expect,
+                c_to: float = timeout_sec,
+            ) -> tuple[float, float, float]:
+                with QemuSession(
+                    tree_dir, arch, cpus=3, label=f"c-{c_key}-t{idx + 1}"
+                ) as sess:
+                    _, wall_ns = sess.run_cmd(c_cmd, timeout_sec=c_to, expect_substr=c_exp)
+                    bg_pct, st_pct = sess.snapshot_bg_cpu()
+                    idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+                return wall_ns / 1e9, bg_pct, st_pct
+
+            vals.append(idle_gate.run_gated_trial(label, _sp_once))
         results[f"{key}_s"] = summarize_trials(vals, 4)
+        if on_progress is not None:
+            on_progress(results)
     return results
 
 
@@ -789,46 +1147,82 @@ def run_microbench_mode(
     arch: str,
     mode: str,
     trials: int,
+    idle_gate: HostIdleGate,
     cpus: int = 3,
     timeout_sec: float = 300.0,
+    existing: dict[str, Any] | None = None,
+    on_progress: Any = None,
 ) -> dict[str, Any]:
-    trial_dicts: list[dict[str, dict[str, Any]]] = []
-    for t in range(trials):
+    trial_dicts: list[dict[str, dict[str, Any]]] = list(
+        (existing or {}).get("_partial_trials", [])
+    )
+    for t in range(len(trial_dicts), trials):
+        label = f"{group_id}:{arch}:mb-{mode}-c{cpus}-t{t + 1}/{trials}"
         log(f"[{group_id}:{arch}] microbench {mode} (CPUS={cpus}) trial {t + 1}/{trials}")
-        with QemuSession(
-            tree_dir, arch, cpus=cpus, label=f"{group_id}-mb-{mode}-c{cpus}-t{t + 1}"
-        ) as sess:
-            out, _ = sess.run_cmd(
-                f"microbench {mode}",
-                timeout_sec=timeout_sec,
-                expect_substr=f"[MB] SUITE {mode} ok=1",
-            )
-            trial_dicts.append(parse_microbench_output(out, mode))
-    return aggregate_microbench_trials(trial_dicts)
+
+        def _mb_once(idx: int = t) -> tuple[dict[str, dict[str, Any]], float, float]:
+            with QemuSession(
+                tree_dir, arch, cpus=cpus, label=f"{group_id}-mb-{mode}-c{cpus}-t{idx + 1}"
+            ) as sess:
+                out, _ = sess.run_cmd(
+                    f"microbench {mode}",
+                    timeout_sec=timeout_sec,
+                    expect_substr=f"[MB] SUITE {mode} ok=1",
+                )
+                bg_pct, st_pct = sess.snapshot_bg_cpu()
+                idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+            return parse_microbench_output(out, mode), bg_pct, st_pct
+
+        trial_dicts.append(idle_gate.run_gated_trial(label, _mb_once))
+        if on_progress is not None and len(trial_dicts) < trials:
+            on_progress({"_partial_trials": trial_dicts})
+    return aggregate_microbench_trials(trial_dicts[:trials])
 
 
 def run_clean_boot_mttr(
     tree_dir: Path,
     arch: str,
     trials: int,
+    idle_gate: HostIdleGate,
+    only_targets: list[str] | None = None,
+    skip_completed: bool = False,
+    existing: dict[str, Any] | None = None,
+    on_progress: Any = None,
 ) -> dict[str, Any]:
     """Run each MTTR service target from a brand-new, unpolluted QEMU boot."""
-    all_targets: dict[str, Any] = {}
-    for svc in MTTR_TARGETS:
+    all_targets: dict[str, Any] = dict(existing) if existing else {}
+    targets = only_targets if only_targets else MTTR_TARGETS
+    for svc in targets:
+        rec_key = "mttr_avalanche6" if svc in ("avalanche", "avalanche6") else f"mttr_{svc}"
+        if skip_completed and rec_key in all_targets:
+            log(f"[c:{arch}] skipping already-completed mttr_one {svc}")
+            continue
         trial_dicts: list[dict[str, dict[str, Any]]] = []
         for t in range(trials):
+            label = f"c:{arch}:mttr_one-{svc}-t{t + 1}/{trials}"
             log(f"[c:{arch}] clean-boot mttr_one {svc} trial {t + 1}/{trials}")
-            with QemuSession(
-                tree_dir, arch, cpus=3, label=f"c-mttr-{svc}-t{t + 1}"
-            ) as sess:
-                out, _ = sess.run_cmd(
-                    f"microbench mttr_one {svc}",
-                    timeout_sec=120.0,
-                    expect_substr="[MB] SUITE mttr_one ok=1",
-                )
-                trial_dicts.append(parse_microbench_output(out, "mttr_one"))
+
+            def _mttr_once(
+                idx: int = t, c_svc: str = svc
+            ) -> tuple[dict[str, dict[str, Any]], float, float]:
+                with QemuSession(
+                    tree_dir, arch, cpus=3, label=f"c-mttr-{c_svc}-t{idx + 1}"
+                ) as sess:
+                    out, _ = sess.run_cmd(
+                        f"microbench mttr_one {c_svc}",
+                        timeout_sec=120.0,
+                        expect_substr="[MB] SUITE mttr_one ok=1",
+                    )
+                    bg_pct, st_pct = sess.snapshot_bg_cpu()
+                    idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+                    idle_gate.record_own_qemu_run(sess.session_wall_sec, sess.avg_qemu_cores)
+                return parse_microbench_output(out, "mttr_one"), bg_pct, st_pct
+
+            trial_dicts.append(idle_gate.run_gated_trial(label, _mttr_once))
         agg = aggregate_microbench_trials(trial_dicts)
         all_targets.update(agg)
+        if on_progress is not None:
+            on_progress(all_targets)
     return all_targets
 
 
@@ -847,7 +1241,10 @@ def main() -> int:
     parser.add_argument(
         "--suites",
         default="all",
-        help="comma list: all or static,macro,ipc,tax,proc,fs,smp,mttr,special",
+        help=(
+            "comma list: all or prepare,static,macro,macro_boot_vfs,usertests,"
+            "ipc,tax,proc,fs,smp,mttr,special"
+        ),
     )
     parser.add_argument("--trials", type=int, default=3, help="trials per standard workload")
     parser.add_argument(
@@ -855,6 +1252,102 @@ def main() -> int:
         type=int,
         default=2,
         help="trials per long regression suite (usertests -q, ipctest, svcrecovertest)",
+    )
+    parser.add_argument(
+        "--smp-cpus",
+        default="1,2,3,4",
+        help="comma list of SMP vCPU counts for smp suite (default: 1,2,3,4)",
+    )
+    parser.add_argument(
+        "--mttr-targets",
+        default="",
+        help="optional comma subset of MTTR_TARGETS for mttr suite",
+    )
+    parser.add_argument(
+        "--special-targets",
+        default="",
+        help="optional comma subset of special suites (ipctest,svcrecovertest,fscktest,ipcdemo)",
+    )
+    parser.add_argument(
+        "--skip-build-c",
+        action="store_true",
+        help="reuse already built Group C kernel/fs.img when unchanged",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="merge newly measured suites into existing --out-json report",
+    )
+    parser.add_argument(
+        "--skip-completed",
+        action="store_true",
+        help="when used with --resume, skip suites/CPUs/targets already present in --out-json",
+    )
+    parser.add_argument(
+        "--wait-idle",
+        action="store_true",
+        help=(
+            "gate every trial on quiet host CPU (/proc/stat + /proc/loadavg) and "
+            "discard/retry any trial with background host CPU spikes"
+        ),
+    )
+    parser.add_argument(
+        "--idle-sample-sec",
+        type=float,
+        default=3.5,
+        help="pre-trial /proc/stat sampling duration in seconds (default: 3.5)",
+    )
+    parser.add_argument(
+        "--post-sample-sec",
+        type=float,
+        default=1.0,
+        help="post-trial /proc/stat verification duration in seconds (default: 1.0)",
+    )
+    parser.add_argument(
+        "--max-idle-cpu-pct",
+        type=float,
+        default=10.0,
+        help="max host non-idle CPU%% allowed before starting a trial (default: 10.0)",
+    )
+    parser.add_argument(
+        "--max-bg-cpu-pct",
+        type=float,
+        default=10.0,
+        help="max non-QEMU background host CPU%% allowed during a trial (default: 10.0)",
+    )
+    parser.add_argument(
+        "--max-loadavg",
+        type=float,
+        default=1.8,
+        help="max 1-minute external /proc/loadavg allowed before starting a trial (default: 1.8)",
+    )
+    parser.add_argument(
+        "--strict-loadavg",
+        action="store_true",
+        help="enforce --max-loadavg even when real-time /proc/stat is <5%% and runnable==1",
+    )
+    parser.add_argument(
+        "--max-running-tasks",
+        type=int,
+        default=2,
+        help="max runnable tasks in /proc/loadavg before starting a trial (default: 2)",
+    )
+    parser.add_argument(
+        "--max-trial-retries",
+        type=int,
+        default=8,
+        help="max spike-discard retries per trial (default: 8)",
+    )
+    parser.add_argument(
+        "--idle-timeout-sec",
+        type=float,
+        default=600.0,
+        help="max seconds to wait for pre-trial host idle in standalone mode (default: 600)",
+    )
+    parser.add_argument(
+        "--fail-fast-busy",
+        action="store_true",
+        help="checkpoint and exit with code 75 immediately when host is busy (for schedule timers)",
     )
     parser.add_argument("--group-a-ref", default="exp/group-a-baseline-v2")
     parser.add_argument("--group-b-ref", default="exp/group-b-monolithic-v2")
@@ -882,6 +1375,31 @@ def main() -> int:
         suites = {"static", "macro", "ipc", "tax", "proc", "fs", "smp", "mttr", "special"}
     else:
         suites = set(raw_suites)
+
+    smp_cpus = [int(x) for x in parse_csv_arg(args.smp_cpus)]
+    mttr_subset = parse_csv_arg(args.mttr_targets) or None
+    special_subset = set(parse_csv_arg(args.special_targets)) if args.special_targets else None
+
+    idle_gate = HostIdleGate(
+        enabled=args.wait_idle,
+        pre_sample_sec=args.idle_sample_sec,
+        post_sample_sec=args.post_sample_sec,
+        max_idle_cpu_pct=args.max_idle_cpu_pct,
+        max_sub_cpu_pct=max(args.max_idle_cpu_pct * 1.8, 18.0),
+        max_bg_cpu_pct=args.max_bg_cpu_pct,
+        max_loadavg=args.max_loadavg,
+        strict_loadavg=args.strict_loadavg,
+        max_running_tasks=args.max_running_tasks,
+        max_trial_retries=args.max_trial_retries,
+        idle_timeout_sec=args.idle_timeout_sec,
+        fail_fast_busy=args.fail_fast_busy,
+    )
+
+    out_path = Path(args.out_json).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    prev_report: dict[str, Any] = {}
+    if args.resume and out_path.is_file():
+        prev_report = json.loads(out_path.read_text(encoding="utf-8"))
 
     work_dir = Path(args.work_dir).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -913,13 +1431,21 @@ def main() -> int:
             sha_a = subprocess.check_output(
                 ["git", "rev-parse", args.group_a_ref], cwd=ROOT, text=True
             ).strip()
-            static_metrics["a"] = {
-                "ref": args.group_a_ref,
-                "commit": sha_a,
-                "kernel_source": scan_source_loc(dir_a, "src/kernel"),
-                "user_srv_source": {"files": 0, "lines": 0, "header_files": 0, "header_lines": 0},
-                "elf": {arch: inspect_kernel_elf(dir_a, arch) for arch in arches},
-            }
+            if "a" in prev_report.get("static", {}):
+                static_metrics["a"] = prev_report["static"]["a"]
+            else:
+                static_metrics["a"] = {
+                    "ref": args.group_a_ref,
+                    "commit": sha_a,
+                    "kernel_source": scan_source_loc(dir_a, "src/kernel"),
+                    "user_srv_source": {
+                        "files": 0,
+                        "lines": 0,
+                        "header_files": 0,
+                        "header_lines": 0,
+                    },
+                    "elf": {arch: inspect_kernel_elf(dir_a, arch) for arch in arches},
+                }
         group_dirs["a"] = dir_a
         group_commits["a"] = sha_a
 
@@ -949,7 +1475,16 @@ def main() -> int:
     if "c" in groups:
         sha_c = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         targets_c = ["kernel/kernel"] if suites == {"static"} else ["kernel/kernel", "fs.img"]
-        build_group_tree(ROOT, arches, targets_c)
+        need_build_c = not args.skip_build_c or any(
+            not (ROOT / "build" / arch / "kernel" / "kernel").is_file()
+            or (
+                "fs.img" in targets_c
+                and not (ROOT / "build" / arch / "fs.img").is_file()
+            )
+            for arch in arches
+        )
+        if need_build_c:
+            build_group_tree(ROOT, arches, targets_c)
         static_metrics["c"] = {
             "ref": "HEAD",
             "commit": sha_c,
@@ -960,24 +1495,34 @@ def main() -> int:
         group_dirs["c"] = ROOT
         group_commits["c"] = sha_c
 
-    out_path = Path(args.out_json).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    merged_static = dict(prev_report.get("static", {}))
+    merged_static.update(static_metrics)
+    merged_commits = dict(prev_report.get("config", {}).get("commits", {}))
+    merged_commits.update(group_commits)
+    merged_runtime: dict[str, dict[str, Any]] = {}
+    for g_key, g_val in prev_report.get("runtime", {}).items():
+        merged_runtime[g_key] = {a_key: dict(a_val) for a_key, a_val in g_val.items()}
+    for g in groups:
+        g_map = merged_runtime.setdefault(g, {})
+        for arch in arches:
+            g_map.setdefault(arch, {})
 
     report: dict[str, Any] = {
-        "host": detect_host_info(),
+        "host": {**detect_host_info(), "idle_gate": idle_gate.summary()},
         "config": {
-            "groups": groups,
-            "arches": arches,
-            "suites": sorted(suites),
+            "groups": sorted(set(prev_report.get("config", {}).get("groups", [])) | set(groups)),
+            "arches": sorted(set(prev_report.get("config", {}).get("arches", [])) | set(arches)),
+            "suites": sorted(set(prev_report.get("config", {}).get("suites", [])) | suites),
             "trials": args.trials,
             "long_trials": args.long_trials,
-            "commits": group_commits,
+            "commits": merged_commits,
         },
-        "static": static_metrics,
-        "runtime": {g: {a: {} for a in arches} for g in groups},
+        "static": merged_static,
+        "runtime": merged_runtime,
     }
 
     def save_checkpoint() -> None:
+        report["host"]["idle_gate"] = idle_gate.summary()
         tmp_json = out_path.with_suffix(".json.tmp")
         tmp_json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp_json.replace(out_path)
@@ -985,51 +1530,130 @@ def main() -> int:
     save_checkpoint()
 
     # Execute runtime suites strictly sequentially (JOBS=1)
-    for g in groups:
-        tdir = group_dirs[g]
-        for arch in arches:
-            g_res = report["runtime"][g][arch]
-            if "macro" in suites:
-                g_res["macro"] = run_macro_suite(
-                    tdir, g, arch, trials=args.trials, long_trials=args.long_trials
-                )
-                save_checkpoint()
-            if "ipc" in suites:
-                g_res["ipc"] = run_microbench_mode(
-                    tdir, g, arch, "ipc", trials=args.trials, cpus=3
-                )
-                save_checkpoint()
-            if "tax" in suites:
-                g_res["tax"] = run_microbench_mode(
-                    tdir, g, arch, "tax", trials=args.trials, cpus=3
-                )
-                save_checkpoint()
-            if "proc" in suites:
-                g_res["proc"] = run_microbench_mode(
-                    tdir, g, arch, "proc", trials=args.trials, cpus=3
-                )
-                save_checkpoint()
-            if "fs" in suites:
-                g_res["fs"] = run_microbench_mode(
-                    tdir, g, arch, "fs", trials=args.trials, cpus=3, timeout_sec=600.0
-                )
-                save_checkpoint()
-            if "smp" in suites:
-                smp_res: dict[str, Any] = {}
-                g_res["smp"] = smp_res
-                for cpus in (1, 2, 3, 4):
-                    smp_res[f"cpus_{cpus}"] = run_microbench_mode(
-                        tdir, g, arch, "smp", trials=args.trials, cpus=cpus, timeout_sec=600.0
+    try:
+        for g in groups:
+            tdir = group_dirs[g]
+            for arch in arches:
+                g_res = report["runtime"][g][arch]
+                if "macro" in suites or "macro_boot_vfs" in suites or "usertests" in suites:
+                    def _on_macro(val: dict[str, Any], target: dict[str, Any] = g_res) -> None:
+                        target["macro"] = dict(val)
+                        save_checkpoint()
+
+                    g_res["macro"] = run_macro_suite(
+                        tdir,
+                        g,
+                        arch,
+                        trials=args.trials,
+                        long_trials=args.long_trials,
+                        idle_gate=idle_gate,
+                        run_boot_vfs=("macro" in suites or "macro_boot_vfs" in suites),
+                        run_usertests=("macro" in suites or "usertests" in suites),
+                        skip_completed=args.skip_completed,
+                        existing=g_res.get("macro"),
+                        on_progress=_on_macro,
                     )
                     save_checkpoint()
-            if g == "c" and "mttr" in suites:
-                g_res["mttr"] = run_clean_boot_mttr(tdir, arch, trials=args.trials)
-                save_checkpoint()
-            if g == "c" and "special" in suites:
-                g_res["special"] = run_special_microkernel_suites(
-                    tdir, arch, trials=args.trials, long_trials=args.long_trials
-                )
-                save_checkpoint()
+                for mb_mode, mb_to in (
+                    ("ipc", 300.0),
+                    ("tax", 300.0),
+                    ("proc", 300.0),
+                    ("fs", 600.0),
+                ):
+                    if mb_mode in suites:
+                        cur_mb = g_res.get(mb_mode)
+                        if args.skip_completed and cur_mb and "_partial_trials" not in cur_mb:
+                            log(f"[{g}:{arch}] skipping already-completed {mb_mode}")
+                        else:
+                            def _on_mb(
+                                val: dict[str, Any],
+                                target: dict[str, Any] = g_res,
+                                key: str = mb_mode,
+                            ) -> None:
+                                target[key] = dict(val)
+                                save_checkpoint()
+
+                            g_res[mb_mode] = run_microbench_mode(
+                                tdir,
+                                g,
+                                arch,
+                                mb_mode,
+                                trials=args.trials,
+                                idle_gate=idle_gate,
+                                cpus=3,
+                                timeout_sec=mb_to,
+                                existing=cur_mb,
+                                on_progress=_on_mb,
+                            )
+                            save_checkpoint()
+                if "smp" in suites:
+                    smp_res: dict[str, Any] = dict(g_res.get("smp", {}))
+                    g_res["smp"] = smp_res
+                    for cpus in smp_cpus:
+                        ckey = f"cpus_{cpus}"
+                        cur_smp = smp_res.get(ckey)
+                        if args.skip_completed and cur_smp and "_partial_trials" not in cur_smp:
+                            log(f"[{g}:{arch}] skipping already-completed smp.{ckey}")
+                            continue
+
+                        def _on_smp(
+                            val: dict[str, Any],
+                            target: dict[str, Any] = smp_res,
+                            key: str = ckey,
+                        ) -> None:
+                            target[key] = dict(val)
+                            save_checkpoint()
+
+                        smp_res[ckey] = run_microbench_mode(
+                            tdir,
+                            g,
+                            arch,
+                            "smp",
+                            trials=args.trials,
+                            idle_gate=idle_gate,
+                            cpus=cpus,
+                            timeout_sec=600.0,
+                            existing=cur_smp,
+                            on_progress=_on_smp,
+                        )
+                        save_checkpoint()
+                if g == "c" and "mttr" in suites:
+                    def _on_mttr(val: dict[str, Any], target: dict[str, Any] = g_res) -> None:
+                        target["mttr"] = dict(val)
+                        save_checkpoint()
+
+                    g_res["mttr"] = run_clean_boot_mttr(
+                        tdir,
+                        arch,
+                        trials=args.trials,
+                        idle_gate=idle_gate,
+                        only_targets=mttr_subset,
+                        skip_completed=args.skip_completed,
+                        existing=g_res.get("mttr"),
+                        on_progress=_on_mttr,
+                    )
+                    save_checkpoint()
+                if g == "c" and "special" in suites:
+                    def _on_special(val: dict[str, Any], target: dict[str, Any] = g_res) -> None:
+                        target["special"] = dict(val)
+                        save_checkpoint()
+
+                    g_res["special"] = run_special_microkernel_suites(
+                        tdir,
+                        arch,
+                        trials=args.trials,
+                        long_trials=args.long_trials,
+                        idle_gate=idle_gate,
+                        only_targets=special_subset,
+                        skip_completed=args.skip_completed,
+                        existing=g_res.get("special"),
+                        on_progress=_on_special,
+                    )
+                    save_checkpoint()
+    except HostBusyError as exc:
+        save_checkpoint()
+        log(f"[idle-gate] Checkpointed partial results to {out_path} and exiting 75: {exc}")
+        return 75
 
     save_checkpoint()
     log(f"Benchmark sweep complete! Saved JSON report to {out_path}")
