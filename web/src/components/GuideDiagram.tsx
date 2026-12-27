@@ -292,7 +292,7 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
         <svg viewBox="0 0 320 154" className="guide-svg" role="img" aria-label="双架构性能优化与实时 ELF 体量检测示意图">
           {/* Top: Performance bars */}
           <rect x="12" y="10" width="296" height="72" rx="7" fill="#FFFFFF" stroke="#D4D2C9" />
-          <text x="22" y="26" fontSize="9.5" fontWeight="700" fill="#1A1A18">端到端速度反超宏内核基线（越短越快）</text>
+          <text x="22" y="26" fontSize="9.5" fontWeight="700" fill="#1A1A18">相对重构起点端到端净提速（越短越快）</text>
 
           <text x="22" y="44" fontSize="8.5" fill="#6B6962">宏内核 c4efc2f</text>
           <rect x="104" y="35" width="186" height="11" rx="3" fill="#C7C5BC" />

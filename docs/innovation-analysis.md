@@ -106,13 +106,13 @@
 
 核心测试源码见 [svcrecovertest.c](../src/user/tests/svcrecovertest.c#L1583)、[vfsrecovertest.c](../src/user/tests/vfsrecovertest.c#L607)、[vfsinflighttest.c](../src/user/tests/vfsinflighttest.c#L478)、[vfsfullwritetest.c](../src/user/tests/vfsfullwritetest.c#L493) 与 [fscktest.c](../src/user/tests/fscktest.c#L455)，并发磁盘隔离见 [run_parallel.py](../tests/runner/run_parallel.py#L103) 与 [run_qemu_case.py](../tests/runner/run_qemu_case.py#L42)；`dvmmaptest` 与 `pmemtest` 则用于按需验证普通用户进程调用设备/固定内存系统调用的权限拒绝。
 
-### 3.3 微内核约束下的双架构性能与异步流水线优化
+### 3.3 微内核隔离税量化与双架构异步流水线优化
 
-用户态 9 服务拆分引入了额外的 IPC 切换与跨进程拷贝，团队在虚存、陷入入口、块缓存、服务池化与单线程异步流水线上做了系统级协同优化，使微内核在全部测试负载上大幅反超宏内核基线。
+用户态 9 服务拆分必然引入额外的跨地址空间 IPC 切换、拷贝与服务调度开销（microkernel tax）。为诚实量化代价并避免与独立优化混同，团队在相同宿主机与编译参数下构造了**公平对齐宏内核对照组 `macro-ctrl`**（在 `c4efc2f` 上同等回移植 ASID、COW、64 位拷贝、无锁 `killed()`/调度与 2 KiB 单次唤醒管道并完整通过双架构 `usertests -q`），同时围绕本地核直移交、批量窗口与单线程异步流水线压低隔离税。
 
 内核侧落地了原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 中断帧精简（256 B → 160 B）、`uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理、本地核 IPC 直接移交、`ipc_reply_recv` 合并陷入、动态 4 KiB 分块 `kpool` 与每进程 `mm_lock` + `AsyncCall`；用户态侧落地了 O(1) 指针链哈希 `bcache`、16 KiB 批量 I/O、WAL 阶段内最多 8 批并发异步写流水线、动态页池化 `upool` 与树形 `dcache`。
 
-核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统 `vfsbench` 与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）；`microbench` 五维深度实测进一步给出同步直连 IPC **24.2 / 39.9 µs**、Memory Grant 峰值 **1,075 / 660 MiB/s**、`AsyncCall` 流水线 **2.8×**、核心三服务 **1.9–4.2 ms（0 tick）** 端到端自愈、6 服务并发雪崩 **126.8 / 213.5 ms** 恢复、4 MiB COW `fork` **37×**、16 KiB 批量写 **14.6×–57.0×** 及 4 核并发 IPC **3.15×（LA64）/ 2.34×（RV64）** 扩展等量化结果。
+核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 [docs/benchmark.md](benchmark.md) 的三路双架构实测中：（1）在 `getpid() ≈ 1.0×` 校准的 `macro-ctrl` 公平对照下，如实测得 1 跳 VFS/管道隔离税 `3.2×–4.2×`、`procd` 进程生命周期 `2.3×–4.8×`、`512 B` `vfsbench` `1.86×–2.51×`、冷启动 `+23/+31 ms`，且 100% 热缓存读随块大小由 `64 B`（`5.95×/7.21×`）单调收敛至 `16 KiB`（**`1.70×/2.45×`**，保留 41%–59% 带宽）；（2）在原语与工程交付侧，同步直连 IPC 达 **24.2 / 39.9 µs**、Memory Grant 峰值 **1,075 / 660 MiB/s**、`AsyncCall` 流水线 **2.8×**、核心三服务 **1.9–4.2 ms（0 tick）** 自愈、6 服务雪崩 **126.8 / 213.5 ms** 恢复、4 核并发 IPC **3.15×（LA64）/ 2.34×（RV64）** 扩展，叠加系统级存储优化后相对重构起点 `c4efc2f` 实现 **2.7×–6.3×** 端到端净提速。
 
 ## 4. 成熟技术基线与本项目实现差异
 
@@ -128,7 +128,7 @@
 | 逻辑设备与 DMA 静默 | 隐藏物理地址并在释放缓冲前停止硬件 DMA | 以逻辑 `(dev_id, region)` `dev_map`/`dev_ctl` + `la_pci_init` 页对齐 BAR 分配 + 只读单页 ECAM 消除原始物理地址暴露；退出前按 `dev_id` 执行双架构硬件 DMA 静默回读确认，失败则在 `claimed_devs` 永久熔断故障设备。 |
 | 事件驱动服务监管 | 由监管进程监测退出并按策略重启 | `init` 与 `procd` 构成不可杀用户态 TCB；`init` 经独立 `dead_queue` 批量收割服务退出、通过 `timerd` 异步调度 50 tick 窗线性退避与 5 次熔断、支持探测期依赖雪崩防误杀与非阻塞 `SVC_PROBING` 探活。 |
 | 双架构 HAL | 以硬件抽象层隔离平台差异 | 同一套 9 服务栈与 `src/abi/` 原生支持 RISC-V 64 与 LoongArch64；HAL 封装设备区域解析、PCI 枚举、DMA 静默与中断控制器操作，虚存底层配合共享 `uvm.c` 统一抽象 ASID 与 TLB/I-cache 同步。 |
-| 协同性能优化 | 缓存、批处理与异步流水线等系统优化 | 组合原子 COW、ASID、惰性 I-cache、L0 批处理、哈希 `bcache`、16 KiB 批量 I/O、合并陷入与 `AsyncCall` 并发流水线，在 9 服务全隔离下反超宏内核基线 **2.7×–6.3×**。 |
+| 隔离税量化与协同优化 | 公平对照隔离税评估与批量/异步摊销 | 构造对齐 ASID/COW/拷贝/调度的 `macro-ctrl` 公平对照组量化真实隔离税（16 KiB 热读收敛至 `1.70×/2.45×`，512 B `vfsbench` 为 `1.86×–2.51×`），并结合本地核移交、哈希 `bcache` 批写与 `AsyncCall` 使最终系统相对未优化起点 `c4efc2f` 实现 **2.7×–6.3×** 端到端净收益。 |
 
 ## 5. 架构取舍与设计边界
 
@@ -144,4 +144,4 @@
 
 ## 6. 总结
 
-本项目的核心竞争力在于将纯机制微内核的职责边界、能力化 IPC 生命周期、单向同步拓扑、动态 `kpool` 与异步流水线、零物理地址暴露的逻辑设备授权、无 IOMMU 硬件 DMA 静默熔断以及 9 服务事件驱动分级恢复，全部落成了可阅读、可检查、可在双架构与三类文件系统上真实运行的工程实现，并通过 28/28 双架构并发回归与 2.7×–6.3× 量化性能复测验证，让教学级宏内核 xv6 演进为结构清晰、边界分明的双架构纯机制微内核系统。
+本项目的核心竞争力在于将纯机制微内核的职责边界、能力化 IPC 生命周期、单向同步拓扑、动态 `kpool` 与异步流水线、零物理地址暴露的逻辑设备授权、无 IOMMU 硬件 DMA 静默熔断以及 9 服务事件驱动分级恢复，全部落成了可阅读、可检查、可在双架构与三类文件系统上真实运行的工程实现，并通过 28/28 双架构并发回归与三路控制变量性能基准（诚实量化 `macro-ctrl` 公平隔离税，同时验证相对起点基线的端到端净收益）闭环验证，让教学级宏内核 xv6 演进为结构清晰、边界分明的双架构纯机制微内核系统。

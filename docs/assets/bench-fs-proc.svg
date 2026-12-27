@@ -2,11 +2,11 @@
   <rect x="0" y="0" width="1140" height="580" fill="#FFFFFF"/>
   <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
     <text x="34" y="38" font-size="21" font-weight="700" fill="#0F172A">多维存储块大小吞吐爬坡与宏/微内核关键系统调用加速比</text>
-    <text x="34" y="60" font-size="13" fill="#475569">同宿主机 QEMU 11.1.4 (-smp 3) 3 轮中位数对比：宏内核基线 (c4efc2f) vs 微内核 (d1df3cb)</text>
+    <text x="34" y="60" font-size="13" fill="#475569">同宿主机 QEMU 11.1.4 (-smp 3) 3 轮中位数：相对重构起点 (c4efc2f) 的工程端到端收益（含 COW/dcache/批写叠加）</text>
     <rect x="20" y="76" width="548" height="466" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
     <rect x="584" y="76" width="536" height="466" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="38" y="99" font-size="14" font-weight="700" fill="#0F172A">(a) 写吞吐随块大小爬坡：512 B → 4 KiB → 16 KiB (MiB/s)</text>
-    <text x="602" y="99" font-size="14" font-weight="700" fill="#0F172A">(b) 相对宏内核基线 c4efc2f 实测加速比（倍，越高越好）</text>
+    <text x="602" y="99" font-size="14" font-weight="700" fill="#0F172A">(b) 相对重构起点 c4efc2f 端到端综合提速（含独立系统优化）</text>
     <rect x="38" y="108" width="14" height="9" rx="2" fill="#93C5FD"/><text x="57" y="116" font-size="11.5" fill="#334155">512 B</text>
     <rect x="112" y="108" width="14" height="9" rx="2" fill="#3B82F6"/><text x="131" y="116" font-size="11.5" fill="#334155">4 KiB</text>
     <rect x="184" y="108" width="14" height="9" rx="2" fill="#1E3A8A"/><text x="203" y="116" font-size="11.5" fill="#334155">16 KiB（批量窗口）</text>
@@ -126,7 +126,7 @@
     <rect x="744" y="451.7" width="7.1" height="12" rx="2.5" fill="#0D9488"/>
     <text x="757.2" y="446.8" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="700" fill="#2563EB">1.5×</text>
     <text x="756.1" y="461.2" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="700" fill="#0D9488">1.3×</text>
-    <text x="919.0" y="524" text-anchor="middle" font-size="11" fill="#64748B">相对同架构宏内核 c4efc2f 加速比（COW/dcache/16K 批写均实现数十倍收益）</text>
-    <text x="34" y="566" font-size="11.5" fill="#64748B">注：微内核 4 MiB COW fork 仅 0.56/0.38 ms（宏内核 20.8/14.0 ms）；用户态 procd 下的空 fork (0.46/0.29 ms) 与 fork+exec (3.80/2.38 ms) 均优于宏内核基线。</text>
+    <text x="852.0" y="524" text-anchor="middle" font-size="11" fill="#64748B">相对起点 c4efc2f 综合提速；与对齐宏内核 macro-ctrl 的公平隔离税对比见图 P10</text>
+    <text x="34" y="566" font-size="11.5" fill="#64748B">注：微内核相对未优化起点 c4efc2f 叠加 COW/ASID/批写实现大幅净提速；若在宏内核上同样启用 ASID+COW（macro-ctrl），procd 空 fork / COW fork / exec 的真实隔离税为 2.3×–4.8×（见图 P10）。</text>
   </g>
 </svg>
