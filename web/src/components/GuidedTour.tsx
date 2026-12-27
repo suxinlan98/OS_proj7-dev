@@ -48,7 +48,7 @@ export function GuideSpotlight({
     const container = containerRef.current;
     if (!container) return;
 
-    const pad = 4;
+    const pad = 2;
     let rafId: number | null = null;
 
     const measure = () => {
@@ -85,9 +85,16 @@ export function GuideSpotlight({
         Math.min(maxBottom - top, tBox.height + pad * 2 - (top - rawTop))
       );
 
+      // Keep the beacon straddling the top-right edge of the spotlight ring for topology
+      // targets so it never overlaps protocol pills in the lane gaps above cards.
       const nearRight = left > cBox.width - 270;
+      const isTopoTarget = step.spotlightTarget.startsWith('topo-');
       const beaconPos: SpotlightRect['beaconPos'] =
-        top < 96 ? 'straddle-right' : nearRight ? 'above-right' : 'above-left';
+        isTopoTarget || top < 92
+          ? 'straddle-right'
+          : nearRight
+            ? 'above-right'
+            : 'above-left';
       setRect({ left, top, width, height, beaconPos });
     };
 

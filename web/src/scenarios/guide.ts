@@ -308,7 +308,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     view: 'topology',
     focusNode: 'init',
     spotlightTarget: 'topo-avalanche-zone',
-    spotlightLabel: '8 个可重启守护服务（仅留内核、init 与 procd 幸存）',
+    spotlightLabel: '8 个可重启服务全栈重建（init + procd 幸存）',
     diagramId: 'avalanche_fuse',
     diagramCaption: '一条 kill 同时终止全部 8 个可重启服务，init 依依赖拓扑由底向上异步探活拉起；连崩超限则单点熔断隔离',
     summary:

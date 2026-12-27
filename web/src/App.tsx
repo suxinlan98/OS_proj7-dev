@@ -63,7 +63,7 @@ export function App() {
   const [refreshingMetrics, setRefreshingMetrics] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [selectedNode, setSelectedNode] =
-    useState<SelectableNodeId>('virtio_diskd');
+    useState<SelectableNodeId>(GUIDE_STEPS[0].focusNode);
   const [pulses, setPulses] = useState<PulseEvent[]>([]);
   const [latestRelayPulse, setLatestRelayPulse] = useState<PulseEvent | null>(null);
   const [latestRelayReceivedAt, setLatestRelayReceivedAt] = useState<number | null>(null);

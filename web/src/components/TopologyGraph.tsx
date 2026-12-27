@@ -37,42 +37,49 @@ const HOP_DURATION_MS = 280;
 const HOP_DURATION_SLOW_MS = 900;
 
 const EDGE_PATHS: Record<string, string> = {
-  // Tier 0 -> Tier 105 / 110 / 135
-  'sh-vfsd': 'M 332 77 L 332 121',
-  'sh-procd': 'M 548 77 L 548 100 L 668 100 L 668 121',
-  'sh-timerd': 'M 594 77 L 594 94 L 878 94 L 878 383 L 872 383',
-  'init-procd': 'M 716 77 L 716 121',
-  'procd-init': 'M 822 121 L 822 78',
-  'init-vfsd': 'M 872 48 L 879 48 L 879 151 L 872 151',
-  'init-xv6fsd': 'M 872 48 L 879 48 L 879 265 L 872 265',
-  'init-ext2d': 'M 872 48 L 879 48 L 879 265 L 872 265',
-  'init-fat32d': 'M 872 48 L 879 48 L 879 265 L 872 265',
-  'init-consoled': 'M 872 48 L 879 48 L 879 265 L 872 265',
-  'init-virtio_diskd': 'M 872 48 L 879 48 L 879 383 L 872 383',
-  'init-uartd': 'M 872 48 L 879 48 L 879 383 L 872 383',
-  'init-timerd': 'M 794 77 L 794 92 L 879 92 L 879 383 L 872 383',
+  // Tier 0: sh -> init (read-only CAP_NAME_SRVD) & Tier 0 -> Tier 105 / 110 / 135
+  'sh-init': 'M 560 47 L 635 47',
+  'sh-vfsd': 'M 290 76 L 290 123',
+  'sh-procd': 'M 518 76 L 518 100 L 664 100 L 664 123',
+  'sh-timerd': 'M 518 76 L 518 100 L 664 100 L 664 123',
+  'init-procd': 'M 730 76 L 730 123',
+  'procd-init': 'M 826 123 L 826 77',
+  'init-vfsd': 'M 870 47 L 878 47 L 878 153 L 870 153',
+  'init-xv6fsd': 'M 870 47 L 878 47 L 878 265 L 870 265',
+  'init-ext2d': 'M 870 47 L 878 47 L 878 265 L 870 265',
+  'init-fat32d': 'M 870 47 L 878 47 L 878 265 L 870 265',
+  'init-consoled': 'M 870 47 L 878 47 L 878 265 L 870 265',
+  'init-virtio_diskd': 'M 870 47 L 878 47 L 878 385 L 870 385',
+  'init-uartd': 'M 870 47 L 878 47 L 878 385 L 870 385',
+  'init-timerd': 'M 788 294 L 788 351',
 
   // Tier 105 -> Tier 110 (strictly downward in topo_tier: 105 -> 110)
-  'procd-vfsd': 'M 634 151 L 615 151',
+  'procd-vfsd': 'M 636 158 L 561 158',
 
   // Tier 110 -> Tier 120
-  'vfsd-xv6fsd': 'M 332 180 L 332 206 L 193 206 L 193 231',
-  'vfsd-ext2d': 'M 332 180 L 332 231',
-  'vfsd-fat32d': 'M 332 180 L 332 206 L 471 206 L 471 231',
-  'vfsd-consoled': 'M 576 180 L 576 231',
+  'vfsd-xv6fsd': 'M 317 182 L 317 208 L 187 208 L 187 233',
+  'vfsd-ext2d': 'M 317 182 L 317 233',
+  'vfsd-fat32d': 'M 317 182 L 317 208 L 447 208 L 447 233',
+  'vfsd-consoled': 'M 540 182 L 540 233',
+
+  // Portal (init / sh / Tier 0..130) -> Tier 135 leaf timerd (procd does not call timerd)
+  'upper-timerd': 'M 788 294 L 788 351',
 
   // Tier 120 -> Tier 130 (plus uartd -> consoled CAP_N upward)
-  'xv6fsd-virtio': 'M 193 298 L 193 349',
-  'ext2d-virtio': 'M 332 298 L 332 349',
-  'fat32d-virtio': 'M 471 298 L 471 349',
-  'consoled-uartd': 'M 594 298 L 594 349',
-  'uartd-consoled': 'M 660 349 L 660 299',
+  'xv6fsd-virtio': 'M 187 300 L 187 351',
+  'ext2d-virtio': 'M 317 300 L 317 351',
+  'fat32d-virtio': 'M 447 300 L 447 351',
+  'consoled-uartd': 'M 574 300 L 574 351',
+  'uartd-consoled': 'M 646 351 L 646 301',
 
   // Privilege boundary crossings -> Kernel TCB
-  'virtio-kernel': 'M 208 416 L 208 463',
-  'uartd-kernel': 'M 626 416 L 626 463',
-  'timerd-kernel': 'M 794 416 L 794 463',
+  'virtio-kernel': 'M 206 418 L 206 473',
+  'uartd-kernel': 'M 606 418 L 606 473',
+  'timerd-kernel': 'M 788 418 L 788 473',
 };
+
+// Route sh -> timerd visually from the Tier 0..130 call portal down to timerd
+EDGE_PATHS['sh-timerd'] = 'M 788 294 L 788 351';
 
 interface PolylineGeom {
   pts: Array<{ x: number; y: number }>;
@@ -137,11 +144,11 @@ function sampleEdgePoint(
 function relatedEdgesFor(selected: SelectableNodeId): Set<string> {
   switch (selected) {
     case 'sh':
-      return new Set(['sh-vfsd', 'sh-procd', 'sh-timerd']);
+      return new Set(['sh-init', 'sh-vfsd', 'sh-procd', 'sh-timerd']);
     case 'kernel':
       return new Set(['virtio-kernel', 'uartd-kernel', 'timerd-kernel']);
     case 'init':
-      return new Set(['init-procd', 'procd-init', 'init-timerd']);
+      return new Set(['sh-init', 'init-procd', 'procd-init', 'init-timerd']);
     case 'procd':
       return new Set(['sh-procd', 'init-procd', 'procd-init', 'procd-vfsd']);
     case 'vfsd':
@@ -171,7 +178,7 @@ function relatedEdgesFor(selected: SelectableNodeId): Set<string> {
     case 'uartd':
       return new Set(['consoled-uartd', 'uartd-kernel']);
     case 'timerd':
-      return new Set(['sh-timerd', 'timerd-kernel']);
+      return new Set(['upper-timerd', 'sh-timerd', 'timerd-kernel']);
   }
 }
 
@@ -425,7 +432,8 @@ export function TopologyGraph({
     cy: number,
     w: number,
     text: string,
-    tone: 'neutral' | 'orange' | 'emerald' | 'teal'
+    tone: 'neutral' | 'orange' | 'emerald' | 'teal',
+    h = 18
   ) => {
     const fill =
       tone === 'orange'
@@ -455,20 +463,20 @@ export function TopologyGraph({
       <g>
         <rect
           x={cx - w / 2}
-          y={cy - 9.5}
+          y={cy - h / 2}
           width={w}
-          height={19}
-          rx={9.5}
+          height={h}
+          rx={h / 2}
           fill={fill}
           stroke={stroke}
           strokeWidth={1}
         />
         <text
           x={cx}
-          y={cy + 3.4}
+          y={cy + 3.2}
           textAnchor="middle"
           fontFamily="var(--font-mono)"
-          fontSize={9.6}
+          fontSize={9.4}
           fontWeight={600}
           fill={textFill}
         >
@@ -584,7 +592,7 @@ export function TopologyGraph({
 
         <svg
           className="topology-svg"
-          viewBox="0 0 920 536"
+          viewBox="0 0 920 546"
           preserveAspectRatio="xMidYMid meet"
           role="img"
           aria-label="HN-xv6 9 服务微内核分层架构与 IPC 通信图谱"
@@ -642,7 +650,7 @@ export function TopologyGraph({
               y={217}
               textAnchor="middle"
               fontFamily="var(--font-mono)"
-              fontSize={9.8}
+              fontSize={9.6}
               fontWeight={600}
               fill="#6E6C64"
               letterSpacing="0.06em"
@@ -674,7 +682,7 @@ export function TopologyGraph({
               y={217}
               textAnchor="middle"
               fontFamily="var(--font-mono)"
-              fontSize={9.8}
+              fontSize={9.6}
               fontWeight={600}
               fill={topoHovered ? '#EA580C' : '#6E6C64'}
               letterSpacing="0.05em"
@@ -686,48 +694,58 @@ export function TopologyGraph({
 
           {/* ====== 4 Alternating Horizontal Lanes ====== */}
           {/* Tier 0 */}
-          <rect x={44} y={10} width={836} height={76} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
-          <text x={54} y={44} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <rect x={44} y={10} width={836} height={74} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
+          <text x={54} y={43} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             应用与监管
           </text>
-          <text x={54} y={59} fontFamily="var(--font-mono)" fontSize={10} fill="#848279">
+          <text x={54} y={58} fontFamily="var(--font-mono)" fontSize={10} fill="#848279">
             Tier 0
           </text>
 
           {/* Tier 105 / 110 */}
-          <rect x={44} y={114} width={836} height={74} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
-          <text x={54} y={146} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <rect x={44} y={116} width={836} height={74} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
+          <text x={54} y={148} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             进程与 VFS
           </text>
-          <text x={54} y={162} fontFamily="var(--font-mono)" fontSize={9.8} fill="#848279">
+          <text x={54} y={164} fontFamily="var(--font-mono)" fontSize={9.6} fill="#848279">
             T105 · T110
           </text>
 
           {/* Tier 120 */}
-          <rect x={44} y={224} width={836} height={82} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
-          <text x={54} y={256} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <rect x={44} y={226} width={836} height={82} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
+          <text x={54} y={258} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             文件系统
           </text>
-          <text x={54} y={271} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <text x={54} y={273} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             与终端层
           </text>
-          <text x={54} y={287} fontFamily="var(--font-mono)" fontSize={10} fill="#848279">
+          <text x={54} y={289} fontFamily="var(--font-mono)" fontSize={10} fill="#848279">
             Tier 120
           </text>
 
           {/* Tier 130 / 135 */}
-          <rect x={44} y={342} width={836} height={82} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
-          <text x={54} y={374} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <rect x={44} y={344} width={836} height={80} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
+          <text x={54} y={375} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             硬件驱动
           </text>
-          <text x={54} y={389} fontSize={11.5} fontWeight={600} fill="#3F3E39">
+          <text x={54} y={390} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             与定时器
           </text>
-          <text x={54} y={405} fontFamily="var(--font-mono)" fontSize={9.8} fill="#848279">
+          <text x={54} y={406} fontFamily="var(--font-mono)" fontSize={9.6} fill="#848279">
             T130 · T135
           </text>
 
           {/* ====== Static Edges ====== */}
+          {/* Tier 0: sh -> init (read-only srvd) */}
+          <path
+            d={EDGE_PATHS['sh-init']}
+            fill="none"
+            stroke={edgeStroke('sh-init')}
+            strokeWidth={edgeWidth('sh-init')}
+            markerEnd={edgeMarker('sh-init')}
+          />
+
+          {/* Tier 0 -> Tier 105 / 110 */}
           <path
             d={EDGE_PATHS['sh-vfsd']}
             fill="none"
@@ -758,15 +776,17 @@ export function TopologyGraph({
             strokeDasharray="4 3"
             markerEnd="url(#arrow-green)"
           />
-          {/* Right-side init 9-service supervision bus */}
+
+          {/* Right-side init 9-service supervision bus (connects only to real service cards) */}
           <path
-            d="M 872 48 L 879 48 L 879 383 L 872 383 M 879 151 L 872 151 M 879 265 L 872 265"
+            d="M 870 47 L 878 47 L 878 385 L 870 385 M 878 153 L 870 153"
             fill="none"
             stroke={selectedNode === 'init' ? '#EA580C' : '#B5B3AA'}
             strokeWidth={1.1}
             strokeDasharray="2.5 3"
           />
-          {/* Tier 105 procd -> Tier 110 vfsd (VFS_BADGE_PM) */}
+
+          {/* Tier 105 procd -> Tier 110 vfsd (strictly downward in topo_tier: 105 -> 110) */}
           <path
             d={EDGE_PATHS['procd-vfsd']}
             fill="none"
@@ -805,46 +825,61 @@ export function TopologyGraph({
             markerEnd={edgeMarker('vfsd-consoled')}
           />
 
-          {/* Open right channel: Tier 0..130 -> timerd (Tier 135 leaf) */}
-          <path
-            d="M 794 236 L 794 349"
-            fill="none"
-            stroke={selectedNode === 'timerd' ? '#EA580C' : '#9B9990'}
-            strokeWidth={selectedNode === 'timerd' ? 1.8 : 1.2}
-            strokeDasharray="3.5 3"
-            markerEnd={selectedNode === 'timerd' ? 'url(#arrow-orange)' : 'url(#arrow-ink)'}
-          />
+          {/* Right-side timer call portal: init / sh / Tier 0..130 -> Tier 135 leaf timerd */}
           <rect
-            x={724}
-            y={246}
-            width={140}
-            height={38}
-            rx={6}
-            fill="#F9F8F4"
-            stroke="#D8D6CE"
-            strokeDasharray="3 2.5"
+            x={710}
+            y={242}
+            width={156}
+            height={52}
+            rx={7}
+            fill="#FAF9F5"
+            stroke={highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd') ? '#EA580C' : '#CFCBC0'}
+            strokeWidth={1.1}
+            strokeDasharray="4 3"
           />
           <text
-            x={794}
-            y={262}
+            x={788}
+            y={260}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
-            fontSize={9.5}
-            fontWeight={600}
-            fill="#585751"
+            fontSize={9.4}
+            fontWeight={700}
+            fill="#4C4B45"
           >
-            全层 0..130 → T135
+            init / sh · 全层 0..130
           </text>
           <text
-            x={794}
-            y={276}
+            x={788}
+            y={275}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
-            fontSize={9}
+            fontSize={8.8}
             fill="#7D7B73"
           >
-            TIMER_OP_SLEEP
+            CAP_TIMERD → T135 叶子
           </text>
+          <text
+            x={788}
+            y={287}
+            textAnchor="middle"
+            fontFamily="var(--font-mono)"
+            fontSize={8.4}
+            fill="#8E8C84"
+          >
+            TIMER_OP_SLEEP ↓
+          </text>
+          <path
+            d={EDGE_PATHS['upper-timerd']}
+            fill="none"
+            stroke={edgeStroke('upper-timerd', '#8E8C84')}
+            strokeWidth={highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd') ? 1.85 : 1.25}
+            strokeDasharray="4 3"
+            markerEnd={
+              highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd')
+                ? 'url(#arrow-orange)'
+                : 'url(#arrow-ink)'
+            }
+          />
 
           {/* Tier 120 -> Tier 130 */}
           <path
@@ -884,12 +919,12 @@ export function TopologyGraph({
             markerEnd="url(#arrow-green)"
           />
 
-          {/* Privilege boundary dashed line */}
+          {/* Privilege boundary dashed line (Row B: y=459, cleanly below Row A pills y=437) */}
           <line
             x1={10}
-            y1={448}
+            y1={459}
             x2={912}
-            y2={448}
+            y2={459}
             stroke="#8A887F"
             strokeWidth={1.3}
             strokeDasharray="5 4"
@@ -987,96 +1022,106 @@ export function TopologyGraph({
             })
           )}
 
-          {/* ====== Protocol & Isolation Pills ====== */}
+          {/* ====== Protocol & Isolation Pills (verified zero-collision coordinates) ====== */}
+          {/* Tier 0 horizontal corridor: sh -> init */}
+          {pillBadge(598, 35, 62, 'srvd 只读', pillToneFor(['sh-init']), 16)}
+
+          {/* Gap 1->2 (y=100): zero overlap across all 4 pills & lines */}
           {pillBadge(
-            332,
+            290,
             100,
-            154,
+            156,
             'ipc_call · vfs_abi (FD/挂载)',
             pillToneFor(['sh-vfsd'])
           )}
           {pillBadge(
-            548,
+            536,
             100,
-            136,
+            142,
             'pm_abi · fork/exec/ps',
             pillToneFor(['sh-procd'])
           )}
           {pillBadge(
-            706,
+            730,
             100,
-            96,
-            '9 服务监管 · CPIO',
+            76,
+            '9 服务监管',
             pillToneFor(['init-procd'])
           )}
           {pillBadge(
-            822,
+            826,
             100,
-            96,
-            'CAP_N 退出门铃 ↑',
+            88,
+            'CAP_N 门铃 ↑',
             pillToneFor(['procd-init'], 'emerald')
           )}
 
+          {/* Tier 105 -> Tier 110 corridor badge above arrow */}
+          {pillBadge(598, 143, 62, 'T105→110', pillToneFor(['procd-vfsd']), 16)}
+
+          {/* Gap 2->3 (y=208) */}
           {pillBadge(
-            332,
-            206,
+            317,
+            208,
             162,
             'fs_abi (FS_OP_* · nlookup)',
             pillToneFor(['vfsd-ext2d', 'vfsd-xv6fsd', 'vfsd-fat32d'])
           )}
           {pillBadge(
-            576,
-            206,
+            540,
+            208,
             142,
             'console_abi · AsyncCall',
             pillToneFor(['vfsd-consoled'])
           )}
 
-          {pillBadge(193, 324, 78, 'Slice: XV6', pillToneFor(['xv6fsd-virtio']))}
-          {pillBadge(332, 324, 82, 'Slice: EXT2', pillToneFor(['ext2d-virtio']))}
-          {pillBadge(471, 324, 88, 'Slice: FAT32', pillToneFor(['fat32d-virtio']))}
-          {pillBadge(654, 324, 96, 'CAP_N RX/TX ↑', pillToneFor(['uartd-consoled'], 'emerald'))}
-          {pillBadge(794, 324, 98, 'timer_abi · 叶子', pillToneFor(['sh-timerd', 'init-timerd']))}
+          {/* Gap 3->4 (y=325) */}
+          {pillBadge(187, 325, 76, 'Slice: XV6', pillToneFor(['xv6fsd-virtio']))}
+          {pillBadge(317, 325, 80, 'Slice: EXT2', pillToneFor(['ext2d-virtio']))}
+          {pillBadge(447, 325, 86, 'Slice: FAT32', pillToneFor(['fat32d-virtio']))}
+          {pillBadge(646, 325, 96, 'CAP_N RX/TX ↑', pillToneFor(['uartd-consoled'], 'emerald'))}
+          {pillBadge(788, 325, 102, 'timer_abi · 叶子', pillToneFor(['upper-timerd', 'sh-timerd']))}
 
+          {/* Row A (y=437): Privilege-crossing pills cleanly below Lane 4 (y=424) */}
           {pillBadge(
-            208,
-            431,
+            206,
+            437,
             164,
             'dev_map · pmem · DMA 静默 ✓',
             pillToneFor(['virtio-kernel'])
           )}
           {pillBadge(
-            626,
-            431,
+            606,
+            437,
             118,
             'dev_map · UART0_IRQ',
             pillToneFor(['uartd-kernel'])
           )}
           {pillBadge(
-            794,
-            431,
+            788,
+            437,
             104,
             'SYS_timer_ctl',
             pillToneFor(['timerd-kernel'])
           )}
 
-          {/* Privilege boundary centered pill (cleanly placed between virtio-kernel & uartd-kernel) */}
+          {/* Row B (y=459): Privilege boundary centered pill with generous padding */}
           <g>
             <rect
-              x={298}
-              y={438}
-              width={264}
-              height={20}
-              rx={10}
+              x={260}
+              y={449.5}
+              width={326}
+              height={19}
+              rx={9.5}
               fill="#F7F6F2"
               stroke="#3A3934"
               strokeWidth={1.1}
             />
             <text
-              x={430}
-              y={451.5}
+              x={423}
+              y={462.5}
               textAnchor="middle"
-              fontSize={9.8}
+              fontSize={9.6}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1093,36 +1138,36 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={128}
-              y={19}
-              width={486}
+              x={126}
+              y={18}
+              width={434}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={145} cy={39} r={4} fill={snapshot?.shPid ? '#22C55E' : '#A8A69E'} />
-            <text x={157} y={43} fontSize={13} fontWeight={700} fill="#1A1A18">
+            <circle cx={143} cy={38} r={4} fill={snapshot?.shPid ? '#22C55E' : '#A8A69E'} />
+            <text x={155} y={42} fontSize={12.8} fontWeight={700} fill="#1A1A18">
               用户态 Shell 与应用工具
             </text>
             {snapshot?.shVerified && snapshot.shPrevPid && snapshot.shPid ? (
               <g>
                 <rect
-                  x={354}
-                  y={29}
-                  width={94}
+                  x={338}
+                  y={28}
+                  width={92}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={401}
-                  y={41.5}
+                  x={384}
+                  y={40.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={10}
+                  fontSize={9.8}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1131,17 +1176,17 @@ export function TopologyGraph({
               </g>
             ) : null}
             <text
-              x={600}
-              y={42}
+              x={548}
+              y={41}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={11}
+              fontSize={10.8}
               fill="#7D7B73"
             >
               sh · pid {snapshot?.shPid ?? '…'}
             </text>
-            <text x={157} y={63} fontFamily="var(--font-mono)" fontSize={10.2} fill="#6B6962">
-              4 枚最小 CAP_W: vfsd · procd · timerd · srvd(只读) · ps · ipcdemo · vfsbench
+            <text x={155} y={62} fontFamily="var(--font-mono)" fontSize={9.8} fill="#6B6962">
+              4 枚 CAP_W: vfsd · procd · timerd · srvd(只读) · ps · ipcdemo
             </text>
           </g>
 
@@ -1152,38 +1197,38 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={634}
-              y={19}
-              width={238}
+              x={636}
+              y={18}
+              width={234}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={650} cy={39} r={4} fill="#1A1A18" />
+            <circle cx={652} cy={38} r={4} fill="#1A1A18" />
             <text
-              x={662}
-              y={43}
+              x={664}
+              y={42}
               fontFamily="var(--font-mono)"
-              fontSize={13}
+              fontSize={12.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               init
             </text>
             <text
-              x={859}
-              y={42}
+              x={858}
+              y={41}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10.5}
+              fontSize={10.2}
               fontWeight={600}
               fill={svc('init')?.verified ? '#15803D' : '#585751'}
             >
               {svc('init')?.verified ? 'PID 1 · 防杀 ✓' : 'PID 1 · 防杀'}
             </text>
-            <text x={662} y={63} fontSize={10.2} fill="#6B6962">
+            <text x={664} y={62} fontSize={10} fill="#6B6962">
               9 服务 CPIO · 事件驱动监管 · srvd
             </text>
           </g>
@@ -1195,31 +1240,31 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={128}
-              y={122}
-              width={486}
+              x={126}
+              y={124}
+              width={434}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={145} cy={142} r={4} fill={ledColor(svc('vfsd')?.status)} />
+            <circle cx={143} cy={144} r={4} fill={ledColor(svc('vfsd')?.status)} />
             <text
-              x={157}
-              y={146}
+              x={155}
+              y={148}
               fontFamily="var(--font-mono)"
-              fontSize={13.5}
+              fontSize={13}
               fontWeight={700}
               fill="#1A1A18"
             >
               vfsd
             </text>
             <text
-              x={204}
-              y={146}
+              x={198}
+              y={148}
               fontFamily="var(--font-mono)"
-              fontSize={10.8}
+              fontSize={10.5}
               fill="#6B6962"
             >
               {svc('vfsd')?.status === 'fused'
@@ -1229,20 +1274,20 @@ export function TopologyGraph({
             {svc('vfsd')?.verified && svc('vfsd')?.prevPid && svc('vfsd')?.pid && (
               <g>
                 <rect
-                  x={318}
-                  y={132}
-                  width={94}
+                  x={306}
+                  y={134}
+                  width={90}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={365}
-                  y={144.5}
+                  x={351}
+                  y={146.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={10}
+                  fontSize={9.8}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1251,16 +1296,16 @@ export function TopologyGraph({
               </g>
             )}
             <text
-              x={600}
-              y={145}
+              x={548}
+              y={147}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10.2}
+              fontSize={10}
               fill="#7D7B73"
             >
               Gen {(svc('vfsd')?.restartCount ?? 0) + 1} · 零 procd 能力
             </text>
-            <text x={157} y={166} fontSize={10.2} fill="#585751">
+            <text x={155} y={168} fontSize={9.8} fill="#585751">
               4K 页池 FD/管道 · 统一异步事务重挂 · AsyncCall · ETXTBSY 互斥
             </text>
           </g>
@@ -1272,32 +1317,32 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={634}
-              y={122}
-              width={238}
+              x={636}
+              y={124}
+              width={234}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={650} cy={142} r={4} fill={ledColor(svc('procd')?.status)} />
+            <circle cx={652} cy={144} r={4} fill={ledColor(svc('procd')?.status)} />
             <text
-              x={662}
-              y={146}
+              x={664}
+              y={148}
               fontFamily="var(--font-mono)"
-              fontSize={13}
+              fontSize={12.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               procd
             </text>
             <text
-              x={859}
-              y={145}
+              x={858}
+              y={147}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10.2}
+              fontSize={10}
               fontWeight={600}
               fill={svc('procd')?.verified ? '#15803D' : '#585751'}
             >
@@ -1305,7 +1350,7 @@ export function TopologyGraph({
                 ? `#${svc('procd')?.pid ?? '?'} · 防杀 ✓`
                 : `#${svc('procd')?.pid ?? '…'} · T105 TCB`}
             </text>
-            <text x={662} y={166} fontSize={10} fill="#585751">
+            <text x={664} y={168} fontSize={9.8} fill="#585751">
               进程树 · FROZEN 装配 · 流式 ELF64
             </text>
           </g>
@@ -1317,41 +1362,41 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={128}
-              y={232}
-              width={130}
+              x={126}
+              y={234}
+              width={122}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={141} cy={251} r={3.6} fill={ledColor(svc('xv6fsd')?.status)} />
+            <circle cx={138} cy={253} r={3.5} fill={ledColor(svc('xv6fsd')?.status)} />
             <text
-              x={151}
-              y={255}
+              x={147}
+              y={257}
               fontFamily="var(--font-mono)"
-              fontSize={12}
+              fontSize={11.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               xv6fsd
             </text>
             <text
-              x={249}
-              y={254}
+              x={240}
+              y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.8}
               fontWeight={svc('xv6fsd')?.verified ? 700 : 400}
               fill={pidLabelFill('xv6fsd')}
             >
               {pidLabel('xv6fsd')}
             </text>
-            <text x={141} y={272} fontSize={10} fill="#585751">
+            <text x={138} y={274} fontSize={9.8} fill="#585751">
               根卷 · WAL 日志
             </text>
-            <text x={141} y={287} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
+            <text x={138} y={289} fontFamily="var(--font-mono)" fontSize={9.4} fill="#7D7B73">
               128b bcache · /
             </text>
           </g>
@@ -1363,45 +1408,45 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={267}
-              y={232}
-              width={130}
+              x={256}
+              y={234}
+              width={122}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={280} cy={251} r={3.6} fill={ledColor(svc('ext2d')?.status)} />
+            <circle cx={268} cy={253} r={3.5} fill={ledColor(svc('ext2d')?.status)} />
             <text
-              x={290}
-              y={255}
+              x={277}
+              y={257}
               fontFamily="var(--font-mono)"
-              fontSize={12}
+              fontSize={11.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               ext2d
             </text>
             <text
-              x={388}
-              y={254}
+              x={370}
+              y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.8}
               fontWeight={svc('ext2d')?.verified ? 700 : 400}
               fill={pidLabelFill('ext2d')}
             >
               {pidLabel('ext2d')}
             </text>
-            <text x={280} y={272} fontSize={10} fill="#585751">
+            <text x={268} y={274} fontSize={9.8} fill="#585751">
               ext2 · s_state fsck
             </text>
             <text
-              x={280}
-              y={287}
+              x={268}
+              y={289}
               fontFamily="var(--font-mono)"
-              fontSize={9.6}
+              fontSize={9.4}
               fill={ext2Mounted ? '#15803D' : '#7D7B73'}
             >
               /mnt · {ext2Mounted ? '已挂载' : '未挂载'}
@@ -1415,45 +1460,45 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={406}
-              y={232}
-              width={130}
+              x={386}
+              y={234}
+              width={122}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={419} cy={251} r={3.6} fill={ledColor(svc('fat32d')?.status)} />
+            <circle cx={398} cy={253} r={3.5} fill={ledColor(svc('fat32d')?.status)} />
             <text
-              x={429}
-              y={255}
+              x={407}
+              y={257}
               fontFamily="var(--font-mono)"
-              fontSize={12}
+              fontSize={11.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               fat32d
             </text>
             <text
-              x={527}
-              y={254}
+              x={500}
+              y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.8}
               fontWeight={svc('fat32d')?.verified ? 700 : 400}
               fill={pidLabelFill('fat32d')}
             >
               {pidLabel('fat32d')}
             </text>
-            <text x={419} y={272} fontSize={10} fill="#585751">
+            <text x={398} y={274} fontSize={9.8} fill="#585751">
               FAT32 · LFN 长名
             </text>
             <text
-              x={419}
-              y={287}
+              x={398}
+              y={289}
               fontFamily="var(--font-mono)"
-              fontSize={9.6}
+              fontSize={9.4}
               fill={fatMounted ? '#15803D' : '#7D7B73'}
             >
               /fat · {fatMounted ? '已挂载' : '未挂载'}
@@ -1467,19 +1512,19 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={548}
-              y={232}
-              width={156}
+              x={520}
+              y={234}
+              width={172}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={562} cy={251} r={3.6} fill={ledColor(svc('consoled')?.status)} />
+            <circle cx={534} cy={253} r={3.6} fill={ledColor(svc('consoled')?.status)} />
             <text
-              x={572}
-              y={255}
+              x={544}
+              y={257}
               fontFamily="var(--font-mono)"
               fontSize={12}
               fontWeight={700}
@@ -1488,8 +1533,8 @@ export function TopologyGraph({
               consoled
             </text>
             <text
-              x={694}
-              y={254}
+              x={682}
+              y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
               fontSize={10}
@@ -1498,10 +1543,10 @@ export function TopologyGraph({
             >
               {pidLabel('consoled')}
             </text>
-            <text x={562} y={272} fontSize={10} fill="#585751">
+            <text x={534} y={274} fontSize={10} fill="#585751">
               行规程 (零硬件特权)
             </text>
-            <text x={562} y={287} fontSize={9.6} fill="#7D7B73">
+            <text x={534} y={289} fontSize={9.6} fill="#7D7B73">
               对 vfsd 零反向能力
             </text>
           </g>
@@ -1513,21 +1558,21 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={128}
-              y={350}
-              width={408}
+              x={126}
+              y={352}
+              width={382}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={145} cy={371} r={4} fill={ledColor(virtioSvc?.status)} />
+            <circle cx={142} cy={373} r={4} fill={ledColor(virtioSvc?.status)} />
             <text
-              x={157}
-              y={376}
+              x={154}
+              y={378}
               fontFamily="var(--font-mono)"
-              fontSize={13}
+              fontSize={12.8}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1536,20 +1581,20 @@ export function TopologyGraph({
             {virtioSvc?.verified && virtioSvc.prevPid && virtioSvc.pid ? (
               <g>
                 <rect
-                  x={260}
-                  y={361}
-                  width={90}
+                  x={256}
+                  y={363}
+                  width={88}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={305}
-                  y={373.5}
+                  x={300}
+                  y={375.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={10}
+                  fontSize={9.8}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1558,21 +1603,21 @@ export function TopologyGraph({
               </g>
             ) : (
               <text
-                x={260}
-                y={375}
+                x={256}
+                y={377}
                 fontFamily="var(--font-mono)"
-                fontSize={10.5}
+                fontSize={10.2}
                 fill="#7D7B73"
               >
                 {pidLabel('virtio_diskd')}
               </text>
             )}
             <text
-              x={524}
-              y={374}
+              x={498}
+              y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.8}
               fontWeight={600}
               fill={
                 virtioSvc?.status === 'fused'
@@ -1588,7 +1633,7 @@ export function TopologyGraph({
                   ? 'DMA 静默自愈 ✓'
                   : profile.blkBus}
             </text>
-            <text x={157} y={398} fontSize={10} fill="#585751">
+            <text x={154} y={399} fontSize={9.6} fill="#585751">
               {profile.virtioSubtitle}
             </text>
           </g>
@@ -1600,19 +1645,19 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={548}
-              y={350}
-              width={156}
+              x={520}
+              y={352}
+              width={172}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={562} cy={371} r={3.6} fill={ledColor(svc('uartd')?.status)} />
+            <circle cx={534} cy={373} r={3.6} fill={ledColor(svc('uartd')?.status)} />
             <text
-              x={572}
-              y={375}
+              x={544}
+              y={377}
               fontFamily="var(--font-mono)"
               fontSize={12}
               fontWeight={700}
@@ -1621,8 +1666,8 @@ export function TopologyGraph({
               uartd
             </text>
             <text
-              x={694}
-              y={374}
+              x={682}
+              y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
               fontSize={10}
@@ -1631,10 +1676,10 @@ export function TopologyGraph({
             >
               {pidLabel('uartd')}
             </text>
-            <text x={562} y={391} fontSize={10} fill="#585751">
+            <text x={534} y={393} fontSize={10} fill="#585751">
               16550A 独占串口
             </text>
-            <text x={562} y={406} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
+            <text x={534} y={408} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
               dev_map · 4K TX 缓冲
             </text>
           </g>
@@ -1646,19 +1691,19 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={716}
-              y={350}
-              width={156}
+              x={706}
+              y={352}
+              width={164}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={730} cy={371} r={3.6} fill={ledColor(svc('timerd')?.status)} />
+            <circle cx={720} cy={373} r={3.6} fill={ledColor(svc('timerd')?.status)} />
             <text
-              x={740}
-              y={375}
+              x={730}
+              y={377}
               fontFamily="var(--font-mono)"
               fontSize={12}
               fontWeight={700}
@@ -1667,8 +1712,8 @@ export function TopologyGraph({
               timerd
             </text>
             <text
-              x={862}
-              y={374}
+              x={860}
+              y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
               fontSize={10}
@@ -1677,10 +1722,10 @@ export function TopologyGraph({
             >
               {pidLabel('timerd')}
             </text>
-            <text x={730} y={391} fontSize={10} fill="#585751">
+            <text x={720} y={393} fontSize={10} fill="#585751">
               叶子定时器 (T135)
             </text>
-            <text x={730} y={406} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
+            <text x={720} y={408} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
               最小堆 · 0-tick 自愈
             </text>
           </g>
@@ -1693,7 +1738,7 @@ export function TopologyGraph({
           >
             <rect
               x={10}
-              y={464}
+              y={474}
               width={902}
               height={62}
               rx={10}
@@ -1709,10 +1754,10 @@ export function TopologyGraph({
                 selectedNode === 'kernel' || activeRelayNodes.has('kernel') ? 2.2 : 0
               }
             />
-            <text x={28} y={490} fontSize={13} fontWeight={700} fill="#F5F4EF">
+            <text x={28} y={500} fontSize={13} fontWeight={700} fill="#F5F4EF">
               {profile.kernelBanner}
             </text>
-            <text x={28} y={510} fontSize={10.2} fill="#A7A59D">
+            <text x={28} y={520} fontSize={10.2} fill="#A7A59D">
               进程调度 · COW 虚存 · 纯 IPC + kpool · proc_priv 门控 · dev_map/dev_ctl · pmem DMA 静默 · SYS_timer_ctl
             </text>
 
@@ -1760,7 +1805,7 @@ export function TopologyGraph({
                   <title>{tooltipText}</title>
                   <rect
                     x={686}
-                    y={475}
+                    y={485}
                     width={210}
                     height={40}
                     rx={7}
@@ -1769,7 +1814,7 @@ export function TopologyGraph({
                   />
                   <text
                     x={791}
-                    y={492}
+                    y={502}
                     textAnchor="middle"
                     fontFamily="var(--font-mono)"
                     fontSize={11.5}
@@ -1780,7 +1825,7 @@ export function TopologyGraph({
                   </text>
                   <text
                     x={791}
-                    y={507}
+                    y={517}
                     textAnchor="middle"
                     fontFamily="var(--font-mono)"
                     fontSize={9.5}
@@ -1793,14 +1838,14 @@ export function TopologyGraph({
             })()}
           </g>
 
-          {/* Transparent SVG bounding anchors for GuideSpotlight target tracking */}
+          {/* Transparent SVG bounding anchors for symmetric, non-clipping GuideSpotlight tracking */}
           <g pointerEvents="none">
-            <rect data-guide-target="topo-dag" x={44} y={10} width={868} height={414} fill="transparent" />
-            <rect data-guide-target="topo-fs-tier" x={126} y={228} width={414} height={114} fill="transparent" />
-            <rect data-guide-target="topo-ext2d" x={265} y={230} width={134} height={70} fill="transparent" />
-            <rect data-guide-target="topo-dma-zone" x={126} y={348} width={414} height={180} fill="transparent" />
-            <rect data-guide-target="topo-init-vfsd" x={126} y={17} width={748} height={166} fill="transparent" />
-            <rect data-guide-target="topo-avalanche-zone" x={126} y={120} width={748} height={304} fill="transparent" />
+            <rect data-guide-target="topo-dag" x={10} y={10} width={902} height={414} fill="transparent" />
+            <rect data-guide-target="topo-fs-tier" x={122} y={230} width={390} height={106} fill="transparent" />
+            <rect data-guide-target="topo-ext2d" x={254} y={232} width={126} height={70} fill="transparent" />
+            <rect data-guide-target="topo-dma-zone" x={122} y={348} width={390} height={100} fill="transparent" />
+            <rect data-guide-target="topo-init-vfsd" x={122} y={13} width={752} height={173} fill="transparent" />
+            <rect data-guide-target="topo-avalanche-zone" x={122} y={118} width={752} height={304} fill="transparent" />
           </g>
         </svg>
       </div>
