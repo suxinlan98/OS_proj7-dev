@@ -920,6 +920,11 @@ export function App() {
                 arch={arch}
                 kernelMetrics={kernelMetrics}
                 selectedNode={selectedNode}
+                activeGuideSpotlight={
+                  guideOpen && activeTab === currentGuideStep.view
+                    ? currentGuideStep.spotlightTarget
+                    : null
+                }
                 activePulses={pulses}
                 latestRelayPulse={latestRelayPulse}
                 latestRelayReceivedAt={latestRelayReceivedAt}

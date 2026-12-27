@@ -196,8 +196,8 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
 
           {/* Bottom rule note */}
           <rect x="12" y="116" width="296" height="28" rx="6" fill="#F4F3EE" stroke="#D4D2C9" />
-          <text x="160" y="133.5" textAnchor="middle" fontSize="9" fill="#3F3E39">
-            安全铁律：若硬件静默回读失败，内核永久隔离该物理页，绝不复用给其他进程
+          <text x="160" y="133.5" textAnchor="middle" fontSize="8.8" fill="#3F3E39">
+            安全铁律：若硬件静默回读失败，内核在 claimed_devs 中永久熔断该设备
           </text>
         </svg>
       );
@@ -229,7 +229,7 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
 
           <rect x="22" y="103" width="78" height="31" rx="5" fill="#FFFFFF" stroke="#D4D2C9" />
           <text x="61" y="116" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700" fill="#1A1A18">旧 sh 退出</text>
-          <text x="61" y="128" textAnchor="middle" fontSize="8" fill="#6B6962">解绑钩子/FD</text>
+          <text x="61" y="128" textAnchor="middle" fontSize="8" fill="#6B6962">EIPC_DEAD 退出</text>
 
           <text x="109" y="122" textAnchor="middle" fontSize="11" fontWeight="700" fill="#EA580C">→</text>
 

@@ -40,7 +40,13 @@ export function GuideSpotlight({
   const [rect, setRect] = useState<SpotlightRect | null>(null);
 
   useEffect(() => {
-    if (!open || activeTab !== step.view) {
+    // Step 8 uses TopologyGraph's exact SVG stair-step outline so init + procd
+    // stay visually outside the 8-restartable-service avalanche highlight.
+    if (
+      !open ||
+      activeTab !== step.view ||
+      step.spotlightTarget === 'topo-avalanche-zone'
+    ) {
       setRect(null);
       return;
     }

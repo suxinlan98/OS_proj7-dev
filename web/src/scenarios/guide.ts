@@ -196,7 +196,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     keyPoints: [
       {
         label: '双架构停机回读确认',
-        text: 'RV64 写 VirtIO-MMIO Status=0 并经 io_fence() 回读确认；LA64 通过 ECAM 清除 PCI_COMMAND_MASTER 位并回读验证，失败则永久隔离该物理页。',
+        text: 'RV64 写 VirtIO-MMIO Status=0 并经 io_fence() 回读确认；LA64 经内核静态 PCI ECAM 清除 PCI_COMMAND_MASTER 位并回读验证，失败则在 claimed_devs 中永久熔断该故障设备。',
       },
       {
         label: '三卷透明恢复',

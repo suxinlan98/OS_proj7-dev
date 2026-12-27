@@ -18,12 +18,14 @@ import type {
   ServiceId,
   SessionSnapshot,
 } from '../../shared/protocol';
+import type { GuideSpotlightTargetId } from '../scenarios/guide';
 
 interface TopologyGraphProps {
   snapshot: SessionSnapshot | null;
   arch: Arch;
   kernelMetrics: KernelMetrics | null;
   selectedNode: SelectableNodeId;
+  activeGuideSpotlight?: GuideSpotlightTargetId | null;
   activePulses: PulseEvent[];
   latestRelayPulse: PulseEvent | null;
   latestRelayReceivedAt: number | null;
@@ -41,17 +43,17 @@ const EDGE_PATHS: Record<string, string> = {
   'sh-init': 'M 560 47 L 635 47',
   'sh-vfsd': 'M 290 76 L 290 123',
   'sh-procd': 'M 518 76 L 518 100 L 664 100 L 664 123',
-  'sh-timerd': 'M 518 76 L 518 100 L 664 100 L 664 123',
-  'init-procd': 'M 730 76 L 730 123',
-  'procd-init': 'M 826 123 L 826 77',
+  'sh-timerd': 'M 788 294 L 788 351',
+  'init-procd': 'M 726 76 L 726 123',
+  'procd-init': 'M 828 123 L 828 77',
   'init-vfsd': 'M 870 47 L 878 47 L 878 153 L 870 153',
-  'init-xv6fsd': 'M 870 47 L 878 47 L 878 265 L 870 265',
-  'init-ext2d': 'M 870 47 L 878 47 L 878 265 L 870 265',
-  'init-fat32d': 'M 870 47 L 878 47 L 878 265 L 870 265',
-  'init-consoled': 'M 870 47 L 878 47 L 878 265 L 870 265',
+  'init-xv6fsd': 'M 870 47 L 878 47 L 878 267 L 872 267',
+  'init-ext2d': 'M 870 47 L 878 47 L 878 267 L 872 267',
+  'init-fat32d': 'M 870 47 L 878 47 L 878 267 L 872 267',
+  'init-consoled': 'M 870 47 L 878 47 L 878 267 L 872 267',
   'init-virtio_diskd': 'M 870 47 L 878 47 L 878 385 L 870 385',
   'init-uartd': 'M 870 47 L 878 47 L 878 385 L 870 385',
-  'init-timerd': 'M 788 294 L 788 351',
+  'init-timerd': 'M 870 47 L 878 47 L 878 385 L 870 385',
 
   // Tier 105 -> Tier 110 (strictly downward in topo_tier: 105 -> 110)
   'procd-vfsd': 'M 636 158 L 561 158',
@@ -77,9 +79,6 @@ const EDGE_PATHS: Record<string, string> = {
   'uartd-kernel': 'M 606 418 L 606 473',
   'timerd-kernel': 'M 788 418 L 788 473',
 };
-
-// Route sh -> timerd visually from the Tier 0..130 call portal down to timerd
-EDGE_PATHS['sh-timerd'] = 'M 788 294 L 788 351';
 
 interface PolylineGeom {
   pts: Array<{ x: number; y: number }>;
@@ -148,7 +147,7 @@ function relatedEdgesFor(selected: SelectableNodeId): Set<string> {
     case 'kernel':
       return new Set(['virtio-kernel', 'uartd-kernel', 'timerd-kernel']);
     case 'init':
-      return new Set(['sh-init', 'init-procd', 'procd-init', 'init-timerd']);
+      return new Set(['sh-init', 'init-procd', 'procd-init', 'init-timerd', 'upper-timerd']);
     case 'procd':
       return new Set(['sh-procd', 'init-procd', 'procd-init', 'procd-vfsd']);
     case 'vfsd':
@@ -167,7 +166,7 @@ function relatedEdgesFor(selected: SelectableNodeId): Set<string> {
     case 'fat32d':
       return new Set(['vfsd-fat32d', 'fat32d-virtio']);
     case 'consoled':
-      return new Set(['vfsd-consoled', 'consoled-uartd']);
+      return new Set(['vfsd-consoled', 'consoled-uartd', 'uartd-consoled']);
     case 'virtio_diskd':
       return new Set([
         'xv6fsd-virtio',
@@ -176,9 +175,9 @@ function relatedEdgesFor(selected: SelectableNodeId): Set<string> {
         'virtio-kernel',
       ]);
     case 'uartd':
-      return new Set(['consoled-uartd', 'uartd-kernel']);
+      return new Set(['consoled-uartd', 'uartd-consoled', 'uartd-kernel']);
     case 'timerd':
-      return new Set(['upper-timerd', 'sh-timerd', 'timerd-kernel']);
+      return new Set(['upper-timerd', 'sh-timerd', 'init-timerd', 'timerd-kernel']);
   }
 }
 
@@ -228,6 +227,7 @@ export function TopologyGraph({
   arch,
   kernelMetrics,
   selectedNode,
+  activeGuideSpotlight,
   activePulses,
   latestRelayPulse,
   latestRelayReceivedAt,
@@ -368,6 +368,21 @@ export function TopologyGraph({
 
   const svc = (id: ServiceId) => snapshot?.services[id];
 
+  const hasPidTransition = (id: ServiceId) => {
+    const s = svc(id);
+    return Boolean(s && s.verified && s.prevPid !== null && s.pid !== null && s.prevPid !== s.pid);
+  };
+
+  // Compact single-PID label for narrow cards (never overflows into the service title)
+  const shortPidLabel = (id: ServiceId) => {
+    const s = svc(id);
+    if (!s) return '#?';
+    if (s.status === 'fused') return '已熔断';
+    if (s.status === 'recovering') return '重建中';
+    if (s.pid === null) return '…';
+    return `#${s.pid}`;
+  };
+
   const pidLabel = (id: ServiceId) => {
     const s = svc(id);
     if (!s) return '#?';
@@ -375,7 +390,7 @@ export function TopologyGraph({
     if (s.status === 'recovering') return '重建中…';
     if (s.pid === null) return '…';
     if (s.verified && s.prevPid !== null && s.prevPid !== s.pid) {
-      return `#${s.prevPid}→${s.pid}`;
+      return `${s.prevPid}→${s.pid}`;
     }
     return `#${s.pid}`;
   };
@@ -763,26 +778,25 @@ export function TopologyGraph({
           <path
             d={EDGE_PATHS['init-procd']}
             fill="none"
-            stroke={edgeStroke('init-procd', '#8C8A82')}
-            strokeWidth={1.3}
-            strokeDasharray="3 3"
+            stroke={edgeStroke('init-procd')}
+            strokeWidth={edgeWidth('init-procd')}
             markerEnd={edgeMarker('init-procd')}
           />
           <path
             d={EDGE_PATHS['procd-init']}
             fill="none"
             stroke="#15803D"
-            strokeWidth={1.45}
+            strokeWidth={highlightedEdges.has('procd-init') ? 2.1 : 1.45}
             strokeDasharray="4 3"
             markerEnd="url(#arrow-green)"
           />
 
-          {/* Right-side init 9-service supervision bus (connects only to real service cards) */}
+          {/* Right-side init direct 9-service supervision bus (proc_reap + CPIO respawn) */}
           <path
             d="M 870 47 L 878 47 L 878 385 L 870 385 M 878 153 L 870 153"
             fill="none"
             stroke={selectedNode === 'init' ? '#EA580C' : '#B5B3AA'}
-            strokeWidth={1.1}
+            strokeWidth={selectedNode === 'init' ? 1.5 : 1.1}
             strokeDasharray="2.5 3"
           />
 
@@ -825,7 +839,7 @@ export function TopologyGraph({
             markerEnd={edgeMarker('vfsd-consoled')}
           />
 
-          {/* Right-side timer call portal: init / sh / Tier 0..130 -> Tier 135 leaf timerd */}
+          {/* Right-side timer call portal: init / sh (callable from Tier 0..130) -> Tier 135 leaf timerd */}
           <rect
             x={710}
             y={242}
@@ -833,7 +847,13 @@ export function TopologyGraph({
             height={52}
             rx={7}
             fill="#FAF9F5"
-            stroke={highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd') ? '#EA580C' : '#CFCBC0'}
+            stroke={
+              highlightedEdges.has('upper-timerd') ||
+              highlightedEdges.has('sh-timerd') ||
+              highlightedEdges.has('init-timerd')
+                ? '#EA580C'
+                : '#CFCBC0'
+            }
             strokeWidth={1.1}
             strokeDasharray="4 3"
           />
@@ -842,11 +862,11 @@ export function TopologyGraph({
             y={260}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
-            fontSize={9.4}
+            fontSize={9.2}
             fontWeight={700}
             fill="#4C4B45"
           >
-            init / sh · 全层 0..130
+            init / sh (0..130 可调)
           </text>
           <text
             x={788}
@@ -872,10 +892,18 @@ export function TopologyGraph({
             d={EDGE_PATHS['upper-timerd']}
             fill="none"
             stroke={edgeStroke('upper-timerd', '#8E8C84')}
-            strokeWidth={highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd') ? 1.85 : 1.25}
+            strokeWidth={
+              highlightedEdges.has('upper-timerd') ||
+              highlightedEdges.has('sh-timerd') ||
+              highlightedEdges.has('init-timerd')
+                ? 1.85
+                : 1.25
+            }
             strokeDasharray="4 3"
             markerEnd={
-              highlightedEdges.has('upper-timerd') || highlightedEdges.has('sh-timerd')
+              highlightedEdges.has('upper-timerd') ||
+              highlightedEdges.has('sh-timerd') ||
+              highlightedEdges.has('init-timerd')
                 ? 'url(#arrow-orange)'
                 : 'url(#arrow-ink)'
             }
@@ -914,7 +942,7 @@ export function TopologyGraph({
             d={EDGE_PATHS['uartd-consoled']}
             fill="none"
             stroke="#15803D"
-            strokeWidth={1.45}
+            strokeWidth={highlightedEdges.has('uartd-consoled') ? 2.1 : 1.45}
             strokeDasharray="4 3"
             markerEnd="url(#arrow-green)"
           />
@@ -1042,16 +1070,16 @@ export function TopologyGraph({
             pillToneFor(['sh-procd'])
           )}
           {pillBadge(
-            730,
+            726,
             100,
-            76,
-            '9 服务监管',
+            96,
+            'pm_abi · sh/wait',
             pillToneFor(['init-procd'])
           )}
           {pillBadge(
-            826,
+            828,
             100,
-            88,
+            84,
             'CAP_N 门铃 ↑',
             pillToneFor(['procd-init'], 'emerald')
           )}
@@ -1154,20 +1182,20 @@ export function TopologyGraph({
             {snapshot?.shVerified && snapshot.shPrevPid && snapshot.shPid ? (
               <g>
                 <rect
-                  x={338}
+                  x={328}
                   y={28}
-                  width={92}
+                  width={108}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={384}
+                  x={382}
                   y={40.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={9.8}
+                  fontSize={9.2}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1229,7 +1257,7 @@ export function TopologyGraph({
               {svc('init')?.verified ? 'PID 1 · 防杀 ✓' : 'PID 1 · 防杀'}
             </text>
             <text x={664} y={62} fontSize={10} fill="#6B6962">
-              9 服务 CPIO · 事件驱动监管 · srvd
+              9 服务 CPIO · proc_reap 监管 · srvd
             </text>
           </g>
 
@@ -1274,20 +1302,20 @@ export function TopologyGraph({
             {svc('vfsd')?.verified && svc('vfsd')?.prevPid && svc('vfsd')?.pid && (
               <g>
                 <rect
-                  x={306}
+                  x={302}
                   y={134}
-                  width={90}
+                  width={106}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={351}
+                  x={355}
                   y={146.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={9.8}
+                  fontSize={9.2}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1371,12 +1399,12 @@ export function TopologyGraph({
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={138} cy={253} r={3.5} fill={ledColor(svc('xv6fsd')?.status)} />
+            <circle cx={138} cy={251} r={3.5} fill={ledColor(svc('xv6fsd')?.status)} />
             <text
               x={147}
-              y={257}
+              y={255}
               fontFamily="var(--font-mono)"
-              fontSize={11.8}
+              fontSize={11.5}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1384,19 +1412,44 @@ export function TopologyGraph({
             </text>
             <text
               x={240}
-              y={256}
+              y={254}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={9.8}
+              fontSize={9.4}
               fontWeight={svc('xv6fsd')?.verified ? 700 : 400}
               fill={pidLabelFill('xv6fsd')}
             >
-              {pidLabel('xv6fsd')}
+              {shortPidLabel('xv6fsd')}
             </text>
-            <text x={138} y={274} fontSize={9.8} fill="#585751">
-              根卷 · WAL 日志
-            </text>
-            <text x={138} y={289} fontFamily="var(--font-mono)" fontSize={9.4} fill="#7D7B73">
+            {hasPidTransition('xv6fsd') ? (
+              <g>
+                <rect
+                  x={134}
+                  y={261}
+                  width={106}
+                  height={16}
+                  rx={4.5}
+                  fill="#FFF3EB"
+                  stroke="#F3A67C"
+                />
+                <text
+                  x={187}
+                  y={272}
+                  textAnchor="middle"
+                  fontFamily="var(--font-mono)"
+                  fontSize={8.8}
+                  fontWeight={700}
+                  fill="#EA580C"
+                >
+                  PID {svc('xv6fsd')?.prevPid} → {svc('xv6fsd')?.pid}
+                </text>
+              </g>
+            ) : (
+              <text x={138} y={273} fontSize={9.8} fill="#585751">
+                根卷 · WAL 日志
+              </text>
+            )}
+            <text x={138} y={291} fontFamily="var(--font-mono)" fontSize={9.3} fill="#7D7B73">
               128b bcache · /
             </text>
           </g>
@@ -1417,12 +1470,12 @@ export function TopologyGraph({
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={268} cy={253} r={3.5} fill={ledColor(svc('ext2d')?.status)} />
+            <circle cx={268} cy={251} r={3.5} fill={ledColor(svc('ext2d')?.status)} />
             <text
               x={277}
-              y={257}
+              y={255}
               fontFamily="var(--font-mono)"
-              fontSize={11.8}
+              fontSize={11.5}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1430,23 +1483,48 @@ export function TopologyGraph({
             </text>
             <text
               x={370}
-              y={256}
+              y={254}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={9.8}
+              fontSize={9.4}
               fontWeight={svc('ext2d')?.verified ? 700 : 400}
               fill={pidLabelFill('ext2d')}
             >
-              {pidLabel('ext2d')}
+              {shortPidLabel('ext2d')}
             </text>
-            <text x={268} y={274} fontSize={9.8} fill="#585751">
-              ext2 · s_state fsck
-            </text>
+            {hasPidTransition('ext2d') ? (
+              <g>
+                <rect
+                  x={264}
+                  y={261}
+                  width={106}
+                  height={16}
+                  rx={4.5}
+                  fill="#FFF3EB"
+                  stroke="#F3A67C"
+                />
+                <text
+                  x={317}
+                  y={272}
+                  textAnchor="middle"
+                  fontFamily="var(--font-mono)"
+                  fontSize={8.8}
+                  fontWeight={700}
+                  fill="#EA580C"
+                >
+                  PID {svc('ext2d')?.prevPid} → {svc('ext2d')?.pid}
+                </text>
+              </g>
+            ) : (
+              <text x={268} y={273} fontSize={9.8} fill="#585751">
+                ext2 · s_state fsck
+              </text>
+            )}
             <text
               x={268}
-              y={289}
+              y={291}
               fontFamily="var(--font-mono)"
-              fontSize={9.4}
+              fontSize={9.3}
               fill={ext2Mounted ? '#15803D' : '#7D7B73'}
             >
               /mnt · {ext2Mounted ? '已挂载' : '未挂载'}
@@ -1469,12 +1547,12 @@ export function TopologyGraph({
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={398} cy={253} r={3.5} fill={ledColor(svc('fat32d')?.status)} />
+            <circle cx={398} cy={251} r={3.5} fill={ledColor(svc('fat32d')?.status)} />
             <text
               x={407}
-              y={257}
+              y={255}
               fontFamily="var(--font-mono)"
-              fontSize={11.8}
+              fontSize={11.5}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1482,23 +1560,48 @@ export function TopologyGraph({
             </text>
             <text
               x={500}
-              y={256}
+              y={254}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={9.8}
+              fontSize={9.4}
               fontWeight={svc('fat32d')?.verified ? 700 : 400}
               fill={pidLabelFill('fat32d')}
             >
-              {pidLabel('fat32d')}
+              {shortPidLabel('fat32d')}
             </text>
-            <text x={398} y={274} fontSize={9.8} fill="#585751">
-              FAT32 · LFN 长名
-            </text>
+            {hasPidTransition('fat32d') ? (
+              <g>
+                <rect
+                  x={394}
+                  y={261}
+                  width={106}
+                  height={16}
+                  rx={4.5}
+                  fill="#FFF3EB"
+                  stroke="#F3A67C"
+                />
+                <text
+                  x={447}
+                  y={272}
+                  textAnchor="middle"
+                  fontFamily="var(--font-mono)"
+                  fontSize={8.8}
+                  fontWeight={700}
+                  fill="#EA580C"
+                >
+                  PID {svc('fat32d')?.prevPid} → {svc('fat32d')?.pid}
+                </text>
+              </g>
+            ) : (
+              <text x={398} y={273} fontSize={9.8} fill="#585751">
+                FAT32 · LFN 长名
+              </text>
+            )}
             <text
               x={398}
-              y={289}
+              y={291}
               fontFamily="var(--font-mono)"
-              fontSize={9.4}
+              fontSize={9.3}
               fill={fatMounted ? '#15803D' : '#7D7B73'}
             >
               /fat · {fatMounted ? '已挂载' : '未挂载'}
@@ -1526,7 +1629,7 @@ export function TopologyGraph({
               x={544}
               y={257}
               fontFamily="var(--font-mono)"
-              fontSize={12}
+              fontSize={11.8}
               fontWeight={700}
               fill="#1A1A18"
             >
@@ -1537,7 +1640,7 @@ export function TopologyGraph({
               y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.2}
               fontWeight={svc('consoled')?.verified ? 700 : 400}
               fill={pidLabelFill('consoled')}
             >
@@ -1581,20 +1684,20 @@ export function TopologyGraph({
             {virtioSvc?.verified && virtioSvc.prevPid && virtioSvc.pid ? (
               <g>
                 <rect
-                  x={256}
+                  x={252}
                   y={363}
-                  width={88}
+                  width={106}
                   height={18}
                   rx={5}
                   fill="#FFF3EB"
                   stroke="#F3A67C"
                 />
                 <text
-                  x={300}
+                  x={305}
                   y={375.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
-                  fontSize={9.8}
+                  fontSize={9.2}
                   fontWeight={700}
                   fill="#EA580C"
                 >
@@ -1670,7 +1773,7 @@ export function TopologyGraph({
               y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.2}
               fontWeight={svc('uartd')?.verified ? 700 : 400}
               fill={pidLabelFill('uartd')}
             >
@@ -1716,7 +1819,7 @@ export function TopologyGraph({
               y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
-              fontSize={10}
+              fontSize={9.2}
               fontWeight={svc('timerd')?.verified ? 700 : 400}
               fill={pidLabelFill('timerd')}
             >
@@ -1838,6 +1941,51 @@ export function TopologyGraph({
             })()}
           </g>
 
+          {/* Step 8 exact stair-step spotlight: strictly encloses the 8 restartable services
+              while cleanly excluding surviving TCB nodes (init + procd) and avoiding all pills */}
+          {activeGuideSpotlight === 'topo-avalanche-zone' && (
+            <g pointerEvents="none">
+              <path
+                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 689 188 Q 699 188 699 198 L 699 336 Q 699 346 709 346 L 865 346 Q 875 346 875 356 L 875 413 Q 875 423 865 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
+                fill="rgba(234, 88, 12, 0.035)"
+                stroke="rgba(234, 88, 12, 0.24)"
+                strokeWidth={5.5}
+                strokeLinejoin="round"
+              />
+              <path
+                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 689 188 Q 699 188 699 198 L 699 336 Q 699 346 709 346 L 865 346 Q 875 346 875 356 L 875 413 Q 875 423 865 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
+                fill="none"
+                stroke="#EA580C"
+                strokeWidth={1.85}
+                strokeLinejoin="round"
+              />
+              {/* Beacon parked in open bay between procd (y=182) and consoled/timerd portal (y=234/242) */}
+              <g>
+                <rect
+                  x={618}
+                  y={201}
+                  width={256}
+                  height={21}
+                  rx={10.5}
+                  fill="#1A1A18"
+                  stroke="rgba(255, 255, 255, 0.9)"
+                  strokeWidth={1}
+                />
+                <circle cx={630} cy={211.5} r={3.2} fill="#EA580C" />
+                <text
+                  x={639}
+                  y={215}
+                  fontFamily="var(--font-mono)"
+                  fontSize={9.4}
+                  fontWeight={700}
+                  fill="#FFFFFF"
+                >
+                  08 · 8 可重启服务重建 (init+procd 幸存)
+                </text>
+              </g>
+            </g>
+          )}
+
           {/* Transparent SVG bounding anchors for symmetric, non-clipping GuideSpotlight tracking */}
           <g pointerEvents="none">
             <rect data-guide-target="topo-dag" x={10} y={10} width={902} height={414} fill="transparent" />
@@ -1845,7 +1993,7 @@ export function TopologyGraph({
             <rect data-guide-target="topo-ext2d" x={254} y={232} width={126} height={70} fill="transparent" />
             <rect data-guide-target="topo-dma-zone" x={122} y={348} width={390} height={100} fill="transparent" />
             <rect data-guide-target="topo-init-vfsd" x={122} y={13} width={752} height={173} fill="transparent" />
-            <rect data-guide-target="topo-avalanche-zone" x={122} y={118} width={752} height={304} fill="transparent" />
+            <rect data-guide-target="topo-avalanche-zone" x={120} y={119} width={755} height={304} fill="transparent" />
           </g>
         </svg>
       </div>

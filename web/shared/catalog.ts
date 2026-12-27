@@ -75,7 +75,7 @@ export const ARCH_PROFILES: Record<Arch, ArchProfile> = {
     irqCtrl: 'EXTIOI',
     memory: '1G',
     dmaQuiesceShort: 'PCI BM=0 回读确认',
-    dmaQuiesceDetail: '通过只读 ECAM/BAR 清除 PCI_COMMAND_MASTER 位并经 io_fence() 回读确认停机',
+    dmaQuiesceDetail: '内核经静态 PCI ECAM 清除 PCI_COMMAND_MASTER 位并经 io_fence() 回读确认停机',
     virtioSubtitle: '无缓存 VirtIO-PCI Modern · 64b Slice 隔离 · dev_map / dev_ctl',
     kernelBanner: '纯机制微内核 TCB · LoongArch64 4级页表 & RISC-V Sv39 双架构 HAL',
     halFile: 'src/kernel/arch/loongarch/hal.c',
@@ -1198,7 +1198,7 @@ export const NODE_CAPABILITY_CONTRACTS: Record<SelectableNodeId, NodeCapabilityC
     hwGrants: {
       mmio: (arch) => `devmap.c 逻辑 (dev_id, region) 映射 + dev_ctl · ${ARCH_PROFILES[arch].blkBus}`,
       irq: (arch) => `irq.c 默认拒绝路由 + proc_priv.irq_mask · ${ARCH_PROFILES[arch].irqCtrl}`,
-      dma: 'pmem.c 独立固定物理页 + HAL 硬件 DMA 静默回读门禁（失败永久隔离）',
+      dma: 'pmem.c 独立固定物理页 + HAL 硬件 DMA 静默回读门禁（失败永久熔断故障设备）',
       kernelHooks: '零 FS / 驱动 / 进程管理 / CPIO / 逆向 ipc_kcall（9/9 ELF 符号门禁实检）',
     },
     denials: [
