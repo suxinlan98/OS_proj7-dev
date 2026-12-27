@@ -46,7 +46,8 @@
 | 三 | 2026-12-07 至 12-12：将文件系统与块 I/O 全栈迁移到用户态 | 引入固定物理内存分配、用户态 `virtio_diskd`、`bcache` 和 vnode 分层；迁移 `xv6fsd`、`ext2d`、`fat32d` 与用户态 VFS，移除内核文件系统、VFS 和旧块缓存；建立统一文件系统 ABI、ELF 字节流加载和符号门禁 | PR [#16](https://github.com/suxinlan98/OS_proj7-dev/pull/16)、[#18](https://github.com/suxinlan98/OS_proj7-dev/pull/18)、[#20](https://github.com/suxinlan98/OS_proj7-dev/pull/20)、[#23](https://github.com/suxinlan98/OS_proj7-dev/pull/23) |
 | 四 | 2026-12-09 至 12-21：形成服务监督、资源回收与 IPC 生命周期闭环 | `init` 增加服务监督、重启退避与失败 spawn 清理；退出路径完成 IRQ/DMA 清理；IPC 引入单接收者与 `receiver_epoch`、`exec` 后旧状态清理和依赖拓扑 Tier；补齐 VFS 重挂载、恢复测试及多项驱动/缓存修复 | [`5d52fa4`](https://github.com/suxinlan98/OS_proj7-dev/commit/5d52fa4920deb27726649de4e0ca7ecc1cd05de5)、[`1a2e5c5`](https://github.com/suxinlan98/OS_proj7-dev/commit/1a2e5c5abfaa425e63eb77f9544c8317d26126e2)、[`e82324c`](https://github.com/suxinlan98/OS_proj7-dev/commit/e82324c16f97408b0d2cacf9f42716c033409736)、[`ea3afad`](https://github.com/suxinlan98/OS_proj7-dev/commit/ea3afad99e0bcc54d14a03e8bc85b42ed5a1129e)、[`3563e5a`](https://github.com/suxinlan98/OS_proj7-dev/commit/3563e5ac7dd4e0af894b5597728fa92941e338c0) |
 | 五 | 2026-12-19 至 12-23：完善文件系统自愈、审计修正与性能优化 | 补齐 `execve` 与环境变量/PATH；增加 ext2/FAT32 dirty-bit 自愈、fsck v2 和自动重挂载；推进架构清理、dcache、并行测试与多项性能优化；复核审计计划并修复全部确认问题，引入 Capability 具名查找与 trap/ecall 路径优化 | PR [#72](https://github.com/suxinlan98/OS_proj7-dev/pull/72)、[#81](https://github.com/suxinlan98/OS_proj7-dev/pull/81)、[`f50f994`](https://github.com/suxinlan98/OS_proj7-dev/commit/f50f9948b2a23b8dbb01e927ef7dcabbb6ddbe08)、[`58a87ba`](https://github.com/suxinlan98/OS_proj7-dev/commit/58a87ba9e0c6a2eab6e41b8c493e11be2681d418)、PR [#88](https://github.com/suxinlan98/OS_proj7-dev/pull/88) |
-| 六 | 2026-12-23 至 12-25：完善异步机制并完成项目交付 | 完成 Console TX 背压处理、每进程 `mm_lock`、AsyncCall 与异步文件系统路径；完成 Web 控制台与 Docker 集成、设计方案 V0.3、答辩 PPT 与全套项目文档 | PR [#89](https://github.com/suxinlan98/OS_proj7-dev/pull/89)、[#90](https://github.com/suxinlan98/OS_proj7-dev/pull/90)、[#91](https://github.com/suxinlan98/OS_proj7-dev/pull/91)、[#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)、[#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93) |
+| 六 | 2026-12-23 至 12-25：完善异步机制并完成首批交付材料 | 完成 Console TX 背压处理、每进程 `mm_lock`、AsyncCall 与异步文件系统路径；落地宿主机 Web 控制台与 Docker 集成、系统设计方案、答辩 PPT 与全套项目文档 | PR [#89](https://github.com/suxinlan98/OS_proj7-dev/pull/89)、[#90](https://github.com/suxinlan98/OS_proj7-dev/pull/90)、[#91](https://github.com/suxinlan98/OS_proj7-dev/pull/91)、[#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)、[#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93) |
+| 七 | 2026-12-25 至 12-27：完成 9 服务纯机制微内核收口与全量验证 | 落地 `FROZEN` 预启动装配、用户态 `procd` 与流式 ELF64 装载、`init` 内嵌 9 服务 `services.cpio`（移除内核 `initramfs`/`exec.c`）、64 位 `syscall_mask` + `proc_priv`、动态 `kpool`、用户态 `timerd` 与事件驱动 `init`、64 位切片 `BLK_SLICE_BADGE`、统一异步 VFS 恢复与 `ETXTBSY`、分层 Console 异步收发、逻辑 `dev_map`/`dev_ctl`/`la_pci_init`、多服务雪崩恢复与 `/ipcdemo`、Web 控制台 9 服务/8 步导览/SMP 切换同步，以及双架构 28/28 全量回归与性能复测 | PR [#96](https://github.com/suxinlan98/OS_proj7-dev/pull/96)–[#111](https://github.com/suxinlan98/OS_proj7-dev/pull/111)、[`d1df3cb`](https://github.com/suxinlan98/OS_proj7-dev/commit/d1df3cb94168780261b9699789a64e7fdaf34d50) |
 
 ### 1.2 重要阶段成果
 
@@ -62,11 +63,13 @@
 
 **异步机制完善与项目交付（阶段六）。** 完成 Console TX 背压、每进程 `mm_lock` 与 `AsyncCall`，并将异步流水线扩展至 `bcache`、WAL 与 `vfsd` 核心文件操作路径（PR [#89](https://github.com/suxinlan98/OS_proj7-dev/pull/89)、[#90](https://github.com/suxinlan98/OS_proj7-dev/pull/90)、[#91](https://github.com/suxinlan98/OS_proj7-dev/pull/91)）。
 
-**Web 控制台与 Docker 集成（PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)）。** 新增 `web/` 宿主机演示控制台（运行在宿主机侧，独立于 Guest 内核与常驻服务），提供基于真实 QEMU PTY 的双架构交互终端、服务拓扑与三卷浏览、离线中文旁白和串口遥测解析，并配套一键 `make web` 与 Docker 开发镜像。
+**Web 控制台与 Docker 集成（PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)、[#100](https://github.com/suxinlan98/OS_proj7-dev/pull/100)）。** 新增并持续演进 `web/` 宿主机演示控制台（运行在宿主机侧，独立于 Guest 内核与常驻服务），提供基于真实 QEMU PTY 的双架构交互终端、12 节点（含 9 核心服务）实时拓扑与三卷浏览、8 步交互式图文导览、1–8 核实时 SMP 核数切换、磁盘 ELF 9/9 符号门禁与 LOC 实读、`/ipcdemo` 机制实验与一键全 8 服务雪崩自愈，配套 `make web` 与 Docker 开发镜像。
 
-**系统设计方案与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93)）。** 输出 `docs/design/design-proposal.md` 与对应 Word 版、10 幅系统机制示意图、5 幅阶段性能对比图与原始数据表（性能对比引自 2026-12-22 基准报告 `7f7be24`，宏内核基线 `c4efc2f`），同时完成答辩 PPT 与全套文档体系整理。
+**系统设计方案与交付材料（PR [#93](https://github.com/suxinlan98/OS_proj7-dev/pull/93) 及收口同步）。** 输出 `docs/design/design-proposal.md` 与对应 Word 版（`design-proposal.docx`）、10 幅系统机制示意图、5 幅双架构性能与体量对比图及原始数据表，并随 9 服务架构同步最新实测数据（2026-12-27 提交 `d1df3cb` vs 宏内核基线 `c4efc2f`），同时完成答辩 PPT 与全套文档体系整理。
 
-**服务批量退出处理与 IPC 演示（PR [#110](https://github.com/suxinlan98/OS_proj7-dev/pull/110)）。** `init` 改进多服务并发退出时的批量下线处理与快速崩溃计数判定，避免依赖未恢复的探测期服务退出被误计入快速崩溃；`svcrecovertest` 新增多波次、多服务雪崩恢复用例并接入测试脚本；`ipcdemo` 作为可选交互演示程序覆盖 `badge`、`topo`、`grant`、`async`、`bench` 五类场景，复用既有 IPC 机制。
+**9 服务微内核收口与内核纯机制化（PR [#96](https://github.com/suxinlan98/OS_proj7-dev/pull/96)–[#109](https://github.com/suxinlan98/OS_proj7-dev/pull/109)）。** 将进程管理与流式 ELF64 装载迁入用户态 `procd`（Tier 105），将 9 个服务打包为 `services.cpio` 嵌入 `init` 用户态镜像并移除内核 `initramfs` 与 `exec.c`；引入 `struct proc_priv` 64 位 `syscall_mask` 入口门控、4 KiB 页分块动态 `kpool` 与一等事件 `IPC_TAG_ASYNC`；将定时器多路复用迁入叶子服务 `timerd`（Tier 135）并使 `init` 彻底事件驱动；为块驱动引入 64 位逻辑切片 `BLK_SLICE_BADGE`，在 VFS 中统一根/非根卷异步事务恢复并落地 `ETXTBSY` 互斥，将 Console 收发完全解耦为自顶向下 `AsyncCall` + 分层通知，并用零物理地址暴露的逻辑 `(dev_id, region)` `dev_map`/`dev_ctl` 与 `la_pci_init` 取代旧物理 `dvmmap`。通过 `check_repo.py` 全部 9/9 类内核 ELF 禁用符号强门禁。
+
+**服务批量退出处理与 IPC 演示（PR [#110](https://github.com/suxinlan98/OS_proj7-dev/pull/110)）。** `init` 改进多服务并发退出时的批量下线处理与快速崩溃计数判定，避免依赖未恢复的探测期服务退出被误计入快速崩溃；`svcrecovertest` 新增 `[8c]` 4 波次、6 服务雪崩恢复用例并接入 `microkernel` 自动化测试套件；`ipcdemo` 覆盖 `badge`、`topo`、`grant`、`async`、`bench` 五类实机演示场景，接入 Web 控制台视图 `04`。
 
 ## 第二章：主要问题与解决方法
 
@@ -86,7 +89,7 @@
 
 **处理：** 将“服务实例失效”纳入显式状态机。`init` 负责服务监督、线性退避熔断与失败 `spawn` 清理；进程退出路径先完成 IRQ 回收与硬件 DMA quiesce，确认设备静止后再释放映射和物理页，无法确认安全时隔离页面。`vfsd` 在后端或自身重启后推进代次，使旧句柄诚实失效并按挂载类型自动重挂载；在途请求与阻塞读写及时唤醒并返回错误，应用侧按需重新打开资源。
 
-**成果：** 代表性提交包括 [`1a2e5c5`](https://github.com/suxinlan98/OS_proj7-dev/commit/1a2e5c5abfaa425e63eb77f9544c8317d26126e2)（`init` 服务监管与退避，PR #29）、[`8f43e13`](https://github.com/suxinlan98/OS_proj7-dev/commit/8f43e1326995f77c68548322586cfd17034978ab)（退出前 IRQ/DMA quiesce，PR #56）、[`423d708`](https://github.com/suxinlan98/OS_proj7-dev/commit/423d708868e44d74a859634c175a83fd65373ade)（根挂载自动重挂与代次失效，PR #51）、[`06b2904`](https://github.com/suxinlan98/OS_proj7-dev/commit/06b290446c2d0a093ef47e757f2706ccd8f15b5d)（VFS 客户端重启重挂，PR #44）和 [`a7f8872`](https://github.com/suxinlan98/OS_proj7-dev/commit/a7f887237b6157e0e960abe4781fd52fc1565f2c)（ext2/FAT32 自动重挂，PR #81）。`svcrecovertest`、`vfsrecovertest` 与 `vfsinflighttest` 分别覆盖七类服务崩溃自愈、活动挂载恢复与在途阻塞读写唤醒。
+**成果：** 代表性提交包括 [`1a2e5c5`](https://github.com/suxinlan98/OS_proj7-dev/commit/1a2e5c5abfaa425e63eb77f9544c8317d26126e2)（`init` 服务监管与退避，PR #29）、[`8f43e13`](https://github.com/suxinlan98/OS_proj7-dev/commit/8f43e1326995f77c68548322586cfd17034978ab)（退出前 IRQ/DMA quiesce，PR #56）、[`423d708`](https://github.com/suxinlan98/OS_proj7-dev/commit/423d708868e44d74a859634c175a83fd65373ade)（根挂载自动重挂与代次失效，PR #51）、[`06b2904`](https://github.com/suxinlan98/OS_proj7-dev/commit/06b290446c2d0a093ef47e757f2706ccd8f15b5d)（VFS 客户端重启重挂，PR #44）、[`a7f8872`](https://github.com/suxinlan98/OS_proj7-dev/commit/a7f887237b6157e0e960abe4781fd52fc1565f2c)（ext2/FAT32 自动重挂，PR #81）与 PR #105/#107/#110（`timerd` 0-tick 自愈、根/非根统一异步事务重挂与多服务雪崩恢复）。`svcrecovertest`、`vfsrecovertest` 与 `vfsinflighttest` 分别覆盖全部 8 个可重启常驻服务（含 `timerd` 与 4 波次 6 服务雪崩）崩溃自愈、活动挂载恢复与在途阻塞读写唤醒。
 
 **服务监督批次处理（PR [#110](https://github.com/suxinlan98/OS_proj7-dev/pull/110)）。** `init` 先集中取出（drain）同批 `proc_reap()` 退出事件，更新对应服务的 PID 与 `probe cookie`，并将符合状态条件且 endpoint 有效的退出服务标记为 `SVC_DOWN`；待同批状态更新完成后，仅对退出前处于 `READY` 的服务按 manifest 中的 `down_notify` 配置发送通知。快速崩溃计数方面，只有退出前尚未 `READY` 且 `service_deps_ready(id)` 为假的探测期服务退出才跳过计数，并清除对应的 `svc_has_due`。已处于 `READY` 的服务，以及依赖为空或依赖已全部就绪的未 `READY` 服务退出，仍按原规则计数。原有快速崩溃窗口、最大重启次数与线性 backoff 策略保持不变。
 
@@ -138,22 +141,23 @@
 
 ## 第三章：阶段性测试情况
 
-项目建立了覆盖内核基线、公共 VFS、三类文件系统、IPC 与服务自愈、多核并发、WAL 崩溃恢复和 `fsck` 的双架构测试体系。以下为里程碑提交 `0346778` 上的阶段性 CI 与本地验证记录：
+项目建立了覆盖内核基线、公共 VFS、三类文件系统、IPC 与服务自愈、多核并发、WAL 崩溃恢复和 `fsck` 的双架构测试体系。下表汇总阶段性里程碑与 2026-12-27 最新主线全量验证记录：
 
 | 测试来源 | 版本与环境 | 结果 |
 |---|---|---|
-| GitHub Actions Run [51485433854](https://github.com/suxinlan98/OS_proj7-dev/actions/runs/51485433854) | 提交 `0346778`；RISC-V64 与 LoongArch64；含双架构 Baseline Quick 及各 12 项 VFS/SMP 套件 | 6/6 jobs 通过 |
-| 本地 QEMU 验证 | 提交 `0346778`；RISC-V64，`-smp 1` | `constest`、`svcrecovertest`、`vfsinflight` 全部 PASS（串口依次输出 `constest: ALL_OK`、`svcrecovertest: ALL_OK`、`vfsinflighttest: ALL_OK`） |
+| 全量并发回归 `make verify-all` | 提交 `d1df3cb`（2026-12-27）；RISC-V64 & LoongArch64，QEMU 11.1.4，`-smp 3`，6 路并发 | **28/28 套件全部 PASS**（总壁钟 133.8 s，含双架构 `microkernel` 19 项 `ipctest` + `svcrecovertest` `[8c]` 4 波次 6 服务雪崩 + `fsck` + `crash` 及 `check_repo.py` 9/9 ELF 符号门禁全绿） |
+| 双架构量化性能基准 | 提交 `d1df3cb`（2026-12-27）；i7-13700HX / QEMU 11.1.4，`-smp 3`，独立镜像顺序多轮采样中位数 | 相对宏内核基线 `c4efc2f`：冷启动 **2.0×–2.8×**，三类文件系统 `vfsbench` 与 `usertests -q` 提速 **2.7×–6.3×**；`/ipcdemo` 双架构 `SUMMARY mode=all ok=1`（详见 [`docs/benchmark.md`](benchmark.md)） |
+| 历史里程碑 CI Run [51485433854](https://github.com/suxinlan98/OS_proj7-dev/actions/runs/51485433854) | 提交 `0346778`（2026-12-24）；RISC-V64 与 LoongArch64；含双架构 Baseline Quick 及各 12 项 VFS/SMP 套件 | 6/6 jobs 通过 |
+| 历史本地 QEMU 验证 | 提交 `0346778`（2026-12-24）；RISC-V64，`-smp 1` | `constest`、`svcrecovertest`、`vfsinflight` 全部 PASS |
 
 测试体系主要覆盖以下维度：
 
-- xv6 POSIX 基线兼容与公共 VFS 语义；
+- xv6 POSIX 基线兼容与公共 VFS 语义（含 `ETXTBSY`、环境变量与 `$PATH`）；
 - xv6fs、ext2、FAT32 三种文件系统的读写、持久化与挂载生命周期；
-- IPC、Capability、服务故障自愈与服务间异步并发；
+- IPC（19 项）、Capability、动态 `kpool`、`timerd`、服务故障自愈（8 个可重启服务 + `[8c]` 4 波次 6 服务雪崩）与服务间异步并发；
 - SMP 多核调度、COW 与并发卸载压测；
-- WAL 崩溃恢复、孤儿回收、dirty-bit 自愈与离线 `fsck`。
-
-PR [#110](https://github.com/suxinlan98/OS_proj7-dev/pull/110) 中，`svcrecovertest` 已实现并调用 `[8c]` 多波次、六服务雪崩恢复用例，`tests/microkernel/run.sh` 已加入 `[8c]` 检查及对应的服务重启日志检查。仓库现有记录中没有与提交 `eb4bfe2` 对应的实际运行日志，故这里只记录用例已实现并接入脚本，不记为测试通过；上表历史结果对应提交 `0346778`，不作为 PR #110 的验证证据。`ipcdemo` 加入 `UPROGS` 构建，但未纳入 `cmds.sh` 或 `tests/microkernel/run.sh` 自动测试入口，其 `CHECK`/`SUMMARY` 输出仅用于演示，不等同于自动化测试通过。
+- WAL 崩溃恢复、孤儿回收、dirty-bit 自愈与离线 `fsck`；
+- `ipcdemo` 5 项实机机制对比实验（`badge` / `topo` / `grant` / `async` / `bench`，双架构均实测通过并集成于 Web 控制台视图 `04`）。
 
 完整 28 项双架构测试矩阵与运行命令见 [`tests/README.md`](../tests/README.md)。
 
@@ -170,8 +174,8 @@ PR [#110](https://github.com/suxinlan98/OS_proj7-dev/pull/110) 中，`svcrecover
 | 团队开发者 | 主要参与内容 | 代表性工作 |
 |---|---|---|
 | 罗康予 | IPC、Endpoint、Capability 与进程依赖拓扑；`receiver_epoch` 及 IPC 生命周期；地址空间并发保护与 `mm_lock`；Console TX 背压与异步处理；双架构陷入路径及相关内核优化。 | [`e82324c`](https://github.com/suxinlan98/OS_proj7-dev/commit/e82324c16f97408b0d2cacf9f42716c033409736)（单接收者与 `receiver_epoch`，PR #49）；[`ea3afad`](https://github.com/suxinlan98/OS_proj7-dev/commit/ea3afad99e0bcc54d14a03e8bc85b42ed5a1129e)（`exec` 后 IPC 清理，PR #48）；[`3563e5a`](https://github.com/suxinlan98/OS_proj7-dev/commit/3563e5ac7dd4e0af894b5597728fa92941e338c0)（依赖拓扑 Tier，PR #52）；[`dea90e2`](https://github.com/suxinlan98/OS_proj7-dev/commit/dea90e2a870a1c9d798b8fa1202cc7fec5dea876)（每进程 `mm_lock`，PR #90）；[`51f50f3`](https://github.com/suxinlan98/OS_proj7-dev/commit/51f50f3818929f15f97612ef92e5bb3e2e05ff82)（Console TX 背压，PR #89）；[`58a87ba`](https://github.com/suxinlan98/OS_proj7-dev/commit/58a87ba9e0c6a2eab6e41b8c493e11be2681d418)（内核锁序与 PLIC 修正，PR #84）。 |
-| 林梓森 | 项目基线、双架构适配与构建/CI；LoongArch 启动、中断及硬件适配；`init` 服务监管与自愈；`AsyncCall` 与 `bcache`/文件系统异步路径；Web 控制台、离线语音与 Docker 集成。 | [`e5fcf65`](https://github.com/suxinlan98/OS_proj7-dev/commit/e5fcf65f8ca5d1de762113ed28eb7dd7c83f6f99)（仓库初始化与基线）；[`d8ba077`](https://github.com/suxinlan98/OS_proj7-dev/commit/d8ba077a8e0f8491d89e68a18e4efb811b3321bf)（LoongArch 副核启动）；[`5d52fa4`](https://github.com/suxinlan98/OS_proj7-dev/commit/5d52fa4920deb27726649de4e0ca7ecc1cd05de5)（`kexit` IPC 清理顺序）；[`1a2e5c5`](https://github.com/suxinlan98/OS_proj7-dev/commit/1a2e5c5abfaa425e63eb77f9544c8317d26126e2)（`init` 监督与退避，PR #29）；[`384be0f`](https://github.com/suxinlan98/OS_proj7-dev/commit/384be0f41255bf732492a754acd6ddb3d19d3c65)（AsyncCall 原语，PR #91）；PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)（Web 控制台与 Docker 集成）。 |
-| 苏莘岚 | 服务 Capability、设备与 IRQ 授权；VFS 与文件系统服务恢复及重挂载；IPC 自调用与服务生命周期测试；开发日志、设计方案、优势分析、AI 辅助说明及答辩 PPT 等项目文档。 | [`3cf7290`](https://github.com/suxinlan98/OS_proj7-dev/commit/3cf72905d48419decf7888bde52f9b0eb83be36b)（服务 Capability 与 IRQ 授权）；[`06b2904`](https://github.com/suxinlan98/OS_proj7-dev/commit/06b290446c2d0a093ef47e757f2706ccd8f15b5d)（VFS 客户端重启重挂）；[`f50f994`](https://github.com/suxinlan98/OS_proj7-dev/commit/f50f9948b2a23b8dbb01e927ef7dcabbb6ddbe08)（同步自调用拒绝，PR #80）；[`a7f8872`](https://github.com/suxinlan98/OS_proj7-dev/commit/a7f887237b6157e0e960abe4781fd52fc1565f2c)（ext2/FAT32 自动重挂，PR #81）；[`26e1b91`](https://github.com/suxinlan98/OS_proj7-dev/commit/26e1b913184096287cdf904a036c32ccf1de081e)（开发日志）、[`7100cc8`](https://github.com/suxinlan98/OS_proj7-dev/commit/7100cc85d4240886bf55a0472c1fa39ac389aab5)（设计方案 V0.3）、[`f604000`](https://github.com/suxinlan98/OS_proj7-dev/commit/f60400075e2703cb9d904f1dd9b6b345c2d9aa1e)（答辩 PPT）。 |
+| 林梓森 | 项目基线、双架构适配与构建/CI；LoongArch 启动、中断及硬件适配；`init` 服务监管与自愈；`AsyncCall` 与 `bcache`/文件系统异步路径；Web 控制台、8 步交互式图文导览与 Docker 集成。 | [`e5fcf65`](https://github.com/suxinlan98/OS_proj7-dev/commit/e5fcf65f8ca5d1de762113ed28eb7dd7c83f6f99)（仓库初始化与基线）；[`d8ba077`](https://github.com/suxinlan98/OS_proj7-dev/commit/d8ba077a8e0f8491d89e68a18e4efb811b3321bf)（LoongArch 副核启动）；[`5d52fa4`](https://github.com/suxinlan98/OS_proj7-dev/commit/5d52fa4920deb27726649de4e0ca7ecc1cd05de5)（`kexit` IPC 清理顺序）；[`1a2e5c5`](https://github.com/suxinlan98/OS_proj7-dev/commit/1a2e5c5abfaa425e63eb77f9544c8317d26126e2)（`init` 监督与退避，PR #29）；[`384be0f`](https://github.com/suxinlan98/OS_proj7-dev/commit/384be0f41255bf732492a754acd6ddb3d19d3c65)（AsyncCall 原语，PR #91）；PR [#92](https://github.com/suxinlan98/OS_proj7-dev/pull/92)/[#100](https://github.com/suxinlan98/OS_proj7-dev/pull/100)（Web 控制台、9 服务适配、8 步导览与 Docker 集成）。 |
+| 苏莘岚 | 服务 Capability、设备与 IRQ 授权；VFS 与文件系统服务恢复及重挂载；IPC 自调用与服务生命周期测试；开发日志、设计方案、优势分析、AI 辅助说明及答辩 PPT 等项目文档。 | [`3cf7290`](https://github.com/suxinlan98/OS_proj7-dev/commit/3cf72905d48419decf7888bde52f9b0eb83be36b)（服务 Capability 与 IRQ 授权）；[`06b2904`](https://github.com/suxinlan98/OS_proj7-dev/commit/06b290446c2d0a093ef47e757f2706ccd8f15b5d)（VFS 客户端重启重挂）；[`f50f994`](https://github.com/suxinlan98/OS_proj7-dev/commit/f50f9948b2a23b8dbb01e927ef7dcabbb6ddbe08)（同步自调用拒绝，PR #80）；[`a7f8872`](https://github.com/suxinlan98/OS_proj7-dev/commit/a7f887237b6157e0e960abe4781fd52fc1565f2c)（ext2/FAT32 自动重挂，PR #81）；[`26e1b91`](https://github.com/suxinlan98/OS_proj7-dev/commit/26e1b913184096287cdf904a036c32ccf1de081e)（开发日志）、[`7100cc8`](https://github.com/suxinlan98/OS_proj7-dev/commit/7100cc85d4240886bf55a0472c1fa39ac389aab5)（系统设计方案）、[`f604000`](https://github.com/suxinlan98/OS_proj7-dev/commit/f60400075e2703cb9d904f1dd9b6b345c2d9aa1e)（答辩 PPT）。 |
 
 ### 4.3 协作特点
 

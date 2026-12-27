@@ -1,6 +1,6 @@
 # 基线审计与重构约束（`docs/baseline/`）
 
-> **当前进度说明**：本目录归档的是启动 **xv6 双架构微内核重构** 前的原始基线审计快照与工程陷阱参考。当前纯机制微内核迁移、双架构硬件级 DMA 静默隔离与 `/boot/init` 运行期服务监管自愈**已全部落地**（最终服务命名为 `init`、`uartd`、`consoled`、`virtio_diskd`、`xv6fsd`、`ext2d`、`fat32d`、`vfsd`），实时架构与验证现状请以 [微内核架构说明](../architecture/README.md) 为准。
+> **当前进度说明**：本目录归档的是启动 **xv6 双架构微内核重构** 前的原始基线审计快照与工程陷阱参考。当前纯机制微内核迁移、双架构硬件级 DMA 静默隔离与 `init` 运行期 9 服务监管自愈**已全部落地**（最终服务命名为 `init`、`procd`、`timerd`、`uartd`、`consoled`、`virtio_diskd`、`xv6fsd`、`ext2d`、`fat32d`、`vfsd`），实时架构与验证现状请以 [微内核架构说明](../architecture/README.md) 为准。
 
 本目录归档在启动 **xv6 双架构微内核重构**（见 [微内核架构说明](../architecture/README.md)）之前，对原始仓库基线代码（xv6-riscv rev5 + 2026 北航扩展版 VFS / HAL / LoongArch64）进行全仓库只读深度审计的完整结论。
 

@@ -2,117 +2,117 @@
 
 - **项目名称：** HN-xv6（面向 RISC-V 64 与 LoongArch64 的 xv6 纯机制微内核）
 - **参赛团队：** 胡闹 OS（苏莘岚、林梓森、罗康予，指导教师：李丁丁）
-- **基线范围：** 基于 MIT `xv6-riscv rev5` 与 2026 北航扩展版（`xv6-vfs-hal`）完成微内核化重构的当前主线核心实现
+- **基线范围：** 基于 MIT `xv6-riscv rev5` 与 2026 北航扩展版（`xv6-vfs-hal`）完成微内核化重构的主线核心实现（`d1df3cb`）
 
 ## 1. 项目定位与总体优势
 
-本项目在 MIT `xv6-riscv rev5` 与 2026 北航扩展版的基础上开展彻底的微内核化重构：内核保留进程调度、虚存、陷阱、时钟、纯 IPC 与最小设备授权等基础机制，将文件系统、VFS、块缓存、块驱动、串口和终端整体迁出内核，重构为由 `init` 监管的七个独立用户态常驻服务，同时支持 **RISC-V 64** 与 **LoongArch64** 双架构以及 **xv6fs**、**ext2**、**FAT32** 三类文件系统。
+本项目在 MIT `xv6-riscv rev5` 与 2026 北航扩展版的基础上开展彻底的微内核化重构：内核收敛为进程调度、虚存与 COW、陷阱与中断路由、单目标时钟截止期通知、纯 IPC 传输与能力授权、逻辑设备授权与硬件 DMA 静默等基础机制，将进程管理、定时器多路复用、VFS、三类文件系统、块缓存、块驱动、串口和终端整体迁出内核，重构为由单根进程 `init`（PID 1）监管的 **九个独立用户态常驻服务**（`procd`、`timerd`、`vfsd`、`xv6fsd`、`ext2d`、`fat32d`、`consoled`、`virtio_diskd`、`uartd`），原生支持 **RISC-V 64** 与 **LoongArch64** 双架构以及 **xv6fs**、**ext2**、**FAT32** 三类文件系统。
 
 围绕微内核工程落地的三个核心命题——**内核应保留哪些机制**、**服务间如何凭最小权限通信并隔绝旧实例**、**服务崩溃后如何界定恢复与失效边界**——项目沉淀出五项核心设计特点与三项系统级工程贡献。
 
-![图 1：微内核边界与用户态 I/O 服务栈](assets/advantage-boundary.svg)
+![图 1：微内核边界与用户态服务栈](assets/advantage-boundary.svg)
 
-*图 1：只读启动镜像、内核机制边界、`init` 监管关系和七个常驻服务的同步/异步通信方向。*
+*图 1：单根 `init` 内嵌 9 服务 `services.cpio`、内核纯机制边界、`init` 监管关系与 9 个常驻服务的同步/异步通信方向。*
 
 ## 2. 五项核心设计特点
 
-### 2.1 纯机制内核与自动化门禁守护的服务边界
+### 2.1 纯机制内核与 9/9 自动化门禁守护的服务边界
 
-**解决的问题。** 传统宏内核将文件系统、块缓存与驱动和调度、虚存放在同一特权地址空间内，边界主要依赖代码目录和人工约定；即便将业务搬到用户态，如果启动流程仍依赖磁盘上的服务二进制，或内核中仍残留后端符号，模块边界也很容易在后续迭代中被重新穿透。
+**解决的问题。** 传统宏内核将进程管理、文件系统、块缓存与驱动和调度、虚存放在同一特权地址空间内，边界主要依赖代码目录和人工约定；即便将业务搬到用户态，如果内核仍保留 CPIO 引导解析、`exec.c` 或向用户态发起的同步回调（`ipc_kcall*`），特权边界依然会被穿透。
 
-**设计方案。** 内核仅保留进程调度、虚存、陷阱、IPC、抽象 ELF 装载以及设备/IRQ/DMA 授权等基础机制，将全部文件系统与常规外设驱动移入用户态。`init` 与七个常驻服务的 ELF 通过只读 `initramfs` 嵌入内核 `.rodata`，系统自举与服务原位重启均不依赖磁盘文件系统。用户态与内核之间通过平台无关的共享 ABI 和受控系统调用交互。
+**设计方案。** 内核彻底移除文件系统、VFS、块缓存、常规外设驱动、CPIO 引导解析、`exec.c`、`SYS_pause` 全表睡眠扫描与所有内核向上 RPC 回调，仅自举唯一根监管进程 `init`（PID 1），将全部 45 个系统调用（`1..45`）收敛至 64 位 `proc_priv::syscall_mask` 入口 O(1) 门控。9 个剥离符号后的常驻服务打包为只读 `services.cpio` 嵌入 `init` 用户态 `.rodata`，由 `init` 通过 `proc_create()` 与 `proc_vm_alloc/write` 在用户态完成冷启动与原位重启，不依赖磁盘文件系统；普通磁盘程序则由用户态 `procd` 经 `VFS_OP_PM_EXEC_*` 流式读取并按 `point_of_no_return` 原地重置语义装载。
 
-**实现亮点。** 只读嵌入式启动镜像、固定服务集合与自动化静态门禁共同把架构边界落成硬约束。`.github/scripts/check_repo.py` 持续校验三类红线：内核 IPC 源码不得包含文件系统或驱动头文件、共享 ABI 头文件不得混入架构条件编译或硬件物理地址常量、内核 ELF 中不得出现八类已迁出子系统的残留符号。
+**实现亮点。** 单根启动镜像、固定 9 服务拓扑与自动化静态门禁共同把架构边界落成硬约束。`.github/scripts/check_repo.py` 持续校验三类红线：内核 IPC 源码不得包含文件系统或驱动头文件、共享 ABI 头文件（`src/abi/*_abi.h`）不得混入架构条件编译或硬件物理地址常量、双架构内核 ELF 中不得出现 **9 类**已迁出子系统（`ext2` / `fat32` / `vfs` / `xv6fs` / `bio` / `log` / `virtio` / `uart & console` / `procd & initramfs & ipc_kcall`）的残留符号（RV64 341 / LA64 347 符号均 0 违规）。
 
-**源码锚点。** 服务只读 CPIO 镜像由 `src/Makefile` 以 `.incbin` 嵌入用户态 `init`，经 `init_load_service()`（[init_loader.c](../src/user/srv/init_loader.c#L167)）装载常驻服务，普通程序则由 `procd` 的 `handle_exec()`（[procd.c](../src/user/srv/procd.c#L1172)）流式装载；静态门禁规则见 [check_repo.py](../.github/scripts/check_repo.py#L75) 及同文件 `:222` 起。代表性提交包括 `3cf7290`（UART 能力与 IRQ 隔离）、`437be4e`/`ea01d04`（串口与终端迁移）、`c350c80`（块驱动迁移）与 `bb62c7b`（中心 VFS 服务）。
+**源码锚点。** 9 服务只读 `services.cpio` 由 `src/Makefile` 以 `.incbin` 嵌入用户态 `init`，经 `init_load_service()`（[init_loader.c](../src/user/srv/init_loader.c#L171)）冷装载常驻服务，普通程序由 `procd` 的 `handle_exec()`（[procd.c](../src/user/srv/procd.c#L1192)）流式装载；静态门禁规则见 [check_repo.py](../.github/scripts/check_repo.py#L78) 与 `check_kernel_ipc_purity()`（[check_repo.py](../.github/scripts/check_repo.py#L230)）。
 
-**设计边界。** 内核保留双架构 HAL、设备窗口白名单、IRQ 路由和 DMA 停机等硬件保护原语以支撑用户态驱动；只读 `initramfs` 嵌入使整体内核 ELF 文件体积大于基线，精简的是特权态核心代码段（`.text`）。
+**设计边界。** 内核保留双架构 HAL、逻辑设备区域解析、IRQ 路由和 DMA 停机等硬件保护原语以支撑用户态驱动；为保证无盘冷启动与原位重启，内核 `.rodata` 内嵌含 `services.cpio` 的 `init` 镜像，特权态核心逻辑则被 `9/9` 符号门禁严格锁定为纯机制。
 
-### 2.2 端点能力生命周期与调用期显式数据传递
+### 2.2 端点能力生命周期、动态池化与异步 Memory Grant
 
-**解决的问题。** 服务拆分为独立进程后，需要把“通信权限控制”和“缓冲区数据传递”清晰解耦；同时，当接收进程退出、执行 `exec` 或崩溃重启时，旧发送方仍可能持有旧句柄，若仅靠 PID 或长期共享页容易发生跨代串台。
+**解决的问题。** 服务拆分为独立进程后，需要把“通信权限控制”和“缓冲区数据传递”清晰解耦；同时，当接收进程退出、执行 `exec` 或崩溃重启时，旧发送方仍可能持有旧句柄，而单线程服务发起异步 I/O 后调用方继续执行，又需要防范跨地址空间拷贝与页表变更的 SMP 竞态。
 
-**设计方案。** 系统采用 `CAP_R`、`CAP_W`、`CAP_N`、`CAP_GRANT_R`、`CAP_GRANT_W` 五类正交权限描述 IPC 端点权利，并规定每个端点同一时刻最多存在一个活动 `CAP_R` 接收者。接收权安装时分配单调递增的 `receiver_epoch`：当接收者执行新镜像或退出时，`ep_reset_receiver_image()` 推进代次、取消旧代次的定向内核 RPC、清零内核输入源计数并解绑 IRQ 路由；普通用户在途请求则在端点失去接收者时由 `ep_wake_dead_queues()` 立刻以 `EIPC_DEAD` 唤醒。回复身份由 `rcvid` 中的回复代次位与调用者 `ipc_caller_gen` 共同校验。`fork()` 仅继承数据面 `CAP_W`/`CAP_N` 与拓扑层级，`CAP_R` 及控制面授予权必须经显式能力注入交付。`init` 还为每次启动的 `vfsd` 分配递增的 VFS 会话 badge，与 `virtio_diskd` 用于分区隔离的磁盘卷 badge 各司其职。
+**设计方案。** 系统采用 `CAP_R`、`CAP_W`、`CAP_N`、`CAP_GRANT_R`、`CAP_GRANT_W` 五类正交权限描述 IPC 端点权利，并规定每个端点同一时刻最多存在一个活动 `CAP_R` 接收者。接收权安装时分配单调递增的 `receiver_epoch`：当接收者切换镜像或退出时，`ep_reset_receiver_image()` 推进代次、清零代次级内核源计数、唤醒旧 `BLOCKED_REPLY` 调用方并解绑 IRQ 路由；普通在途同步/异步请求在失去接收者时立即以 `EIPC_DEAD` 返回或 1:1 投递完成项。`fork()` 仅继承数据面 `CAP_W`/`CAP_N`（含进程局部具名标签）与拓扑层级，`CAP_R` 及控制面授予权必须经显式 `FROZEN` 预启动 `ipc_cap_grant` 交付。
 
-**实现亮点。** 系统严格区分 **Capability Grant** 与 **Memory Grant**。前者负责端点能力授予（如启动期 `ipc_call_caps()` 配合父进程 `ipc_grant_cap()` 注入）；后者则是绑定单次调用的受控数据窗口——调用方通过 `ipc_call_grant()` 提交最多 4 个 grant 槽位，内核在调用方表中保存 `{ va, len, flags }`，服务端只收到槽位长度、标志与 `rcvid`，无法接触调用方虚地址，也无需跨地址空间映射；服务端调用 `ipc_grant_copy()` 时，由内核校验 `BLOCKED_REPLY` 状态、回复者身份、`ipc_caller_gen` 及槽位边界后直接完成跨页表复制（见图 2）。
+**实现亮点。** 一是严格区分 **Capability Grant** 与 **Memory Grant**：调用方经同步 `ipc_call_grant()` 或非阻塞 `ipc_acall()` 提交最多 4 个 grant 槽位，内核在调用方侧保存 `{ va, len, flags }`，服务端仅凭 `rcvid` 执行 `ipc_grant_copy()`，由内核在每进程 `mm_lock` 逐页锁保护下直接跨页表复制，绝不暴露调用方 VA。二是内核端点池与 `AsyncCall` 槽池采用 **4 KiB 页分块动态 `kpool` + `chunk 0` 静态 OOM 保底槽**（`NIPC_EP_MAX = 1216`、`NIPC_ASYNC_MAX = 1520`、每进程 20 槽、静态尾部各保底 8 槽专供 `init`/服务在 OOM 下推进），并通过一等门铃标签 `IPC_TAG_ASYNC` 与 64 位 `IPC_TAG_NOTIFY` 位图完全正交分离。
 
-**源码锚点。** `NIPC_GRANTS=4` 与权限/消息布局见 [ipc.h](../src/kernel/include/ipc.h#L8)；控制面创建与派生见 `sys_ipc_ep_create()`（[ipc.c](../src/kernel/ipc/ipc.c#L1320)）与 [check_cap_derive()](../src/kernel/ipc/ipc.c#L1361)；代次清理与 `fork` 继承见 `ep_reset_receiver_image()`（[ipc.c](../src/kernel/ipc/ipc.c#L804)）与 `ipc_proc_fork()`（同上 `:780`）；Memory Grant 校验与复制见 `do_ipc_send()`（`:940` 起）、`do_ipc_grant_copy()`（`:1556`）和 `do_ipc_grant_cap()`（`:1659`）。代表性提交包括 `40e403a`、`e82324c`、`3f7debe`/`255e313`、`3179106` 与 `239612b`，由 `ipctest` 覆盖权限、badge、`fork` 继承、多槽位 grant 守卫、`receiver_epoch` ABA 及 `CAP_R` 唯一性验证。
+**源码锚点。** `NIPC_GRANTS = 4` 与权限/消息布局见 [ipc.h](../src/kernel/include/ipc.h#L8)；控制面创建与派生见 `sys_ipc_ep_create()`（[ipc.c](../src/kernel/ipc/ipc.c#L2057)）与 `check_cap_derive()`（[ipc.c](../src/kernel/ipc/ipc.c#L2083)）；代次清理与 `fork` 继承见 `ep_reset_receiver_image()`（[ipc.c](../src/kernel/ipc/ipc.c#L1245)）与 `ipc_proc_fork()`（[ipc.c](../src/kernel/ipc/ipc.c#L1216)）；Memory Grant、Capability Grant 与拓扑检查见 `do_ipc_send()`（[ipc.c](../src/kernel/ipc/ipc.c#L1594)）、`do_ipc_grant_copy()`（[ipc.c](../src/kernel/ipc/ipc.c#L2362)）、`do_ipc_cap_grant()`（[ipc.c](../src/kernel/ipc/ipc.c#L2472)）与 `kpool_init()`（[kpool.c](../src/kernel/mm/kpool.c#L53)），由 `ipctest`（19 项）完整覆盖。
 
-**设计边界。** `CAP_*` 专用于 IPC 端点通信权限，设备所有权、IRQ 与固定 DMA 页由独立的正交内核表管理；旧引用失效依托代次推进、句柄关闭与进程退出完成，不引入任意时刻的异步强制撤销（revoke）。
+**设计边界。** `CAP_*` 严格限定为 IPC 端点通信权限，系统调用范围、设备、IRQ 与定时权限由独立的正交 `struct proc_priv` 管理；旧引用失效依托代次推进、句柄关闭与进程退出完成，不引入任意时刻的异步强制撤销（revoke）。
 
-### 2.3 最小权限服务装配与同步 IPC 拓扑约束
+### 2.3 `FROZEN` 预启动最小权限装配与单向同步拓扑约束
 
-**解决的问题。** 仅靠文档维护服务依赖 DAG 无法阻止运行中的下层服务反向同步调用上层，而启动阶段如果一次性赋予宽泛权限，最小权限原则也会落空。
+**解决的问题。** 仅靠文档维护服务依赖 DAG 无法阻止运行中的下层服务反向同步调用上层；而早期依赖子进程先启动再握手注入权限的方式既复杂又容易留下未定级窗口。
 
-**设计方案。** `init` 为每个服务维护纯控制面监管端点，拉起子进程时通过一次性 `boot_cli` 进入启动握手。子进程关闭其余继承能力后调用 `ipc_call_caps()` 阻塞在 `BLOCKED_REPLY`；`init` 核验身份后，在回复前依次写入一次性 Tier、分派设备与 IRQ 权限并通过 `ipc_grant_cap()` 注入最小端点能力，再回复并关闭引导端点。进入运行期后，内核在同步阻塞 IPC 路径强制校验 `caller_tier < receiver_tier`，违背层级方向时直接返回 `EIPC_TOPO` 截断。
+**设计方案。** 系统采用统一的 `CREATED` / `FROZEN` 预启动装配模型：`init` 依据声明式 `svc_manifest` 调用 `proc_create()` 创建空服务任务，在 `proc_resume()` 激活前一次性完成用户态 ELF64 装载、`proc_set_tier()` 拓扑定级、`proc_set_priv()` 最小特权委派（64 位 `syscall_mask` + `irq_mask` + `dev_mask`）以及 `ipc_cap_grant()` 具名能力注入（无需一次性引导端点握手）；普通用户进程的 `fork()` / `proc_fork_cfg()` 则由 `procd` 经 `fork_frozen(rcvid)` 在 `FROZEN` 阶段原子完成能力派生与 `[parent->tier .. 99]` 单调不降定级。进入运行期后，进程 `topo_tier` 终生不可改写，内核在同步阻塞与异步调用 IPC 路径强制校验 `caller->topo_tier < ep->receiver->topo_tier`，违背层级方向时即时返回 `EIPC_TOPO` 截断。
 
-**实现亮点。** 将“启动期最小权限注入”与“运行期同步拓扑检查”合二为一。当前服务定级为 `vfsd = 110`，`xv6fsd`/`ext2d`/`fat32d`/`consoled = 120`，`virtio_diskd`/`uartd = 130`，自然锁定 `vfsd → consoled → uartd` 与 `vfsd → 三个 fsd → virtio_diskd` 的单向同步调用链。Tier 一次性写入并跨 `fork` 继承，避免进程绕过层级；自底向上的异步事件则走独立的非阻塞 `CAP_N` 通知通路（见图 2）。
+**实现亮点。** 将“预启动一次性最小权限装配”与“运行期单向 DAG 截断”合二为一。当前 9 服务严格分层为 `procd = 105` → `vfsd = 110` → `xv6fsd`/`ext2d`/`fat32d`/`consoled = 120` → `virtio_diskd`/`uartd = 130` → `timerd = 135`，配合进程局部具名 Capability 查找（`CAP_NAME_*`）彻底解耦槽号硬编码；自底向上的硬件就绪与进程退出事件则全部走非阻塞异步通知通路（`CAP_N` / `PM_NOTIFY_EXIT` / `TIMER_NOTIFY_TICK`），见图 2。
 
-**源码锚点。** Tier 定义与引导握手见 [init.c](../src/user/srv/init.c#L43) 与 `spawn_service()`（`:306`）；写一次锁定见 `kproc_set_tier()`（[proc.c](../src/kernel/core/proc.c#L592)）；内核截断检查见 [ipc.c](../src/kernel/ipc/ipc.c#L542) 及发送路径 `:998`。代表性提交为 `3563e5a`、`ea01d04` 与 `0cdb524`，并由 `ipctest` 验证拓扑截断。
+**源码锚点。** Tier 常量与声明式装配见 [init.c](../src/user/srv/init.c#L68) 与 `spawn_service_process()`（[init.c](../src/user/srv/init.c#L739)）；预启动任务创建、定级与特权委派见 `kproc_create()`（[proc.c](../src/kernel/core/proc.c#L720)）、`kfork_frozen()`（[proc.c](../src/kernel/core/proc.c#L592)）、`kproc_set_tier()`（[proc.c](../src/kernel/core/proc.c#L796)）与 `kproc_set_priv()`（[proc.c](../src/kernel/core/proc.c#L825)）；内核截断检查见 `ipc_check_topo_locked()`（[ipc.c](../src/kernel/ipc/ipc.c#L1084)），由 `ipctest` 与 `/ipcdemo` 验证。
 
-**设计边界。** Tier 是同步 IPC 依赖拓扑刻度，与进程调度优先级正交；无层级普通进程、非阻塞 `sys_ipc_notify()` 以及进程退出零入度后的 `ipc_kcall_teardown()` 均按各自规则运行。
+**设计边界。** Tier 是同步/异步调用依赖拓扑刻度，与进程调度优先级正交；`[100..255]` 严格保留给 `init` 监管的系统服务，普通进程只可在预启动阶段在 `[parent->tier .. 99]` 范围内构造层次化子 DAG。
 
-### 2.4 无 IOMMU 条件下的设备授权与 DMA 生命周期管理
+### 2.4 无 IOMMU 下的逻辑设备授权、DMA 静默与故障熔断
 
-**解决的问题。** 块驱动与串口驱动迁出内核后，服务可以直接操作 MMIO 寄存器与 DMA 缓冲区。在无 IOMMU 硬件保护的平台上，一旦驱动异常退出或替换映像，若未先令硬件停机就释放物理页，野 DMA 极易破坏后续复用该页的内核或其他进程内存。
+**解决的问题。** 块驱动与串口驱动迁出内核后，服务直接操作 MMIO 寄存器与 DMA 缓冲区。如果内核向用户态暴露原始物理地址或允许共享同一 4 KiB PCI BAR 页，权限边界容易被绕过；在无 IOMMU 平台上，一旦驱动崩溃，若未先令硬件停机就释放物理页，野 DMA 将破坏后续复用该页的内核或进程内存。
 
-**设计方案。** 内核通过正交归属表独占管理 `UART0` 与 `BLK0` 设备权限，由 `init` 授予对应驱动。硬件 IRQ 默认拒绝，绑定前同时校验授权表、可委托范围与端点当前 epoch；MMIO 映射受 HAL 白名单限制；块驱动通过 `pmem_alloc()` 申请固定 DMA 页并按页构造 Scatter-Gather 链。进程退出时 `kexit()` 严格按序执行 `ipc_proc_clear_image()` → `ipc_proc_close_caps()` → `irq_proc_exit()` → `pmem_cleanup()` → `devmap_cleanup()` → `devmap_exit_cleanup()` → `proc_notify_exit()`；`pmem_cleanup()` 先调用 `hal_dev_quiesce_dma()` 确认设备静止，确认成功后才归还物理页（`do_free=1`），无法确认安全则清 PTE/TLB 并将物理页隔离保留（`do_free=0`）。`sys_pmem_free()` 释放单个映射时若检测到同一进程仍有其他活动 DMA 映射，也会跳过全局停机并隔离该页，避免打断设备上的其他在途传输。
+**设计方案。** 内核彻底移除面向用户态的原始物理地址接口（`dvmmap`），以逻辑 `(dev_id, region)` 映射原语 `dev_map` / `dev_unmap`、纯逻辑描述符 `devinfo`（16 B，零物理地址）与受控总线开关 `dev_ctl(DEV_CTL_SET_BUS_MASTER)` 取而代之；LoongArch64 在启动期由 `la_pci_init()` 一次枚举 Bus 0、为各 BAR 分配页对齐且互不重叠的物理窗口，仅以只读权限（`VM_DEV_RO_PERM`）向属主驱动暴露所属 Function 的单页 ECAM 配置空间。设备所有权（`dev_mask`）、硬件 IRQ（`irq_mask`）与固定物理内存权限（`SYSCALL_MASK_PMEM`）均通过 `proc_priv` 配合全局独占位图（`claimed_devs` / `claimed_irqs`）按需独占授予；`pmem.c` 保持为纯固定物理内存分配器（零设备耦合、零延迟隔离池），向驱动返回剥离直接映射掩码后的逐页总线地址构造 Scatter-Gather 链。进程退出时 `kexit()` 严格按序执行 `ipc_proc_clear_image()` → `ipc_proc_close_caps()` → `irq_proc_exit()` → `devmap_exit_cleanup()`（逐个持有 `dev_id` 调用 `hal_dev_quiesce_dma(dev_id)`）→ `devmap_cleanup()` → `pmem_cleanup()` → `releaseproc_mem()` → `priv_release_locked(p, failed_devs)` → `dead_queue` 非阻塞通知。
 
-**实现亮点。** 将设备所有权、IRQ 授权、MMIO 白名单、固定 DMA 页、退出停机与失败页隔离串成由内核强制执行的完整生命周期。RISC-V 路径写 VirtIO `status=0` 并栅栏回读确认，LoongArch 路径扫描 PCI ECAM（`0x1af4:0x1042`）清除 Bus Master 位并回读确认（见图 3）。
+**实现亮点。** 将零物理地址暴露的逻辑设备映射、页对齐 PCI BAR、IRQ 独占授权、退出前按设备硬件 DMA 静默回读确认与故障硬件熔断串成内核强制闭环：RISC-V 写 VirtIO `status=0` 栅栏回读确认，LoongArch64 凭 `la_pci_init()` 缓存的唯一 VirtIO-blk Function 以 O(1) 清除 `PCI_COMMAND_MASTER` 并回读确认；若任一设备静默确认失败（`< 0`），`priv_release_locked()` 将其 `(1U << dev_id)` 位永久保留在 `claimed_devs` 中直接熔断该故障硬件，拒绝后续任何进程重申领（见图 3）。
 
-**源码锚点。** 设备授权与映射见 [devmap.c](../src/kernel/dev/devmap.c#L34) 与 `sys_dvmmap()`（`:230`）；IRQ 授权与退出清理见 [irq.c](../src/kernel/dev/irq.c#L59) 与 `irq_proc_exit()`（`:216`）；DMA 分配、释放与清理见 [pmem.c](../src/kernel/mm/pmem.c#L129)、`sys_pmem_free()`（`:197`）与 `pmem_cleanup()`（`:39`）；退出清理序见 [proc.c](../src/kernel/core/proc.c#L675)；双架构停机原语见 [riscv/hal.c](../src/kernel/arch/riscv/hal.c#L137) 与 [loongarch/hal.c](../src/kernel/arch/loongarch/hal.c#L223)；驱动侧 Scatter-Gather 见 [virtio_diskd.c](../src/user/srv/virtio_diskd.c#L691-L740)。代表性提交包括 `1ce018e`、`8f43e13` 与 `8626637`。
+**源码锚点。** 逻辑映射与退出静默见 `devmap_cleanup()`（[devmap.c](../src/kernel/dev/devmap.c#L40)）、`devmap_exit_cleanup()`（[devmap.c](../src/kernel/dev/devmap.c#L57)）、`sys_dev_map()`（[devmap.c](../src/kernel/dev/devmap.c#L130)）与 `sys_dev_ctl()`（[devmap.c](../src/kernel/dev/devmap.c#L263)）；IRQ 授权与退出清理见 `irq_proc_exit()`（[irq.c](../src/kernel/dev/irq.c#L131)）与 `sys_irq_bind()`（[irq.c](../src/kernel/dev/irq.c#L224)）；纯固定物理内存见 `pmem_cleanup()`（[pmem.c](../src/kernel/mm/pmem.c#L40)）、`sys_pmem_alloc()`（[pmem.c](../src/kernel/mm/pmem.c#L104)）与 `sys_pmem_free()`（[pmem.c](../src/kernel/mm/pmem.c#L183)）；退出清理序见 `kexit()`（[proc.c](../src/kernel/core/proc.c#L1140)）；双架构 HAL 见 [riscv/hal.c](../src/kernel/arch/riscv/hal.c#L114) / `#L154` 与 [loongarch/hal.c](../src/kernel/arch/loongarch/hal.c#L47) / `#L389` / `#L455`；驱动侧 SG 描述符链见 `submit_slot()`（[virtio_diskd.c](../src/user/srv/virtio_diskd.c#L605)）。
 
-**设计边界。** 在无 IOMMU 平台上，内核依靠最小权限设备授权、退出前 `hal_dev_quiesce_dma()` 停机回读确认与失败隔离页防范释放后物理页被野 DMA 踩踏；在途磁盘写的数据落盘与一致性由上层文件系统 WAL / `fsck` 处理。
+**设计边界。** 在无 IOMMU 平台上，内核依靠最小权限逻辑设备授权、退出前 `hal_dev_quiesce_dma()` 停机回读确认与失败硬件 `claimed_devs` 熔断守住内存安全底线；在途磁盘写的数据落盘与一致性由上层文件系统 WAL / `fsck` 处理。
 
-### 2.5 跨服务会话隔离与差异化故障恢复
+### 2.5 事件驱动 9 服务监管与跨服务分级诚实恢复
 
-**解决的问题。** 不同服务承载的状态持久性截然不同：文件系统后端崩溃时，`vfsd` 的挂载表与其余卷句柄仍完好；而 `vfsd` 自身崩溃时，其内存中的 FD 表、管道、工作目录和非根挂载表随之消失。如果把所有故障笼统包装成“透明恢复”，反而会掩盖状态边界。
+**解决的问题。** 不同服务承载的状态持久性截然不同：`init` 与 `procd` 维护不可持久化的系统控制面与用户进程树；文件系统后端崩溃时 `vfsd` 挂载表仍完好；而 `vfsd` 自身崩溃时内存中的 FD 表、管道与非根挂载表随之消失。多服务同时崩溃（雪崩）时还需避免探测期依赖未就绪导致误触发熔断。
 
-**设计方案。** `init` 监控全部七个常驻服务退出：`note_child_exit()` 识别文件系统后端退出后向 `vfsd` 投递 `ROOT_DOWN` / `EXT2_DOWN` / `FAT32_DOWN` 事件；恢复调度通过 50 tick 窗口追踪连续崩溃次数，从第 2 次起执行 `(计数-1)*2` tick 线性退避，连续超过 5 次则关闭监管端点熔断。每次重启先完成 `spawn_service()` 最小能力握手，再通过临时 `CAP_W` 发送 `PING` 确认就绪，随后对已存活的 `vfsd` 发送对应 `RESTART` 通知。文件系统后端以 `init` 分配的递增 VFS 会话 badge 识别新旧 `vfsd` 实例，更高 badge 挂载时自动拆除旧会话并回收孤儿。`vfsd` 为每个挂载维护 generation：后端重启后先构建并提交挂载骨架计划（skeleton plan），成功后再推进代次使旧 FD 失效，失败则回滚保持 `dead`；根卷走 `vfs_remount_root()` 重放 WAL 并迁移活动子挂载，非根 ext2/FAT32 走 `vfs_recover_mount()` 并结合磁盘脏位触发 `fsck`。
+**设计方案。** 内核 `kkill()` 显式保护 `init`（PID 1）与 `procd` 构成最小不可杀用户态 TCB；`init` 通过按监管者隔离的自身 `dead_queue`（`proc_reap()`）纯事件驱动监控其余 8 个可重启服务，批量回收同波次退出事件，对探测期因依赖未就绪而退出的服务跳过快速崩溃连击计费；经 `timerd` 异步调度 50 tick 窗口内线性退避（`timerd` 自身 0-tick 立即自愈），连崩超过 5 次则主动关闭监管端点熔断。每次重启均由 `init` 从内置 `services.cpio` 冷装配，再发起非阻塞 `SVC_PROBING` `PING` 探活，就绪后才切换为 `SVC_READY` 并按层投递非复用通知（`CONSOLE_NOTIFY_UART_*` 仅送 `consoled`，`VFS_NOTIFY_*` 送 `vfsd`）。文件系统后端以 `init` 派生的递增 VFS 会话 `badge` 识别新旧 `vfsd` 实例，高代次挂载时自动拆除旧会话并回收孤儿；`vfsd` 将根卷（`xv6fsd`）与非根卷（`ext2d` / `fat32d`）收敛至统一的异步事务自动重挂载路径（先构建挂载骨架 `plan` 并校验，成功后再原子 `commit` 与 `gen++` 使旧 FD 失效，失败则完整回滚保持 `dead`）。
 
-**实现亮点。** 按故障对象和状态持久性清晰分级：后端崩溃时，可从磁盘与挂载树重建的元数据与嵌套挂载骨架自动恢复；`vfsd` 自身崩溃时，新实例自动重建根卷可用性，旧 FD、管道、cwd 与非根挂载按设计失效，非根卷通过重新 `mount` 恢复；驱动与终端服务（`virtio_diskd`、`uartd`、`consoled`）则在不影响 VFS 挂载代次的前提下原位恢复自身资源（见图 4）。
+**实现亮点。** 按故障对象与状态持久性清晰分级：`init` / `procd` 防杀保护；`timerd` 0-tick 立即自愈；`virtio_diskd` / `uartd` / `consoled` 原位透明恢复且不影响 VFS 挂载代次；三大 FS 后端崩溃经统一异步事务路径自动重挂并结合 WAL 或脏位 `fsck` 自愈；`vfsd` 自身崩溃后重建根卷可用性与新 Shell，旧 FD、管道、`cwd` 与非根挂载按设计诚实失效（见图 4）。
 
-**源码锚点。** `init` 监管与退避熔断见 [init.c](../src/user/srv/init.c#L64) 与 `recover_one_service()`（`:633`）；会话校验见 [fs_server.c](../src/user/srv/fs_server.c#L114) 与 [fs_abi.h](../src/abi/fs_abi.h#L30)；挂载代次、根重挂与骨架提交见 [vfs_mount.c](../src/user/srv/vfs_mount.c#L72)、`:221`、`:414`、`:501`；三套后端自愈见 [xv6fs_log.c](../src/user/srv/xv6fs_log.c#L159)、[ext2d.c](../src/user/srv/ext2d.c#L1873) 与 [fat32d.c](../src/user/srv/fat32d.c#L1876)。代表性提交包括 `06b2904`、`423d708`、`a7f8872`、`04654eb`/`e6cf896`、`325d651`/`3502f0a` 与 `f31c52a`。
+**源码锚点。** `init` 事件驱动监管、批量收割与退避熔断见 [init.c](../src/user/srv/init.c#L75)、`reap_service_exits()`（[init.c](../src/user/srv/init.c#L398)）与 `step_one_service()`（[init.c](../src/user/srv/init.c#L912)）；后端会话门控见 `check_session()`（[fs_server.c](../src/user/srv/fs_server.c#L115)）与 [fs_abi.h](../src/abi/fs_abi.h#L40)；统一异步挂载恢复与骨架提交见 `vfs_notify_fs_down()`（[vfs_mount.c](../src/user/srv/vfs_mount.c#L97)）、`vfs_skel_plan_build()`（`:110`）、`vfs_skel_plan_commit()`（`:243`）、`vfs_recover_finish()`（`:374`）与 `vfs_mount_root()`（`:472`）；三套后端自愈见 `xv6_log_init()`（[xv6fs_log.c](../src/user/srv/xv6fs_log.c#L173)）、`ext2_fsck_volume()`（[ext2d.c](../src/user/srv/ext2d.c#L1558)）与 `fat32_fsck_volume()`（[fat32d.c](../src/user/srv/fat32d.c#L1607)）。
 
-**设计边界。** VFS 的 skeleton `plan/commit` 保障内存挂载树与目录骨架的一致切换，磁盘持久化一致性由各后端的 WAL 或 `fsck` 分别负责；恢复失败时挂载保持 `dead` 并向调用方报错，显式卸载后的延迟 `RESTART` 不会误重建已卸载卷。
+**设计边界。** VFS 的 skeleton `plan/commit` 保障内存挂载树与目录骨架的原子切换，磁盘持久化一致性由各后端的 WAL 或 `fsck` 分别负责；恢复失败时挂载保持 `dead` 并向调用方诚实报错，显式卸载后的延迟 `RESTART` 不会误重建已卸载卷。
 
-![图 2：端点 Capability、Memory Grant 与启动期能力装配](assets/advantage-ipc.svg)
+![图 2：端点 Capability、Memory Grant 与 FROZEN 预启动能力装配](assets/advantage-ipc.svg)
 
-*图 2：能力权限、调用期 Memory Grant 与一次性启动握手的职责分离。*
+*图 2：能力权限、调用期 Memory Grant 与 `FROZEN` 预启动最小权限装配的职责分离。*
 
-![图 3：设备授权与 DMA 生命周期](assets/advantage-dma.svg)
+![图 3：逻辑设备授权与 DMA 生命周期](assets/advantage-dma.svg)
 
-*图 3：无 IOMMU 条件下的设备/IRQ 授权、固定 DMA 页、退出静默与失败隔离。*
+*图 3：无 IOMMU 条件下的逻辑 `(dev_id, region)` 授权、固定 DMA 页、退出硬件静默与故障硬件熔断。*
 
 ![图 4：跨服务故障恢复边界](assets/advantage-recovery.svg)
 
-*图 4：后端崩溃、`vfsd` 崩溃与驱动/终端重启的分级恢复边界。*
+*图 4：后端崩溃、`vfsd` 崩溃、驱动/终端重启与 `timerd` 0-tick 自愈的分级恢复边界。*
 
 ## 3. 三项工程贡献
 
-### 3.1 双架构、三类文件系统的完整用户态 I/O 服务栈
+### 3.1 双架构、三类文件系统的完整 9 服务用户态栈
 
-将文件系统和外设驱动全面迁出内核的同时保持双架构与全部原有语义兼容，难点不在于多拆几个进程，而在于让七个常驻服务在统一边界下长期稳定协同。
+将进程管理、定时器、VFS、三类文件系统和外设驱动全面迁出内核的同时保持双架构与全部原有语义兼容，核心难点在于让 9 个独立服务在最小权限与严格 DAG 约束下长期稳定协同。
 
-当前只读引导镜像封装 `init` 与七个常驻服务：`vfsd` 统一管理 FD、管道、挂载表与路径解析；`xv6fsd`、`ext2d`、`fat32d` 各自维护私有 `bcache`，通过统一的 15 类 `fs_abi` 操作与 `vfsd` 协作；`virtio_diskd` 同时适配 RISC-V VirtIO-MMIO 与 LoongArch VirtIO-PCI Modern，并依据磁盘卷 badge（`BLK_VOL_XV6`/`BLK_VOL_EXT2`/`BLK_VOL_FAT32`）强制隔离分区访问。三类文件系统保留契合自身格式的恢复路径：`xv6fsd` 执行 WAL 重放与孤儿 inode 回收，`ext2d` 依据 `s_state` 脏位触发 `ext2_fsck`，`fat32d` 依据 `FAT[1]` 洁净位触发 `fat32_fsck` 并同步更新 `FSInfo`。`consoled` 与 `uartd` 拆分为无特权行规程与独占硬件驱动。
+当前 `init` 内嵌只读 `services.cpio` 封装全部 9 个常驻服务：`procd` 承载 POSIX 进程树与流式 ELF64 装载；`timerd` 独占 `SYS_timer_ctl` 并以动态 OOM 安全最小堆服务 `pause()` 与监管定时；`vfsd` 以 4 KiB 页分块池化维护 FD、管道、挂载表、`ETXTBSY` 与树形 `dcache`；`xv6fsd`、`ext2d`、`fat32d` 各自维护私有 O(1) 哈希 `bcache` 与异步写流水线，通过统一 15 类 `fs_abi` 操作与 `vfsd` 协作；`virtio_diskd` 零架构条件编译适配 RV64 VirtIO-MMIO 与 LA64 VirtIO-PCI Modern，并依据 64 位 `BLK_SLICE_BADGE(start, count)` 强制隔离逻辑磁盘切片；`consoled` 与 `uartd` 拆分为零特权零反链行规程与独占硬件驱动。
 
-核心实现见 [fs_server.c](../src/user/srv/fs_server.c#L288)、[fs_abi.h](../src/abi/fs_abi.h#L85)、[xv6fsd.c](../src/user/srv/xv6fsd.c#L50)、[ext2d.c](../src/user/srv/ext2d.c#L145)、[fat32d.c](../src/user/srv/fat32d.c#L139) 与 [virtio_diskd.c](../src/user/srv/virtio_diskd.c#L922)，静态门禁与双架构回归入口见 [check_repo.py](../.github/scripts/check_repo.py#L75) 与 [run_parallel.py](../tests/runner/run_parallel.py#L26)。
+核心实现见 [procd.c](../src/user/srv/procd.c#L1192)、[timerd.c](../src/user/srv/timerd.c#L251)、[fs_server.c](../src/user/srv/fs_server.c#L645)、[fs_abi.h](../src/abi/fs_abi.h#L91)、[xv6fsd.c](../src/user/srv/xv6fsd.c#L1457)、[ext2d.c](../src/user/srv/ext2d.c#L2747)、[fat32d.c](../src/user/srv/fat32d.c#L2734) 与 [virtio_diskd.c](../src/user/srv/virtio_diskd.c#L937)，静态门禁与双架构回归入口见 [check_repo.py](../.github/scripts/check_repo.py#L78) 与 [run_parallel.py](../tests/runner/run_parallel.py#L308)。
 
-### 3.2 可重复的隔离故障注入与全栈恢复测试体系
+### 3.2 可重复的隔离故障注入、28 项双架构回归与实机 Web 控制台
 
-服务化系统的恢复语义必须通过覆盖旧 FD、旧会话、嵌套挂载、磁盘孤儿、失败回滚与延迟通知的自动化故障注入来验证，且每场测试需要独立的磁盘副本避免状态污染。
+服务化系统的恢复语义必须通过覆盖旧 FD、旧会话、嵌套挂载、磁盘孤儿、失败回滚、延迟通知与多波次雪崩的自动化故障注入来验证，且每场测试必须使用独立磁盘副本。
 
-`run_parallel.py` 统一编排双架构编译、静态门禁与并发 QEMU 测试，并为每次运行复制独立临时 `fs.img`。用户态测试在关键状态点主动终止目标服务：`svcrecovertest` 覆盖六类后端与驱动服务的崩溃重启、挂载回滚、延迟 `RESTART` 与清理态检查；`vfsrecovertest` 四轮强杀 `vfsd`，验证根卷重建、非根卷重挂、孤儿回收与旧 FD 失效；`vfsinflighttest` 与 `vfsfullwritetest` 覆盖阻塞管道读写中途服务崩溃；`fscktest` 以五阶段验证洁净检查、孤儿回收与脏位自愈。
+`run_parallel.py` 统一编排双架构编译、`check_repo.py` 9/9 静态门禁与 28 项并发 QEMU 回归（`d1df3cb` 全量 **28/28 PASS**，壁钟 133.8 s），为每次运行复制独立临时 `fs.img`。用户态测试在关键状态点主动终止目标服务：`svcrecovertest` 覆盖全部 8 个可重启服务（含 `timerd` 0-tick 自愈）、骨架构建失败回滚（`[7b]`）与 4 波次 6 服务雪崩恢复（`[8c]`）；`vfsrecovertest` 四轮强杀 `vfsd` 验证根卷重建与孤儿回收；`vfsinflighttest` 与 `vfsfullwritetest` 覆盖阻塞管道读写中途崩溃；`fscktest` 验证脏位自愈与已挂载拒绝；`ipctest` 覆盖 19 项核心 IPC/能力/动态池/异步回归；`/ipcdemo` 与宿主机实机 Web 控制台（`web/`）则将 12 节点拓扑、1–8 核 SMP 切换、8 步交互式图文导览、磁盘 ELF 门禁实读与实机故障注入直观呈现给评委。
 
-核心测试源码见 [svcrecovertest.c](../src/user/tests/svcrecovertest.c#L206)、[vfsrecovertest.c](../src/user/tests/vfsrecovertest.c#L112)、[vfsinflighttest.c](../src/user/tests/vfsinflighttest.c#L428)、[vfsfullwritetest.c](../src/user/tests/vfsfullwritetest.c#L441) 与 [fscktest.c](../src/user/tests/fscktest.c#L154)，并发磁盘隔离见 [run_parallel.py](../tests/runner/run_parallel.py#L523) 与 [run_qemu_case.py](../tests/runner/run_qemu_case.py#L108)；`dvmmaptest` 与 `pmemtest` 则作为独立的权限验证程序按需手工或通过 Web 控制台运行。
+核心测试源码见 [svcrecovertest.c](../src/user/tests/svcrecovertest.c#L1583)、[vfsrecovertest.c](../src/user/tests/vfsrecovertest.c#L607)、[vfsinflighttest.c](../src/user/tests/vfsinflighttest.c#L478)、[vfsfullwritetest.c](../src/user/tests/vfsfullwritetest.c#L493) 与 [fscktest.c](../src/user/tests/fscktest.c#L455)，并发磁盘隔离见 [run_parallel.py](../tests/runner/run_parallel.py#L103) 与 [run_qemu_case.py](../tests/runner/run_qemu_case.py#L42)；`dvmmaptest` 与 `pmemtest` 则用于按需验证普通用户进程调用设备/固定内存系统调用的权限拒绝。
 
-### 3.3 微内核约束下的双架构性能与存储路径优化
+### 3.3 微内核约束下的双架构性能与异步流水线优化
 
-用户态服务化引入了额外的 IPC 切换与跨进程拷贝，必须在虚存、陷入入口、块缓存与异步流水线上做系统级协同优化，才能在保持隔离边界的同时反超原有宏内核表现。
+用户态 9 服务拆分引入了额外的 IPC 切换与跨进程拷贝，团队在虚存、陷入入口、块缓存、服务池化与单线程异步流水线上做了系统级协同优化，使微内核在全部测试负载上大幅反超宏内核基线。
 
-内核侧落地了原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 中断帧精简（省略被调用者保存寄存器，帧大小由 256 B 缩减至 160 B）、`uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理以及 `strvec_arena` 参数收集页；用户态与 IPC 侧落地了 `ipc_reply_recv` 合并陷入、每文件系统独立哈希 `bcache`、16 KiB 批量 I/O、WAL 连续写、延迟脏写回以及 `AsyncCall` 异步块流水线。
+内核侧落地了原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 中断帧精简（256 B → 160 B）、`uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理、本地核 IPC 直接移交、`ipc_reply_recv` 合并陷入、动态 4 KiB 分块 `kpool` 与每进程 `mm_lock` + `AsyncCall`；用户态侧落地了 O(1) 指针链哈希 `bcache`、16 KiB 批量 I/O、WAL 阶段内最多 8 批并发异步写流水线、动态页池化 `upool` 与树形 `dcache`。
 
-核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L61)、[sysproc.c](../src/kernel/core/sysproc.c#L186) 与 [bcache.c](../src/user/lib/bcache.c#L38)，双架构阶段性能对比见 [docs/benchmark.md](benchmark.md)（2026-12-22 基准报告 `7f7be24` vs 基线 `c4efc2f`）。
+核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统 `vfsbench` 与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）；`microbench` 五维深度实测进一步给出同步直连 IPC **24.2 / 39.9 µs**、Memory Grant 峰值 **1,075 / 660 MiB/s**、`AsyncCall` 流水线 **2.8×**、核心三服务 **1.9–4.2 ms（0 tick）** 端到端自愈、6 服务并发雪崩 **126.8 / 213.5 ms** 恢复、4 MiB COW `fork` **37×**、16 KiB 批量写 **14.6×–57.0×** 及 4 核并发 IPC **3.15×（LA64）/ 2.34×（RV64）** 扩展等量化结果。
 
 ## 4. 成熟技术基线与本项目实现差异
 
@@ -120,15 +120,15 @@
 
 | 技术方向 | 成熟技术基础 | 本项目的具体实现 |
 | :--- | :--- | :--- |
-| 微内核服务化 | 将文件系统、驱动与系统服务拆分至独立进程，经消息通信协作 | 基于双架构 xv6 拆分出 `init` 与七个常驻服务，将引导 ELF 内嵌为只读 `initramfs`，由 `check_repo.py` 持续校验 IPC/ABI 纯洁性与 8 类内核禁用符号。 |
-| Capability | 以不可伪造句柄表达访问权限，分离权限与对象 | `CAP_R`/`CAP_W`/`CAP_N`/`CAP_GRANT_R`/`CAP_GRANT_W` 严格限定为 IPC 端点权限，每端点最多一个活动 `CAP_R` 并配合 `receiver_epoch` 隔绝旧代次；VFS 会话 badge 与磁盘卷 badge 分属不同端点层次；设备与 IRQ 授权走独立正交内核表。 |
-| IPC 数据传递 | 通过消息、共享内存或授权窗口跨进程传数据 | 同步与异步调用统一采用调用期 Memory Grant（最多 4 槽位），由内核校验回复身份与边界后直接跨页表复制，不向服务端暴露调用方 VA，与 Capability Grant 职责分离。 |
-| 依赖拓扑（Tier） | 以分层或 DAG 约束调用方向 | 由 `init` 在子进程启动握手期间一次性写入 `topo_tier` 并跨 `fork` 继承，内核同步 IPC 路径以 `EIPC_TOPO` 截断逆向阻塞调用，异步通知保留独立非阻塞通路。 |
-| WAL / fsck | 日志重放、脏位检测与文件系统修复 | `xv6fsd` 挂载时重放 WAL 并回收孤儿 inode；`ext2d` 检查 `s_state` 脏位触发 `fsck`；`fat32d` 检查 `FAT[1]` 洁净位触发 `fsck` 并更新 `FSInfo`，与 VFS 挂载恢复及会话 badge 联动。 |
-| DMA quiesce | 释放缓冲前先停止设备 DMA 活动 | 将单设备所有权、IRQ 授权、MMIO 白名单、固定 DMA 页、退出停机回读确认与失败隔离页串联成内核强制路径，分别适配 RV64 VirtIO 复位与 LA64 PCI Bus Master 清除。 |
-| 服务监管 | 由监管进程监测退出并按策略重启 | `init` 维护纯控制面监管端点，在 50 tick 窗口内执行线性退避与 5 次超限熔断；重启先完成最小权限握手与 `PING` 门控，再按服务类型触发对应恢复流程。 |
-| 双架构 HAL | 以硬件抽象层隔离平台差异 | 同一套用户态服务栈与 `fs_abi` 原生支持 RISC-V 64 与 LoongArch64；HAL 封装设备枚举、MMIO 白名单、DMA 静默与中断控制器操作，虚存底层则配合共享 `uvm.c` 统一抽象 ASID 与 TLB/I-cache 同步。 |
-| 协同性能优化 | 缓存、批处理与惰性失效等常规手段 | 针对服务化新增开销，组合原子 COW、ASID、惰性 I-cache、L0 批处理、`bcache` 哈希、批量 I/O、合并陷入与异步流水线，使端到端性能优于宏内核基线。 |
+| 微内核服务化 | 将文件系统、驱动与系统服务拆分至独立进程，经消息通信协作 | 基于双架构 xv6 拆分出单根 `init` 与 9 个常驻服务，内核仅装载 `init`（9 服务打包于 `init` `services.cpio`），由 `check_repo.py` 持续校验 IPC/ABI 纯洁性与 9/9 类内核禁用符号。 |
+| Capability | 以不可伪造句柄表达访问权限，分离权限与对象 | `CAP_R`/`CAP_W`/`CAP_N`/`CAP_GRANT_R`/`CAP_GRANT_W` 严格限定为 IPC 端点权限，每端点最多一个活动 `CAP_R` 并配合 `receiver_epoch` 隔绝旧代次；VFS 会话/PM Badge 与 64 位磁盘切片 Badge 分属不同层次；系统调用、设备、IRQ 与定时权限走独立正交 `struct proc_priv`。 |
+| IPC 数据与异步 | 通过消息、共享内存或授权窗口跨进程传数据与解耦阻塞 | 同步 `ipc_call_grant` 与异步 `ipc_acall`/`ipc_areap` 统一采用调用期 Memory Grant（最多 4 槽位），在每进程 `mm_lock` 逐页保护下跨页表复制；端点与异步槽由 4 KiB 分块 `kpool` 动态伸缩并保留静态 OOM 保底槽；完成门铃 `IPC_TAG_ASYNC` 与 64 位 `IPC_TAG_NOTIFY` 正交分离。 |
+| 依赖拓扑（Tier） | 以分层或 DAG 约束调用方向 | 在 `CREATED` / `FROZEN` 预启动阶段一次性写入 `topo_tier` 并支持 `[parent->tier .. 99]` 单调升层（`100..255` 仅 `init` 可设），运行期终生不可改，内核以 `EIPC_TOPO` 截断逆向/同层调用。 |
+| WAL / fsck | 日志重放、脏位检测与文件系统修复 | `xv6fsd` 挂载时重放 WAL 并回收孤儿 inode；`ext2d` 检查 `s_state` 脏位触发 `ext2_fsck_volume()`；`fat32d` 检查 `FAT[1]` 洁净位触发 `fat32_fsck_volume()` 并更新 `FSInfo`，与 VFS 统一异步挂载恢复及会话 badge 联动。 |
+| 逻辑设备与 DMA 静默 | 隐藏物理地址并在释放缓冲前停止硬件 DMA | 以逻辑 `(dev_id, region)` `dev_map`/`dev_ctl` + `la_pci_init` 页对齐 BAR 分配 + 只读单页 ECAM 消除原始物理地址暴露；退出前按 `dev_id` 执行双架构硬件 DMA 静默回读确认，失败则在 `claimed_devs` 永久熔断故障设备。 |
+| 事件驱动服务监管 | 由监管进程监测退出并按策略重启 | `init` 与 `procd` 构成不可杀用户态 TCB；`init` 经独立 `dead_queue` 批量收割服务退出、通过 `timerd` 异步调度 50 tick 窗线性退避与 5 次熔断、支持探测期依赖雪崩防误杀与非阻塞 `SVC_PROBING` 探活。 |
+| 双架构 HAL | 以硬件抽象层隔离平台差异 | 同一套 9 服务栈与 `src/abi/` 原生支持 RISC-V 64 与 LoongArch64；HAL 封装设备区域解析、PCI 枚举、DMA 静默与中断控制器操作，虚存底层配合共享 `uvm.c` 统一抽象 ASID 与 TLB/I-cache 同步。 |
+| 协同性能优化 | 缓存、批处理与异步流水线等系统优化 | 组合原子 COW、ASID、惰性 I-cache、L0 批处理、哈希 `bcache`、16 KiB 批量 I/O、合并陷入与 `AsyncCall` 并发流水线，在 9 服务全隔离下反超宏内核基线 **2.7×–6.3×**。 |
 
 ## 5. 架构取舍与设计边界
 
@@ -136,12 +136,12 @@
 
 | 设计维度 | 工程取舍与边界 |
 | :--- | :--- |
-| 权限模型 | `CAP_*` 仅表达 IPC 端点权限，不引入任意时刻的异步 revoke；硬件设备与 IRQ 权限由独立内核表管理。 |
-| 数据传递 | 采用内核受控复制的调用期 Memory Grant 而非跨进程持久共享内存，以可控的复制开销换取更清晰的地址空间隔离与生命周期安全。 |
-| 拓扑与异步 | `topo_tier` 约束分层服务间的同步阻塞 IPC 方向，异步事件走非阻塞 `CAP_N` 通知；`AsyncCall` 通过静态槽池与每进程配额显式施加背压。 |
-| 无 IOMMU 保护 | 结合单设备独占授权、退出前硬件 DMA 停机回读与失败隔离页防范释放后内存踩踏；在途磁盘写的一致性由上层文件系统 WAL / `fsck` 保障。 |
-| 服务故障恢复 | 按状态持久性分级处理：后端崩溃原地恢复挂载与骨架，`vfsd` 崩溃重建根卷并显式失效旧 FD、管道、`cwd` 与非根挂载（非根卷需重新 `mount`）。 |
+| 权限模型 | `CAP_*` 仅表达 IPC 端点权限，不引入任意时刻的异步 revoke；系统调用范围、设备、IRQ 与定时权限由正交 `struct proc_priv` 管理。 |
+| 数据传递 | 采用内核 `mm_lock` 受控复制的调用期 Memory Grant 而非跨进程持久共享内存，以可控的复制开销换取更清晰的地址空间隔离与生命周期安全。 |
+| 拓扑与异步 | `topo_tier` 约束分层服务间的同步/异步调用方向，异步事件走非阻塞通知；`AsyncCall` 通过动态 `kpool` + 每进程 20 槽上限显式施加背压，静态 `chunk 0` 保障 OOM 下核心服务推进。 |
+| 无 IOMMU 保护 | 结合逻辑设备授权、退出前按设备硬件 DMA 停机回读确认与失败硬件 `claimed_devs` 永久熔断守住内核内存安全；在途磁盘写的一致性由上层文件系统 WAL / `fsck` 保障。 |
+| 服务故障恢复 | 按状态持久性分级处理：`init`/`procd` 防杀保护，`timerd` 0-tick 自愈，驱动/终端透明恢复，FS 后端统一异步事务自动重挂，`vfsd` 崩溃重建根卷并显式失效旧 FD、管道、`cwd` 与非根挂载。 |
 
 ## 6. 总结
 
-本项目的核心竞争力在于将微内核架构的职责边界、能力化 IPC 生命周期、单向同步拓扑、无 IOMMU 硬件资源清理以及跨服务分级恢复，全部落成了可阅读、可检查、可在双架构与三类文件系统上真实运行的工程实现，并配套隔离故障注入测试与综合性能优化，让教学级宏内核 xv6 演进为结构清晰、边界分明的双架构微内核系统。
+本项目的核心竞争力在于将纯机制微内核的职责边界、能力化 IPC 生命周期、单向同步拓扑、动态 `kpool` 与异步流水线、零物理地址暴露的逻辑设备授权、无 IOMMU 硬件 DMA 静默熔断以及 9 服务事件驱动分级恢复，全部落成了可阅读、可检查、可在双架构与三类文件系统上真实运行的工程实现，并通过 28/28 双架构并发回归与 2.7×–6.3× 量化性能复测验证，让教学级宏内核 xv6 演进为结构清晰、边界分明的双架构纯机制微内核系统。

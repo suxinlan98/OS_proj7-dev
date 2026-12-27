@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" width="1080" height="620">
+  <rect x="0" y="0" width="1080" height="620" fill="#FFFFFF"/>
+  <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="36" y="38" font-size="21" font-weight="700" fill="#0F172A">9 服务单点故障与 6 服务雪崩端到端恢复延迟（MTTR，毫秒）</text>
+    <text x="36" y="60" font-size="13" fill="#475569">口径：从 kill(old_pid) 起至 init 拉起新 PID 且首笔真实业务请求（PING / 控制台 TX / 磁盘文件校验读）成功返回 · 3 轮中位数（越低越好）</text>
+    <rect x="36" y="75" width="18" height="11" rx="2.5" fill="#2563EB"/>
+    <text x="60" y="85" font-size="12.5" fill="#1E293B">RISC-V 64 实测耗时 (ms)</text>
+    <rect x="236" y="75" width="18" height="11" rx="2.5" fill="#0D9488"/>
+    <text x="260" y="85" font-size="12.5" fill="#1E293B">LoongArch64 实测耗时 (ms)</text>
+    <rect x="448" y="75" width="18" height="11" rx="2.5" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="472" y="85" font-size="12.5" fill="#92400E">0-tick 亚 5ms 极速恢复服务组（consoled / timerd / uartd）</text>
+    <rect x="24" y="108.0" width="1032" height="146.7" rx="6" fill="#FFFBEB" stroke="#FDE68A"/>
+    <rect x="24" y="501.1" width="1032" height="44.9" rx="6" fill="#FEF2F2" stroke="#FECACA"/>
+    <line x1="278.0" y1="108" x2="278.0" y2="548" stroke="#94A3B8" stroke-width="1.3"/>
+    <text x="278.0" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">0 ms</text>
+    <line x1="396.3" y1="108" x2="396.3" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="396.3" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">40 ms</text>
+    <line x1="514.7" y1="108" x2="514.7" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="514.7" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">80 ms</text>
+    <line x1="633.0" y1="108" x2="633.0" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="633.0" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">120 ms</text>
+    <line x1="751.3" y1="108" x2="751.3" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="751.3" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">160 ms</text>
+    <line x1="869.7" y1="108" x2="869.7" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="869.7" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">200 ms</text>
+    <line x1="988.0" y1="108" x2="988.0" y2="548" stroke="#E2E8F0" stroke-width="0.9"/>
+    <text x="988.0" y="568" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#475569">240 ms</text>
+    <text x="264" y="129.4" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">consoled</text>
+    <text x="264" y="145.4" text-anchor="end" font-size="11" fill="#64748B">控制台会话（console TX 恢复）</text>
+    <rect x="278" y="116.9" width="9.9" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="133.9" width="5.5" height="14" rx="3" fill="#0D9488"/>
+    <text x="293.9" y="127.9" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">3.35 ms</text>
+    <text x="289.5" y="144.9" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">1.88 ms</text>
+    <line x1="278" y1="156.9" x2="988" y2="156.9" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="178.3" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">timerd</text>
+    <text x="264" y="194.3" text-anchor="end" font-size="11" fill="#64748B">定时服务（0-tick 自愈 + PING）</text>
+    <rect x="278" y="165.8" width="11.9" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="182.8" width="8.7" height="14" rx="3" fill="#0D9488"/>
+    <text x="295.9" y="176.8" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">4.02 ms</text>
+    <text x="292.7" y="193.8" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">2.95 ms</text>
+    <line x1="278" y1="205.8" x2="988" y2="205.8" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="227.2" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">uartd</text>
+    <text x="264" y="243.2" text-anchor="end" font-size="11" fill="#64748B">串口驱动（IRQ 释放重绑 + TX）</text>
+    <rect x="278" y="214.7" width="12.3" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="231.7" width="7.4" height="14" rx="3" fill="#0D9488"/>
+    <text x="296.3" y="225.7" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">4.17 ms</text>
+    <text x="291.4" y="242.7" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">2.52 ms</text>
+    <text x="264" y="276.1" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">virtio_diskd</text>
+    <text x="264" y="292.1" text-anchor="end" font-size="11" fill="#64748B">块设备驱动（DMA 静默 + 实盘写读）</text>
+    <rect x="278" y="263.6" width="30.2" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="280.6" width="20.6" height="14" rx="3" fill="#0D9488"/>
+    <text x="314.2" y="274.6" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">10.21 ms</text>
+    <text x="304.6" y="291.6" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">6.97 ms</text>
+    <line x1="278" y1="303.6" x2="988" y2="303.6" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="325.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">xv6fsd</text>
+    <text x="264" y="341.0" text-anchor="end" font-size="11" fill="#64748B">根文件系统（自动重挂 / + WAL）</text>
+    <rect x="278" y="312.5" width="50.1" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="329.5" width="26.3" height="14" rx="3" fill="#0D9488"/>
+    <text x="334.1" y="323.5" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">16.93 ms</text>
+    <text x="310.3" y="340.5" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">8.89 ms</text>
+    <line x1="278" y1="352.4" x2="988" y2="352.4" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="373.9" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">vfsd</text>
+    <text x="264" y="389.9" text-anchor="end" font-size="11" fill="#64748B">中央 VFS（会话重建 + stdio + 读）</text>
+    <rect x="278" y="361.4" width="70.5" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="378.4" width="36.6" height="14" rx="3" fill="#0D9488"/>
+    <text x="354.5" y="372.4" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">23.82 ms</text>
+    <text x="320.6" y="389.4" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">12.37 ms</text>
+    <line x1="278" y1="401.3" x2="988" y2="401.3" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="422.8" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">ext2d</text>
+    <text x="264" y="438.8" text-anchor="end" font-size="11" fill="#64748B">ext2 后端（活跃挂载自动恢复读）</text>
+    <rect x="278" y="410.3" width="168.7" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="427.3" width="96.1" height="14" rx="3" fill="#0D9488"/>
+    <text x="452.7" y="421.3" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">57.03 ms</text>
+    <text x="380.1" y="438.3" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">32.50 ms</text>
+    <line x1="278" y1="450.2" x2="988" y2="450.2" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="264" y="471.7" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#0F172A">fat32d</text>
+    <text x="264" y="487.7" text-anchor="end" font-size="11" fill="#64748B">FAT32 后端（活跃挂载 + 表扫描读）</text>
+    <rect x="278" y="459.2" width="503.8" height="14" rx="3" fill="#2563EB"/>
+    <rect x="278" y="476.2" width="316.2" height="14" rx="3" fill="#0D9488"/>
+    <text x="787.8" y="470.2" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#2563EB">170.31 ms</text>
+    <text x="600.2" y="487.2" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#0D9488">106.87 ms</text>
+    <text x="264" y="520.6" text-anchor="end" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#B91C1C">6 服务同时雪崩</text>
+    <text x="264" y="536.6" text-anchor="end" font-size="11" fill="#64748B">blk+3FS+uart+con 并行全栈恢复</text>
+    <rect x="278" y="508.1" width="631.5" height="14" rx="3" fill="#DC2626"/>
+    <rect x="278" y="525.1" width="375.0" height="14" rx="3" fill="#EA580C"/>
+    <text x="915.5" y="519.1" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#DC2626">213.46 ms</text>
+    <text x="659.0" y="536.1" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="700" fill="#EA580C">126.75 ms</text>
+    <rect x="670" y="128" width="372" height="122" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="686" y="152" font-size="13" font-weight="700" fill="#0F172A">关键实测结论</text>
+    <text x="686" y="174" font-size="11.8" fill="#334155">• 定时器/串口/控制台均在 <tspan font-weight="700" fill="#0D9488">1.9–4.2 ms (0 tick)</tspan> 内自愈</text>
+    <text x="686" y="195" font-size="11.8" fill="#334155">• 块驱动含 DMA 静默+队列重建仅 <tspan font-weight="700" fill="#2563EB">7.0–10.2 ms</tspan></text>
+    <text x="686" y="216" font-size="11.8" fill="#334155">• 6 服务并发雪崩恢复 <tspan font-weight="700" fill="#DC2626">126.8 / 213.5 ms</tspan>，低于</text>
+    <text x="696" y="235" font-size="11.5" fill="#64748B">6 服务串行之和 (159.6 / 262.0 ms)，体现分层并行拉起</text>
+    <text x="36" y="602" font-size="11.5" fill="#64748B">注：每个样本在独立干净启动实例上经 microbench mttr / mttr_avalanche 采样 3 轮取中位数，procd 为不可杀 TCB 核心不在故障注入目标内。</text>
+  </g>
+</svg>

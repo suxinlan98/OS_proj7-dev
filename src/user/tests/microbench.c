@@ -1,0 +1,1399 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Comprehensive dual-architecture microkernel performance benchmark suite.
+// Uses only existing pure-mechanism syscalls & POSIX APIs (zero kernel edits).
+// Emits machine-parseable [MB] START/END markers for sub-ms host timing.
+//
+// Subcommands:
+//   microbench noop            - immediate exit(0) target for fork+exec bench
+//   microbench ipc             - syscall, notify, sync IPC vs pipe, grant BW, AsyncCall depth
+//   microbench mttr            - per-service crash-to-ready MTTR (all 8 restartable services)
+//   microbench mttr_avalanche  - concurrent 6-service crash-to-ready MTTR (clean boot)
+//   microbench fs              - block-size sweep (512B/4K/16K), dcache stat, meta, 3-FS conc
+//   microbench proc            - empty fork+exit, 4MiB COW fork, fork+exec
+//   microbench smp             - 4-pair parallel IPC + 3-FS concurrent I/O (run across CPUS=1..4)
+
+#include "kernel/include/types.h"
+#include "kernel/include/param.h"
+#include "kernel/include/ipc.h"
+#include "include/stat.h"
+#include "include/fcntl.h"
+#include "include/file.h"
+#include "abi/pm_abi.h"
+#include "abi/timer_abi.h"
+#include "user/lib/user.h"
+
+#define BENCH_SYSCALL_N    20000
+#define BENCH_NOTIFY_N     20000
+#define BENCH_IPC_RTT_N    10000
+#define BENCH_PIPE_RTT_N    2000
+#define BENCH_ASYNC_N       4000
+#define BENCH_ASYNC_BATCH     16
+#define BENCH_STAT_N        2000
+#define BENCH_META_N         100
+#define BENCH_FORK_EMPTY_N   200
+#define BENCH_FORK_COW_N     100
+#define BENCH_FORK_EXEC_N     50
+#define BENCH_SMP_IPC_W        4
+#define BENCH_SMP_IPC_N     5000
+
+#define MAX_GRANT_BYTES    65536
+#define MAX_FS_BS          16384
+#define COW_HEAP_BYTES     (4 * 1024 * 1024)
+
+// Keep all large buffers in static BSS to stay well within USERSTACK.
+static uchar g_grant_src[MAX_GRANT_BYTES];
+static uchar g_grant_dst[MAX_GRANT_BYTES];
+static uchar g_fs_wbuf[MAX_FS_BS];
+static uchar g_fs_rbuf[MAX_FS_BS];
+
+struct cap_grant_spec {
+  int    src_cap;
+  uint32 rights;
+  uint64 badge;
+};
+
+static int
+write_all(int fd, const void *buf, int len)
+{
+  const char *p = (const char *)buf;
+  int off = 0;
+  while(off < len){
+    int n = write(fd, p + off, len - off);
+    if(n <= 0)
+      return -1;
+    off += n;
+  }
+  return 0;
+}
+
+static int
+read_all(int fd, void *buf, int len)
+{
+  char *p = (char *)buf;
+  int off = 0;
+  while(off < len){
+    int n = read(fd, p + off, len - off);
+    if(n <= 0)
+      return -1;
+    off += n;
+  }
+  return 0;
+}
+
+static void
+mb_start(const char *name, int iters, int bytes)
+{
+  printf("[MB] START %s iters=%d bytes=%d\n", name, iters, bytes);
+}
+
+static void
+mb_end(const char *name, int ok, int ticks)
+{
+  printf("[MB] END %s ok=%d ticks=%d\n", name, ok ? 1 : 0, ticks);
+}
+
+// Spawn a child via procd's FROZEN pre-start assembly with explicit capabilities.
+static int
+fork_with_caps(const struct cap_grant_spec *specs, int nspecs, int *out_slots)
+{
+  if(nspecs < 0 || nspecs > 8)
+    return -1;
+
+  struct pm_cap_spec pm_specs[8];
+  memset(pm_specs, 0, sizeof(pm_specs));
+  for(int i = 0; i < nspecs; i++){
+    pm_specs[i].src_cap = specs[i].src_cap;
+    pm_specs[i].rights = specs[i].rights;
+    pm_specs[i].badge = specs[i].badge;
+    pm_specs[i].name[0] = '_';
+    pm_specs[i].name[1] = 'm';
+    pm_specs[i].name[2] = 'b';
+    pm_specs[i].name[3] = '.';
+    pm_specs[i].name[4] = (char)('0' + i);
+    pm_specs[i].name[5] = '\0';
+  }
+
+  int pid = proc_fork_cfg(0, PROC_TIER_FREE, nspecs > 0 ? pm_specs : 0, nspecs);
+  if(pid < 0)
+    return -1;
+  if(pid == 0){
+    int vcap = vfs_cap();
+    int pcap = procd_cap();
+    int tcap = timerd_cap();
+    int scap = srvd_cap();
+    for(int i = 0; i < nspecs; i++){
+      char cname[8] = { '_', 'm', 'b', '.', (char)('0' + i), '\0' };
+      int s = ipc_cap_find(cname);
+      if(s < 0 || ipc_cap_set_name(s, 0) != EIPC_OK)
+        exit(1);
+      out_slots[i] = s;
+    }
+    for(int s = 0; s < NOIPC; s++){
+      if(s == vcap || s == pcap || s == tcap || s == scap)
+        continue;
+      int keep = 0;
+      for(int i = 0; i < nspecs; i++){
+        if(out_slots[i] == s){
+          keep = 1;
+          break;
+        }
+      }
+      if(!keep)
+        ipc_close(s);
+    }
+    return 0;
+  }
+  return pid;
+}
+
+// =========================================================================
+// Suite 1: Core Microkernel IPC Microbenchmarks
+// =========================================================================
+
+static int
+bench_syscall_getpid(void)
+{
+  int mypid = getpid();
+  int ok = 1;
+  mb_start("syscall_getpid", BENCH_SYSCALL_N, 0);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_SYSCALL_N; i++){
+    if(getpid() != mypid){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("syscall_getpid", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_ipc_notify(void)
+{
+  int ep = ipc_ep_create();
+  if(ep < 0)
+    return 1;
+  int rcap = ipc_cap_mint(ep, CAP_R, 0);
+  int ncap = ipc_cap_mint(ep, CAP_N, 0);
+  ipc_close(ep);
+  if(rcap < 0 || ncap < 0){
+    if(rcap >= 0) ipc_close(rcap);
+    if(ncap >= 0) ipc_close(ncap);
+    return 1;
+  }
+
+  int ok = 1;
+  mb_start("ipc_notify", BENCH_NOTIFY_N, 8);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_NOTIFY_N; i++){
+    uint64 bit = 1ULL << (i & 63);
+    if(ipc_notify(ncap, bit) != EIPC_OK){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+
+  // Verify coalesced notification bits actually arrived.
+  struct ipc_request_msg msg;
+  memset(&msg, 0, sizeof(msg));
+  if(ipc_recv_flags(rcap, &msg, IPC_RECV_EVENTS_ONLY) != EIPC_OK ||
+     msg.tag != IPC_TAG_NOTIFY || msg.notify != ~0ULL)
+    ok = 0;
+
+  mb_end("ipc_notify", ok, dt);
+  ipc_close(ncap);
+  ipc_close(rcap);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_ipc_rtt(void)
+{
+  int ep = ipc_ep_create();
+  if(ep < 0)
+    return 1;
+  int cli_cap = ipc_cap_mint(ep, CAP_W, 1);
+  struct cap_grant_spec spec = { ep, CAP_R, 0 };
+  int srv_r = -1;
+  int srv_pid = fork_with_caps(&spec, 1, &srv_r);
+  if(srv_pid == 0){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg rep;
+    memset(&rep, 0, sizeof(rep));
+    uint64 prev = 0;
+    for(int i = 0; i < BENCH_IPC_RTT_N + 1; i++){
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+        exit(1);
+      rep.status = EIPC_OK;
+      rep.data[0] = req.data[0] + 1;
+      prev = req.rcvid;
+    }
+    ipc_reply(prev, &rep);
+    ipc_close(srv_r);
+    exit(0);
+  }
+  ipc_close(ep);
+  if(srv_pid < 0){
+    ipc_close(cli_cap);
+    return 1;
+  }
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  int ok = (ipc_call(cli_cap, &req, &resp) == EIPC_OK); // warmup
+
+  mb_start("ipc_rtt", BENCH_IPC_RTT_N,
+           (int)(sizeof(struct ipc_request_msg) + sizeof(struct ipc_reply_msg)));
+  int t0 = uptime();
+  for(int i = 0; ok && i < BENCH_IPC_RTT_N; i++){
+    req.data[0] = (uint64)i;
+    if(ipc_call(cli_cap, &req, &resp) != EIPC_OK ||
+       resp.data[0] != (uint64)(i + 1)){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("ipc_rtt", ok, dt);
+
+  ipc_close(cli_cap);
+  int st = -1;
+  wait(&st);
+  return (ok && st == 0) ? 0 : 1;
+}
+
+static int
+bench_pipe_rtt(void)
+{
+  int p2c[2], c2p[2];
+  if(pipe(p2c) < 0 || pipe(c2p) < 0)
+    return 1;
+
+  int pid = fork();
+  if(pid < 0){
+    close(p2c[0]); close(p2c[1]);
+    close(c2p[0]); close(c2p[1]);
+    return 1;
+  }
+  if(pid == 0){
+    close(p2c[1]);
+    close(c2p[0]);
+    struct ipc_request_msg rbuf;
+    struct ipc_reply_msg wbuf;
+    memset(&wbuf, 0, sizeof(wbuf));
+    for(int i = 0; i < BENCH_PIPE_RTT_N + 1; i++){
+      if(read_all(p2c[0], &rbuf, sizeof(rbuf)) < 0)
+        exit(1);
+      wbuf.data[0] = rbuf.data[0] + 1;
+      if(write_all(c2p[1], &wbuf, sizeof(wbuf)) < 0)
+        exit(1);
+    }
+    close(p2c[0]);
+    close(c2p[1]);
+    exit(0);
+  }
+
+  close(p2c[0]);
+  close(c2p[1]);
+  struct ipc_request_msg wbuf;
+  struct ipc_reply_msg rbuf;
+  memset(&wbuf, 0, sizeof(wbuf));
+  memset(&rbuf, 0, sizeof(rbuf));
+  int ok = (write_all(p2c[1], &wbuf, sizeof(wbuf)) == 0 &&
+            read_all(c2p[0], &rbuf, sizeof(rbuf)) == 0);
+
+  mb_start("pipe_rtt", BENCH_PIPE_RTT_N,
+           (int)(sizeof(struct ipc_request_msg) + sizeof(struct ipc_reply_msg)));
+  int t0 = uptime();
+  for(int i = 0; ok && i < BENCH_PIPE_RTT_N; i++){
+    wbuf.data[0] = (uint64)i;
+    if(write_all(p2c[1], &wbuf, sizeof(wbuf)) < 0 ||
+       read_all(c2p[0], &rbuf, sizeof(rbuf)) < 0 ||
+       rbuf.data[0] != (uint64)(i + 1)){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("pipe_rtt", ok, dt);
+
+  close(p2c[1]);
+  close(c2p[0]);
+  int st = -1;
+  wait(&st);
+  return (ok && st == 0) ? 0 : 1;
+}
+
+static int
+bench_grant_size(const char *name, int len, int iters)
+{
+  for(int i = 0; i < len; i++)
+    g_grant_src[i] = (uchar)((i * 13 + 7) & 0xff);
+
+  int ep = ipc_ep_create();
+  if(ep < 0)
+    return 1;
+  int cli_cap = ipc_cap_mint(ep, CAP_W, 1);
+  struct cap_grant_spec spec = { ep, CAP_R, 0 };
+  int srv_r = -1;
+  int srv_pid = fork_with_caps(&spec, 1, &srv_r);
+  if(srv_pid == 0){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg rep;
+    memset(&rep, 0, sizeof(rep));
+    uint64 prev = 0;
+    for(int i = 0; i < iters + 1; i++){
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+        exit(1);
+      if(ipc_grant_read(req.rcvid, 0, g_grant_dst, 0, (uint64)len) != EIPC_OK)
+        exit(2);
+      rep.status = EIPC_OK;
+      rep.data[0] = (uint64)g_grant_dst[0] + (uint64)g_grant_dst[len - 1];
+      prev = req.rcvid;
+    }
+    ipc_reply(prev, &rep);
+    ipc_close(srv_r);
+    exit(0);
+  }
+  ipc_close(ep);
+  if(srv_pid < 0){
+    ipc_close(cli_cap);
+    return 1;
+  }
+
+  struct ipc_request_msg req;
+  struct ipc_reply_msg resp;
+  struct ipc_grant g;
+  memset(&req, 0, sizeof(req));
+  memset(&resp, 0, sizeof(resp));
+  g.va = (uint64)g_grant_src;
+  g.len = (uint32)len;
+  g.flags = IPC_GRANT_R;
+
+  uint64 expect_sum = (uint64)g_grant_src[0] + (uint64)g_grant_src[len - 1];
+  int ok = (ipc_call_grant(cli_cap, &req, &resp, &g, 1) == EIPC_OK &&
+            resp.data[0] == expect_sum);
+
+  mb_start(name, iters, len);
+  int t0 = uptime();
+  for(int i = 0; ok && i < iters; i++){
+    if(ipc_call_grant(cli_cap, &req, &resp, &g, 1) != EIPC_OK ||
+       resp.data[0] != expect_sum){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end(name, ok, dt);
+
+  ipc_close(cli_cap);
+  int st = -1;
+  wait(&st);
+  return (ok && st == 0) ? 0 : 1;
+}
+
+static int
+bench_async_depth(const char *name, int depth, int total)
+{
+  int srv_ep = ipc_ep_create();
+  int rep_ep = ipc_ep_create();
+  if(srv_ep < 0 || rep_ep < 0){
+    if(srv_ep >= 0) ipc_close(srv_ep);
+    if(rep_ep >= 0) ipc_close(rep_ep);
+    return 1;
+  }
+  int srv_w = ipc_cap_mint(srv_ep, CAP_W, 1);
+  int rep_r = ipc_cap_mint(rep_ep, CAP_R, 0);
+  ipc_close(rep_ep);
+
+  struct cap_grant_spec spec = { srv_ep, CAP_R, 0 };
+  int srv_r = -1;
+  int srv_pid = fork_with_caps(&spec, 1, &srv_r);
+  if(srv_pid == 0){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg rep;
+    memset(&rep, 0, sizeof(rep));
+    uint64 prev = 0;
+    for(int i = 0; i < total + 1; i++){
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+        exit(1);
+      rep.status = EIPC_OK;
+      rep.data[0] = req.data[0] + 1;
+      prev = req.rcvid;
+    }
+    ipc_reply(prev, &rep);
+    ipc_close(srv_r);
+    exit(0);
+  }
+  ipc_close(srv_ep);
+  if(srv_pid < 0){
+    ipc_close(srv_w);
+    ipc_close(rep_r);
+    return 1;
+  }
+
+  // Warmup 1 async call so server is parked inside ipc_reply_recv.
+  struct ipc_request_msg req, ev;
+  struct ipc_async_done done[BENCH_ASYNC_BATCH];
+  memset(&req, 0, sizeof(req));
+  int ok = 1;
+  if(ipc_acall(srv_w, rep_r, 999999ULL, &req, 0, 0) != EIPC_OK ||
+     ipc_recv(rep_r, &ev) != EIPC_OK ||
+     ipc_areap(rep_r, done, 1) != 1 ||
+     done[0].ipc_ret != EIPC_OK)
+    ok = 0;
+
+  mb_start(name, total, depth);
+  int t0 = uptime();
+  int sent = 0, reaped = 0;
+  while(ok && reaped < total){
+    while(sent < total && (sent - reaped) < depth){
+      req.data[0] = (uint64)sent;
+      if(ipc_acall(srv_w, rep_r, (uint64)sent, &req, 0, 0) != EIPC_OK){
+        ok = 0;
+        break;
+      }
+      sent++;
+    }
+    if(!ok)
+      break;
+    // Drain any already-completed items first; block only when none ready.
+    int n = ipc_areap(rep_r, done, BENCH_ASYNC_BATCH);
+    if(n == 0){
+      if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC){
+        ok = 0;
+        break;
+      }
+      n = ipc_areap(rep_r, done, BENCH_ASYNC_BATCH);
+    }
+    if(n <= 0){
+      ok = 0;
+      break;
+    }
+    for(int k = 0; k < n; k++){
+      if(done[k].ipc_ret != EIPC_OK ||
+         done[k].reply.data[0] != done[k].cookie + 1){
+        ok = 0;
+        break;
+      }
+      reaped++;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end(name, ok, dt);
+
+  ipc_close(rep_r);
+  ipc_close(srv_w);
+  int st = -1;
+  wait(&st);
+  return (ok && st == 0) ? 0 : 1;
+}
+
+static int
+run_ipc_suite(void)
+{
+  int fail = 0;
+  fail |= bench_syscall_getpid();
+  fail |= bench_ipc_notify();
+  fail |= bench_ipc_rtt();
+  fail |= bench_pipe_rtt();
+  fail |= bench_grant_size("grant_64B", 64, 5000);
+  fail |= bench_grant_size("grant_512B", 512, 5000);
+  fail |= bench_grant_size("grant_4K", 4096, 4000);
+  fail |= bench_grant_size("grant_16K", 16384, 2000);
+  fail |= bench_grant_size("grant_64K", 65536, 1000);
+  fail |= bench_async_depth("async_d1", 1, BENCH_ASYNC_N);
+  fail |= bench_async_depth("async_d4", 4, BENCH_ASYNC_N);
+  fail |= bench_async_depth("async_d8", 8, BENCH_ASYNC_N);
+  fail |= bench_async_depth("async_d16", 16, BENCH_ASYNC_N);
+  return fail;
+}
+
+// =========================================================================
+// Suite 2: Per-Service Crash-to-Ready MTTR (Millisecond-Accurate)
+// =========================================================================
+
+static int
+poll_new_pid(const char *name, int old_pid, uint max_ticks)
+{
+  uint t0 = (uint)uptime();
+  while((uint)uptime() - t0 < max_ticks){
+    int p = findsrvpid(name);
+    if(p > 0 && p != old_pid)
+      return p;
+  }
+  return -1;
+}
+
+static int
+write_probe_file(const char *path, const char *data)
+{
+  int fd = open(path, O_CREATE | O_WRONLY | O_TRUNC);
+  if(fd < 0)
+    return -1;
+  int len = (int)strlen(data);
+  int ok = (write_all(fd, data, len) == 0);
+  close(fd);
+  return ok ? 0 : -1;
+}
+
+static int
+poll_read_probe(const char *path, const char *expect, uint max_ticks)
+{
+  uint t0 = (uint)uptime();
+  int elen = (int)strlen(expect);
+  char buf[64];
+  while((uint)uptime() - t0 < max_ticks){
+    int fd = open(path, O_RDONLY);
+    if(fd >= 0){
+      memset(buf, 0, sizeof(buf));
+      int n = read(fd, buf, elen);
+      close(fd);
+      if(n == elen && memcmp(buf, expect, (uint)elen) == 0)
+        return 0;
+    }
+  }
+  return -1;
+}
+
+// Retry printing an END line across console/uart restarts without stray output.
+static int
+retry_write_line(const char *line, uint max_ticks)
+{
+  int len = (int)strlen(line);
+  uint t0 = (uint)uptime();
+  while((uint)uptime() - t0 < max_ticks){
+    if(write(1, line, len) == len)
+      return 0;
+  }
+  return -1;
+}
+
+static int
+restore_stdio_poll(uint max_ticks)
+{
+  uint t0 = (uint)uptime();
+  while((uint)uptime() - t0 < max_ticks){
+    close(0);
+    close(1);
+    close(2);
+    int fd = open("console", O_RDWR);
+    if(fd < 0){
+      mknod("console", CONSOLE, 0);
+      fd = open("console", O_RDWR);
+    }
+    if(fd == 0){
+      if(dup(0) == 1 && dup(0) == 2)
+        return 0;
+    }
+  }
+  return -1;
+}
+
+static int
+mttr_timerd(void)
+{
+  int old = findsrvpid("timerd");
+  int tcap = timerd_cap();
+  if(old <= 0 || tcap < 0)
+    return 1;
+
+  mb_start("mttr_timerd", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  int npid = ok ? poll_new_pid("timerd", old, 50) : -1;
+  if(npid <= 0)
+    ok = 0;
+  if(ok){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg resp;
+    memset(&req, 0, sizeof(req));
+    req.tag = TIMER_OP_PING;
+    uint w0 = (uint)uptime();
+    int ready = 0;
+    while((uint)uptime() - w0 < 50){
+      memset(&resp, 0, sizeof(resp));
+      if(ipc_call(tcap, &req, &resp) == EIPC_OK && resp.status == 0){
+        ready = 1;
+        break;
+      }
+    }
+    if(!ready)
+      ok = 0;
+  }
+  int dt = uptime() - t0;
+  mb_end("mttr_timerd", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_console_stack(const char *svc, const char *tag)
+{
+  int old = findsrvpid(svc);
+  if(old <= 0)
+    return 1;
+
+  mb_start(tag, 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  int npid = ok ? poll_new_pid(svc, old, 80) : -1;
+  if(npid <= 0)
+    ok = 0;
+  int dt = uptime() - t0;
+
+  char line[96];
+  // Construct exact "[MB] END <tag> ok=<0|1> ticks=<d>\n" manually so retry_write_line
+  // emits atomically only once console TX pipeline is genuinely restored.
+  int pos = 0;
+  const char *p1 = "[MB] END ";
+  while(*p1) line[pos++] = *p1++;
+  const char *pt = tag;
+  while(*pt) line[pos++] = *pt++;
+  const char *p2 = ok ? " ok=1 ticks=" : " ok=0 ticks=";
+  while(*p2) line[pos++] = *p2++;
+  if(dt < 0) dt = 0;
+  if(dt >= 100) line[pos++] = (char)('0' + (dt / 100) % 10);
+  if(dt >= 10)  line[pos++] = (char)('0' + (dt / 10) % 10);
+  line[pos++] = (char)('0' + (dt % 10));
+  line[pos++] = '\n';
+  line[pos] = '\0';
+
+  if(retry_write_line(line, 80) < 0)
+    return 1;
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_ext2d(void)
+{
+  mkdir("/m_ext2");
+  if(mount("ext2", "/m_ext2", 2) < 0)
+    return 1;
+  if(write_probe_file("/m_ext2/mttr.dat", "MTTR_EXT2_OK") < 0)
+    return 1;
+
+  int old = findsrvpid("ext2d");
+  if(old <= 0)
+    return 1;
+
+  mb_start("mttr_ext2d", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  if(ok && poll_new_pid("ext2d", old, 80) <= 0)
+    ok = 0;
+  if(ok && poll_read_probe("/m_ext2/mttr.dat", "MTTR_EXT2_OK", 80) < 0)
+    ok = 0;
+  int dt = uptime() - t0;
+  mb_end("mttr_ext2d", ok, dt);
+
+  unlink("/m_ext2/mttr.dat");
+  umount("/m_ext2");
+  unlink("/m_ext2");
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_fat32d(void)
+{
+  mkdir("/m_fat");
+  if(mount("fat32", "/m_fat", 3) < 0)
+    return 1;
+  if(write_probe_file("/m_fat/MTTR.TXT", "MTTR_FAT32_OK") < 0)
+    return 1;
+
+  int old = findsrvpid("fat32d");
+  if(old <= 0)
+    return 1;
+
+  mb_start("mttr_fat32d", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  if(ok && poll_new_pid("fat32d", old, 80) <= 0)
+    ok = 0;
+  if(ok && poll_read_probe("/m_fat/MTTR.TXT", "MTTR_FAT32_OK", 80) < 0)
+    ok = 0;
+  int dt = uptime() - t0;
+  mb_end("mttr_fat32d", ok, dt);
+
+  unlink("/m_fat/MTTR.TXT");
+  umount("/m_fat");
+  unlink("/m_fat");
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_virtio_diskd(void)
+{
+  unlink("/mttr_blk2.dat");
+  int old = findsrvpid("virtio_diskd");
+  if(old <= 0)
+    return 1;
+
+  mb_start("mttr_virtio_diskd", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  if(ok && poll_new_pid("virtio_diskd", old, 80) <= 0)
+    ok = 0;
+  if(ok){
+    // Force a real disk write+read through the restarted virtio_diskd.
+    uint w0 = (uint)uptime();
+    int ready = 0;
+    while((uint)uptime() - w0 < 80){
+      if(write_probe_file("/mttr_blk2.dat", "MTTR_BLK_OK") == 0 &&
+         poll_read_probe("/mttr_blk2.dat", "MTTR_BLK_OK", 10) == 0){
+        ready = 1;
+        break;
+      }
+    }
+    if(!ready)
+      ok = 0;
+  }
+  int dt = uptime() - t0;
+  mb_end("mttr_virtio_diskd", ok, dt);
+
+  unlink("/mttr_blk2.dat");
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_xv6fsd(void)
+{
+  if(write_probe_file("/mttr_xv6.dat", "MTTR_XV6_OK") < 0)
+    return 1;
+  int old = findsrvpid("xv6fsd");
+  if(old <= 0)
+    return 1;
+
+  mb_start("mttr_xv6fsd", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  if(ok && poll_new_pid("xv6fsd", old, 80) <= 0)
+    ok = 0;
+  if(ok && poll_read_probe("/mttr_xv6.dat", "MTTR_XV6_OK", 80) < 0)
+    ok = 0;
+  int dt = uptime() - t0;
+  mb_end("mttr_xv6fsd", ok, dt);
+
+  unlink("/mttr_xv6.dat");
+  return ok ? 0 : 1;
+}
+
+static int
+mttr_vfsd(void)
+{
+  if(write_probe_file("/mttr_vfs.dat", "MTTR_VFS_OK") < 0)
+    return 1;
+  int old = findsrvpid("vfsd");
+  if(old <= 0)
+    return 1;
+
+  mb_start("mttr_vfsd", 1, old);
+  int t0 = uptime();
+  int ok = (kill(old) == 0);
+  if(ok && poll_new_pid("vfsd", old, 80) <= 0)
+    ok = 0;
+  if(ok && restore_stdio_poll(80) < 0)
+    ok = 0;
+  if(ok && poll_read_probe("/mttr_vfs.dat", "MTTR_VFS_OK", 80) < 0)
+    ok = 0;
+  int dt = uptime() - t0;
+  mb_end("mttr_vfsd", ok, dt);
+
+  unlink("/mttr_vfs.dat");
+  return ok ? 0 : 1;
+}
+
+static int
+run_mttr_suite(void)
+{
+  int fail = 0;
+  fail |= mttr_timerd();
+  fail |= mttr_console_stack("uartd", "mttr_uartd");
+  fail |= mttr_console_stack("consoled", "mttr_consoled");
+  fail |= mttr_ext2d();
+  fail |= mttr_fat32d();
+  fail |= mttr_virtio_diskd();
+  fail |= mttr_xv6fsd();
+  fail |= mttr_vfsd();
+  return fail;
+}
+
+static int
+run_mttr_avalanche(void)
+{
+  mkdir("/m_ext2");
+  mkdir("/m_fat");
+  if(mount("ext2", "/m_ext2", 2) < 0 || mount("fat32", "/m_fat", 3) < 0)
+    return 1;
+  if(write_probe_file("/av_r.dat", "AV_ROOT_OK") < 0 ||
+     write_probe_file("/m_ext2/av_e.dat", "AV_EXT2_OK") < 0 ||
+     write_probe_file("/m_fat/AV_F.TXT", "AV_FAT_OK") < 0)
+    return 1;
+
+  int old_blk  = findsrvpid("virtio_diskd");
+  int old_xv6  = findsrvpid("xv6fsd");
+  int old_ext2 = findsrvpid("ext2d");
+  int old_fat  = findsrvpid("fat32d");
+  int old_uart = findsrvpid("uartd");
+  int old_con  = findsrvpid("consoled");
+  if(old_blk <= 0 || old_xv6 <= 0 || old_ext2 <= 0 ||
+     old_fat <= 0 || old_uart <= 0 || old_con <= 0)
+    return 1;
+
+  mb_start("mttr_avalanche6", 6, 0);
+  int t0 = uptime();
+  int ok = 1;
+  if(kill(old_blk) < 0 || kill(old_xv6) < 0 || kill(old_ext2) < 0 ||
+     kill(old_fat) < 0 || kill(old_uart) < 0 || kill(old_con) < 0)
+    ok = 0;
+
+  if(ok && poll_new_pid("virtio_diskd", old_blk, 100) <= 0) ok = 0;
+  if(ok && poll_new_pid("uartd", old_uart, 100) <= 0)       ok = 0;
+  if(ok && poll_new_pid("consoled", old_con, 100) <= 0)     ok = 0;
+  if(ok && poll_new_pid("xv6fsd", old_xv6, 100) <= 0)       ok = 0;
+  if(ok && poll_new_pid("ext2d", old_ext2, 100) <= 0)       ok = 0;
+  if(ok && poll_new_pid("fat32d", old_fat, 100) <= 0)       ok = 0;
+
+  if(ok && poll_read_probe("/av_r.dat", "AV_ROOT_OK", 100) < 0)          ok = 0;
+  if(ok && poll_read_probe("/m_ext2/av_e.dat", "AV_EXT2_OK", 100) < 0)   ok = 0;
+  if(ok && poll_read_probe("/m_fat/AV_F.TXT", "AV_FAT_OK", 100) < 0)     ok = 0;
+  int dt = uptime() - t0;
+
+  char line[96];
+  int pos = 0;
+  const char *p = ok ? "[MB] END mttr_avalanche6 ok=1 ticks=" : "[MB] END mttr_avalanche6 ok=0 ticks=";
+  while(*p) line[pos++] = *p++;
+  if(dt < 0) dt = 0;
+  if(dt >= 100) line[pos++] = (char)('0' + (dt / 100) % 10);
+  if(dt >= 10)  line[pos++] = (char)('0' + (dt / 10) % 10);
+  line[pos++] = (char)('0' + (dt % 10));
+  line[pos++] = '\n';
+  line[pos] = '\0';
+  if(retry_write_line(line, 100) < 0)
+    ok = 0;
+
+  unlink("/av_r.dat");
+  unlink("/m_ext2/av_e.dat");
+  unlink("/m_fat/AV_F.TXT");
+  umount("/m_ext2");
+  umount("/m_fat");
+  unlink("/m_ext2");
+  unlink("/m_fat");
+  return ok ? 0 : 1;
+}
+
+// =========================================================================
+// Suite 3: Multi-Dimensional Filesystem & VFS Benchmarks
+// =========================================================================
+
+static int
+fs_rw_pass(const char *path, int total, int bs, int do_write)
+{
+  if(do_write){
+    int fd = open(path, O_CREATE | O_WRONLY | O_TRUNC);
+    if(fd < 0)
+      return -1;
+    for(int off = 0; off < total; off += bs){
+      int chunk = total - off;
+      if(chunk > bs) chunk = bs;
+      if(write_all(fd, g_fs_wbuf, chunk) < 0){
+        close(fd);
+        return -1;
+      }
+    }
+    close(fd);
+    return 0;
+  } else {
+    int fd = open(path, O_RDONLY);
+    if(fd < 0)
+      return -1;
+    int got = 0;
+    while(got < total){
+      int chunk = total - got;
+      if(chunk > bs) chunk = bs;
+      int n = read(fd, g_fs_rbuf, chunk);
+      if(n <= 0){
+        close(fd);
+        return -1;
+      }
+      if(g_fs_rbuf[0] != 'M' || g_fs_rbuf[n - 1] != 'M'){
+        close(fd);
+        return -1;
+      }
+      got += n;
+    }
+    close(fd);
+    return (got == total) ? 0 : -1;
+  }
+}
+
+static int
+bench_fs_bs_one(const char *tag_w, const char *tag_r, const char *path,
+                int total, int bs, int iters)
+{
+  memset(g_fs_wbuf, 'M', (uint)bs);
+  int ok_w = 1;
+  mb_start(tag_w, iters, total);
+  int t0 = uptime();
+  for(int i = 0; i < iters; i++){
+    if(fs_rw_pass(path, total, bs, 1) < 0 || unlink(path) < 0){
+      ok_w = 0;
+      break;
+    }
+  }
+  int dtw = uptime() - t0;
+  mb_end(tag_w, ok_w, dtw);
+
+  if(fs_rw_pass(path, total, bs, 1) < 0)
+    return 1;
+
+  int ok_r = 1;
+  mb_start(tag_r, iters, total);
+  t0 = uptime();
+  for(int i = 0; i < iters; i++){
+    if(fs_rw_pass(path, total, bs, 0) < 0){
+      ok_r = 0;
+      break;
+    }
+  }
+  int dtr = uptime() - t0;
+  mb_end(tag_r, ok_r, dtr);
+
+  unlink(path);
+  return (ok_w && ok_r) ? 0 : 1;
+}
+
+static int
+bench_fs_stat_hot(const char *tag, const char *dir1, const char *dir2, const char *file)
+{
+  mkdir(dir1);
+  mkdir(dir2);
+  if(write_probe_file(file, "0123456789ABCDEF") < 0)
+    return 1;
+
+  struct stat st;
+  int ok = (stat(file, &st) == 0 && st.size == 16); // warm dcache
+
+  mb_start(tag, BENCH_STAT_N, 16);
+  int t0 = uptime();
+  for(int i = 0; ok && i < BENCH_STAT_N; i++){
+    if(stat(file, &st) < 0 || st.size != 16){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end(tag, ok, dt);
+
+  unlink(file);
+  unlink(dir2);
+  unlink(dir1);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_fs_meta(const char *tag, const char *prefix)
+{
+  char path[64];
+  int plen = (int)strlen(prefix);
+  int ok = 1;
+
+  mb_start(tag, BENCH_META_N, 64);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_META_N; i++){
+    memmove(path, prefix, (uint)plen);
+    path[plen]     = 'f';
+    path[plen + 1] = (char)('0' + (i / 100) % 10);
+    path[plen + 2] = (char)('0' + (i / 10) % 10);
+    path[plen + 3] = (char)('0' + (i % 10));
+    path[plen + 4] = '\0';
+    int fd = open(path, O_CREATE | O_WRONLY | O_TRUNC);
+    if(fd < 0 || write_all(fd, g_fs_wbuf, 64) < 0){
+      if(fd >= 0) close(fd);
+      ok = 0;
+      break;
+    }
+    close(fd);
+    if(unlink(path) < 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end(tag, ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_fs_conc3(const char *tag_seq, const char *tag_conc, int run_seq)
+{
+  const char *paths[3] = { "/c3_xv6.tmp", "/m_ext2/c3_e.tmp", "/m_fat/C3_F.TMP" };
+  const int sizes[3]   = { 192 * 1024, 384 * 1024, 384 * 1024 };
+  const int bs = 16384;
+  int total_bytes = sizes[0] + sizes[1] + sizes[2];
+  memset(g_fs_wbuf, 'M', (uint)bs);
+
+  int fail = 0;
+  if(run_seq){
+    int ok = 1;
+    mb_start(tag_seq, 3, total_bytes);
+    int t0 = uptime();
+    for(int w = 0; w < 3; w++){
+      if(fs_rw_pass(paths[w], sizes[w], bs, 1) < 0 ||
+         fs_rw_pass(paths[w], sizes[w], bs, 0) < 0 ||
+         unlink(paths[w]) < 0){
+        ok = 0;
+        break;
+      }
+    }
+    int dt = uptime() - t0;
+    mb_end(tag_seq, ok, dt);
+    if(!ok) fail = 1;
+  }
+
+  // Concurrent 3-worker barriered I/O across xv6fs + ext2 + FAT32
+  int rdy[2], go[2];
+  if(pipe(rdy) < 0 || pipe(go) < 0)
+    return 1;
+  int pids[3];
+  for(int w = 0; w < 3; w++){
+    pids[w] = fork();
+    if(pids[w] < 0)
+      return 1;
+    if(pids[w] == 0){
+      close(rdy[0]);
+      close(go[1]);
+      char c = 'R';
+      if(write_all(rdy[1], &c, 1) < 0) exit(2);
+      if(read_all(go[0], &c, 1) < 0) exit(3);
+      close(rdy[1]);
+      close(go[0]);
+      int wok = (fs_rw_pass(paths[w], sizes[w], bs, 1) == 0 &&
+                 fs_rw_pass(paths[w], sizes[w], bs, 0) == 0 &&
+                 unlink(paths[w]) == 0);
+      exit(wok ? 0 : 1);
+    }
+  }
+  close(rdy[1]);
+  close(go[0]);
+  char buf[3];
+  int ok = (read_all(rdy[0], buf, 3) == 0);
+  close(rdy[0]);
+
+  mb_start(tag_conc, 3, total_bytes);
+  int t0 = uptime();
+  char g[3] = { 'G', 'G', 'G' };
+  if(ok && write_all(go[1], g, 3) < 0)
+    ok = 0;
+  close(go[1]);
+  for(int w = 0; w < 3; w++){
+    int st = -1;
+    if(wait(&st) < 0 || st != 0)
+      ok = 0;
+  }
+  int dt = uptime() - t0;
+  mb_end(tag_conc, ok, dt);
+  return (fail || !ok) ? 1 : 0;
+}
+
+static int
+run_fs_suite(void)
+{
+  int fail = 0;
+  mkdir("/m_ext2");
+  mkdir("/m_fat");
+  if(mount("ext2", "/m_ext2", 2) < 0 || mount("fat32", "/m_fat", 3) < 0)
+    return 1;
+
+  // Block-size sweep: 512 B, 4 KiB, 16 KiB across all 3 filesystems
+  fail |= bench_fs_bs_one("fs_xv6_w_512B",  "fs_xv6_r_512B",  "/bs_x.tmp", 192 * 1024,   512, 2);
+  fail |= bench_fs_bs_one("fs_xv6_w_4K",    "fs_xv6_r_4K",    "/bs_x.tmp", 192 * 1024,  4096, 2);
+  fail |= bench_fs_bs_one("fs_xv6_w_16K",   "fs_xv6_r_16K",   "/bs_x.tmp", 192 * 1024, 16384, 2);
+
+  fail |= bench_fs_bs_one("fs_ext2_w_512B", "fs_ext2_r_512B", "/m_ext2/bs_e.tmp", 512 * 1024,   512, 2);
+  fail |= bench_fs_bs_one("fs_ext2_w_4K",   "fs_ext2_r_4K",   "/m_ext2/bs_e.tmp", 512 * 1024,  4096, 2);
+  fail |= bench_fs_bs_one("fs_ext2_w_16K",  "fs_ext2_r_16K",  "/m_ext2/bs_e.tmp", 512 * 1024, 16384, 2);
+
+  fail |= bench_fs_bs_one("fs_fat_w_512B",  "fs_fat_r_512B",  "/m_fat/BS_F.TMP",  512 * 1024,   512, 2);
+  fail |= bench_fs_bs_one("fs_fat_w_4K",    "fs_fat_r_4K",    "/m_fat/BS_F.TMP",  512 * 1024,  4096, 2);
+  fail |= bench_fs_bs_one("fs_fat_w_16K",   "fs_fat_r_16K",   "/m_fat/BS_F.TMP",  512 * 1024, 16384, 2);
+
+  // Hot-path stat() / dcache lookup
+  fail |= bench_fs_stat_hot("fs_stat_xv6",  "/db1",        "/db1/db2",        "/db1/db2/t.dat");
+  fail |= bench_fs_stat_hot("fs_stat_ext2", "/m_ext2/db1", "/m_ext2/db1/db2", "/m_ext2/db1/db2/t.dat");
+
+  // Small-file create + write + unlink metadata stress
+  memset(g_fs_wbuf, 'M', 64);
+  fail |= bench_fs_meta("fs_meta_xv6",  "/");
+  fail |= bench_fs_meta("fs_meta_ext2", "/m_ext2/");
+
+  // 3-filesystem sequential vs concurrent mixed I/O
+  fail |= bench_fs_conc3("fs_seq3", "fs_conc3", 1);
+
+  umount("/m_ext2");
+  umount("/m_fat");
+  unlink("/m_ext2");
+  unlink("/m_fat");
+  return fail;
+}
+
+// =========================================================================
+// Suite 4: Process Lifecycle & Virtual Memory (COW / Exec) Benchmarks
+// =========================================================================
+
+static int
+bench_fork_empty(void)
+{
+  int ok = 1;
+  mb_start("proc_fork_empty", BENCH_FORK_EMPTY_N, 0);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_FORK_EMPTY_N; i++){
+    int pid = fork();
+    if(pid < 0){
+      ok = 0;
+      break;
+    }
+    if(pid == 0)
+      exit(0);
+    int st = -1;
+    if(wait(&st) != pid || st != 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("proc_fork_empty", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_fork_cow4m(void)
+{
+  char *mem = sbrk(COW_HEAP_BYTES);
+  if(mem == SBRK_ERROR)
+    return 1;
+  for(int off = 0; off < COW_HEAP_BYTES; off += 4096)
+    mem[off] = (char)((off >> 12) & 0x7f);
+
+  int ok = 1;
+  mb_start("proc_fork_cow4m", BENCH_FORK_COW_N, COW_HEAP_BYTES);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_FORK_COW_N; i++){
+    int pid = fork();
+    if(pid < 0){
+      ok = 0;
+      break;
+    }
+    if(pid == 0){
+      // Verify 4 scattered pages and trigger 1 private COW write fault.
+      int sum = mem[0] + mem[1024 * 1024] + mem[2 * 1024 * 1024] + mem[3 * 1024 * 1024];
+      mem[4096] = (char)(sum ^ 0x55);
+      exit((mem[4096] == (char)(sum ^ 0x55)) ? 0 : 1);
+    }
+    int st = -1;
+    if(wait(&st) != pid || st != 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  // Confirm parent page remained untouched by child's COW write.
+  if(mem[4096] != 1)
+    ok = 0;
+  mb_end("proc_fork_cow4m", ok, dt);
+
+  sbrk(-COW_HEAP_BYTES);
+  return ok ? 0 : 1;
+}
+
+static int
+bench_fork_exec(void)
+{
+  char *argv[3] = { "microbench", "noop", 0 };
+  int ok = 1;
+  mb_start("proc_fork_exec", BENCH_FORK_EXEC_N, 0);
+  int t0 = uptime();
+  for(int i = 0; i < BENCH_FORK_EXEC_N; i++){
+    int pid = fork();
+    if(pid < 0){
+      ok = 0;
+      break;
+    }
+    if(pid == 0){
+      exec("microbench", argv);
+      exit(99);
+    }
+    int st = -1;
+    if(wait(&st) != pid || st != 0){
+      ok = 0;
+      break;
+    }
+  }
+  int dt = uptime() - t0;
+  mb_end("proc_fork_exec", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+run_proc_suite(void)
+{
+  int fail = 0;
+  fail |= bench_fork_empty();
+  fail |= bench_fork_cow4m();
+  fail |= bench_fork_exec();
+  return fail;
+}
+
+// =========================================================================
+// Suite 5: SMP Multi-Core Scaling Benchmarks (run across CPUS=1, 2, 3, 4)
+// =========================================================================
+
+static int
+bench_smp_ipc4(void)
+{
+  int rdy[2], go[2];
+  if(pipe(rdy) < 0 || pipe(go) < 0)
+    return 1;
+
+  int total_ops = BENCH_SMP_IPC_W * BENCH_SMP_IPC_N;
+  int pids[BENCH_SMP_IPC_W];
+
+  for(int w = 0; w < BENCH_SMP_IPC_W; w++){
+    pids[w] = fork();
+    if(pids[w] < 0)
+      return 1;
+    if(pids[w] == 0){
+      close(rdy[0]);
+      close(go[1]);
+
+      int ep = ipc_ep_create();
+      if(ep < 0) exit(1);
+      int cli_cap = ipc_cap_mint(ep, CAP_W, (uint64)(w + 1));
+      struct cap_grant_spec spec = { ep, CAP_R, 0 };
+      int srv_r = -1;
+      int spid = fork_with_caps(&spec, 1, &srv_r);
+      if(spid == 0){
+        close(rdy[1]);
+        close(go[0]);
+        struct ipc_request_msg req;
+        struct ipc_reply_msg rep;
+        memset(&rep, 0, sizeof(rep));
+        uint64 prev = 0;
+        for(int i = 0; i < BENCH_SMP_IPC_N + 1; i++){
+          if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+            exit(1);
+          rep.status = EIPC_OK;
+          rep.data[0] = req.data[0] + 1;
+          prev = req.rcvid;
+        }
+        ipc_reply(prev, &rep);
+        ipc_close(srv_r);
+        exit(0);
+      }
+      ipc_close(ep);
+      if(spid < 0) exit(2);
+
+      // Warmup so server is parked before barrier.
+      struct ipc_request_msg req;
+      struct ipc_reply_msg resp;
+      memset(&req, 0, sizeof(req));
+      memset(&resp, 0, sizeof(resp));
+      if(ipc_call(cli_cap, &req, &resp) != EIPC_OK) exit(3);
+
+      char c = 'R';
+      if(write_all(rdy[1], &c, 1) < 0) exit(4);
+      if(read_all(go[0], &c, 1) < 0) exit(5);
+      close(rdy[1]);
+      close(go[0]);
+
+      int wok = 1;
+      for(int i = 0; i < BENCH_SMP_IPC_N; i++){
+        req.data[0] = (uint64)i;
+        if(ipc_call(cli_cap, &req, &resp) != EIPC_OK ||
+           resp.data[0] != (uint64)(i + 1)){
+          wok = 0;
+          break;
+        }
+      }
+      ipc_close(cli_cap);
+      int sst = -1;
+      wait(&sst);
+      exit((wok && sst == 0) ? 0 : 6);
+    }
+  }
+
+  close(rdy[1]);
+  close(go[0]);
+  char rbuf[BENCH_SMP_IPC_W];
+  int ok = (read_all(rdy[0], rbuf, BENCH_SMP_IPC_W) == 0);
+  close(rdy[0]);
+
+  mb_start("smp_ipc4", total_ops, BENCH_SMP_IPC_W);
+  int t0 = uptime();
+  char gbuf[BENCH_SMP_IPC_W];
+  memset(gbuf, 'G', sizeof(gbuf));
+  if(ok && write_all(go[1], gbuf, BENCH_SMP_IPC_W) < 0)
+    ok = 0;
+  close(go[1]);
+
+  for(int w = 0; w < BENCH_SMP_IPC_W; w++){
+    int st = -1;
+    if(wait(&st) < 0 || st != 0)
+      ok = 0;
+  }
+  int dt = uptime() - t0;
+  mb_end("smp_ipc4", ok, dt);
+  return ok ? 0 : 1;
+}
+
+static int
+run_smp_suite(void)
+{
+  int fail = 0;
+  fail |= bench_smp_ipc4();
+
+  mkdir("/m_ext2");
+  mkdir("/m_fat");
+  if(mount("ext2", "/m_ext2", 2) < 0 || mount("fat32", "/m_fat", 3) < 0)
+    return 1;
+  fail |= bench_fs_conc3("smp_fs_seq3", "smp_fs_conc3", 0);
+  umount("/m_ext2");
+  umount("/m_fat");
+  unlink("/m_ext2");
+  unlink("/m_fat");
+  return fail;
+}
+
+int
+main(int argc, char *argv[])
+{
+  if(argc > 1 && strcmp(argv[1], "noop") == 0)
+    exit(0);
+
+  const char *mode = (argc > 1) ? argv[1] : "ipc";
+  int fail = 0;
+
+  if(strcmp(mode, "ipc") == 0){
+    fail |= run_ipc_suite();
+  } else if(strcmp(mode, "mttr") == 0){
+    fail |= run_mttr_suite();
+  } else if(strcmp(mode, "mttr_avalanche") == 0){
+    fail |= run_mttr_avalanche();
+  } else if(strcmp(mode, "fs") == 0){
+    fail |= run_fs_suite();
+  } else if(strcmp(mode, "proc") == 0){
+    fail |= run_proc_suite();
+  } else if(strcmp(mode, "smp") == 0){
+    fail |= run_smp_suite();
+  } else {
+    printf("usage: microbench [ipc|mttr|mttr_avalanche|fs|proc|smp|noop]\n");
+    exit(1);
+  }
+
+  printf("[MB] SUITE %s ok=%d\n", mode, fail == 0 ? 1 : 0);
+  exit(fail ? 1 : 0);
+}

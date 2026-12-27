@@ -5,21 +5,19 @@ lang: zh-CN
 date: 2026 年 12 月
 ---
 
-**文档版本：** V0.3
-
 **参赛团队：** 胡闹 OS（苏莘岚、林梓森、罗康予，指导教师：李丁丁）
 
-> **说明：** 本文基于主线实现整理，涵盖系统架构、IPC 与异步机制、用户态服务、故障恢复与双架构验证；文中性能对比数据引自 [`docs/benchmark.md`](../benchmark.md)。
+> **说明：** 本文基于 9 服务纯机制微内核主线实现（`d1df3cb`）整理，涵盖系统架构、IPC 与异步机制、用户态服务、故障恢复与双架构验证；文中双架构实测性能与 28/28 回归数据引自 [`docs/benchmark.md`](../benchmark.md)。
 
 # 摘要
 
-传统 xv6 将进程管理、虚拟内存、文件系统和设备驱动等功能集中在内核中。虽然这种结构便于理解操作系统的基本运行机制，但文件系统、驱动等复杂子系统与内核之间存在较强耦合，服务内部错误可能影响整个系统的稳定性。微内核架构通过缩小内核职责，将部分系统功能迁移至独立用户态服务，并借助进程间通信和权限控制完成服务协作，为系统模块化和故障隔离提供了新的设计方向。
+传统 xv6 将进程管理、虚拟内存、文件系统和设备驱动等功能集中在内核中。虽然这种结构便于理解操作系统的基本运行机制，但文件系统、驱动等复杂子系统与内核之间存在较强耦合，服务内部错误可能影响整个系统的稳定性。微内核架构通过缩小内核职责，将非核心系统功能迁移至独立用户态服务，并借助进程间通信和权限控制完成服务协作，为系统模块化和故障隔离提供了新的设计方向。
 
-本项目基于 MIT xv6-riscv rev5 及 2026 年 BUAA 扩展版本开展微内核化重构，面向 RISC-V64 与 LoongArch64 两种架构，将 VFS、文件系统、块设备驱动、控制台和串口等功能组织为独立用户态服务。内核保留进程与虚拟内存管理、IPC、Capability、异常与中断处理以及必要的设备资源授权等基础机制；用户态服务通过 Endpoint 和 Capability 建立受控通信关系，由 init 负责服务创建、初始能力配置、依赖管理及异常恢复。
+本项目基于 MIT xv6-riscv rev5 及 2026 年 BUAA 扩展版本开展彻底的微内核化重构，面向 RISC-V64 与 LoongArch64 两种架构，将 POSIX 进程管理（`procd`）、定时器多路复用（`timerd`）、VFS（`vfsd`）、三类文件系统（`xv6fsd`/`ext2d`/`fat32d`）、块设备驱动（`virtio_diskd`）、控制台（`consoled`）和串口（`uartd`）整体迁出内核，组织为由单根进程 `init`（PID 1，内嵌 9 服务只读 `services.cpio`）监管的 **九个独立用户态常驻服务**。内核收敛为进程调度、虚拟内存与 COW、能力化纯 IPC 与动态 `kpool`、异常与中断路由、单目标时钟截止期通知（`SYS_timer_ctl`）、逻辑设备映射与总线控制（`dev_map`/`dev_ctl`）及硬件 DMA 静默等基础机制，全部 45 个系统调用由每进程 64 位 `proc_priv::syscall_mask` 统一入口门控，并通过 9/9 类内核 ELF 禁用符号门禁。
 
-围绕用户态服务化后出现的通信、数据传递和生命周期管理问题，项目实现同步 IPC、Capability 权限控制、Memory Grant、命名 Capability 和 Tier 通信约束，并进一步引入 AsyncCall 异步请求机制。针对异步请求期间调用方仍可能修改自身地址空间的问题，项目增加 per-process `mm_lock`，配合在途 Grant 计数、请求状态和取消排空机制，协调跨进程内存访问与进程生命周期操作。在服务层，项目将异步请求机制应用于 bcache、文件系统后端和 VFS 内部处理；对于控制台输出，则采用 AGAIN 返回状态、低水位通知和等待者恢复机制，减少慢速串口操作对单线程服务的阻塞。
+围绕用户态服务化后出现的通信、数据传递和生命周期管理问题，项目实现同步 IPC、Capability 权限控制、Memory Grant、命名 Capability、`FROZEN` 预启动装配与 Tier 单向通信约束，并进一步引入基于动态 4 KiB 分块池（`kpool`）与一等门铃事件 `IPC_TAG_ASYNC` 的 AsyncCall 异步请求机制。针对异步请求期间调用方仍可能修改自身地址空间的问题，项目增加 per-process `mm_lock`，配合在途 Grant 计数、请求状态和取消排空机制，协调跨进程内存访问与进程生命周期操作。在服务层，项目将异步请求机制应用于哈希 `bcache`、文件系统后端和 VFS 内部处理；对于控制台输出与输入，则采用 `vfsd → consoled → uartd` 自顶向下 `AsyncCall` 与低水位通知背压机制，消除慢速串口操作对单线程服务的阻塞。
 
-在故障处理方面，项目将内核资源清理与用户态服务监督相结合，对进程退出、IPC 请求失效、文件系统后端重启和 VFS 服务自身重启分别采取不同的处理策略，并根据不同文件系统的存储特性区分恢复能力与一致性边界。
+在故障处理方面，项目将内核资源清理（含按设备硬件 DMA 静默与失败硬件 `claimed_devs` 永久熔断）与纯事件驱动 `init` 服务监管相结合，保护 `init` 与 `procd` 构成最小不可杀用户态 TCB，支持 `timerd` 0-tick 自愈、驱动透明恢复、根/非根卷统一异步事务自动重挂载以及 `vfsd` 会话重建，并针对多服务并发崩溃落地批量收割与雪崩防误熔断机制。
 
 本方案围绕系统总体架构、核心通信机制、用户态 I/O 服务、服务生命周期、设备资源管理和双架构适配展开，说明系统从传统 xv6 结构向微内核化服务架构演进的设计思路、关键机制及其实现边界。
 
@@ -147,29 +145,31 @@ xv6 是一个面向操作系统教学与研究的 Unix-like 操作系统。其�
 
 ### 2.1.2 系统总体架构
 
-系统主要由内核、init 和七个长期运行的用户态系统服务组成。init 作为 PID 1，负责管理其他服务，本身不计入七个长期运行服务的数量。
+系统主要由纯机制内核、单根监管进程 `init`（PID 1）和 **九个长期运行的用户态系统服务** 组成。`init` 内嵌 9 服务只读 `services.cpio` 负责冷启动装配与运行期监管，本身不计入九个受监管服务的数量；`init` 与 `procd` 受内核防杀保护，共同构成最小用户态控制面 TCB。
 
-| 系统组件 | 主要职责 |
-|---|---|
-| Kernel | 进程与调度、虚拟内存、IPC、Capability、Trap/IRQ、设备资源授权等基础机制 |
-| init | 服务创建、初始能力注入、依赖管理、健康检查及异常恢复 |
-| vfsd | 统一文件操作入口，管理 FD、目录、挂载、管道和 cwd 等状态 |
-| xv6fsd | 提供 xv6fs 文件系统服务 |
-| ext2d | 提供 ext2 文件系统服务 |
-| fat32d | 提供 FAT32 文件系统服务 |
-| virtio_diskd | 提供 VirtIO 块设备服务，处理设备协议及 DMA 相关操作 |
-| consoled | 提供控制台服务，协调控制台输入输出 |
-| uartd | 提供底层串口设备操作 |
+| 系统组件 | 层级 | 主要职责 |
+|---|---|---|
+| Kernel | TCB | 进程调度、共享 `uvm.c` 与 COW、IPC、Capability 与 `kpool`、Trap/IRQ、单目标 `timer_ctl`、64 位 `proc_priv` 与逻辑 `dev_map`/`dev_ctl` |
+| `init` | PID 1 (Tier 0) | 内嵌 9 服务 `services.cpio` 用户态冷装配、最小权限/特权注入、纯事件驱动服务监管、退避熔断与只读服务目录（`CAP_NAME_SRVD`） |
+| `procd` | Tier 105 | POSIX 用户进程表与父子树、`fork`/`proc_fork_cfg` 原子 `FROZEN` 装配、`wait`/`wait_nohang`、`kill`、`proclist` 与流式 ELF64 装载 |
+| `vfsd` | Tier 110 | 统一文件操作入口，4 KiB 页分块池化管理 FD、目录项缓存、挂载表、管道、`cwd`、`ETXTBSY` 与统一异步事务恢复 |
+| `xv6fsd` | Tier 120 | 提供 xv6fs 根文件系统服务（WAL 重做日志 + 孤儿回收 + 私有哈希 `bcache`） |
+| `ext2d` | Tier 120 | 提供 ext2 文件系统服务（`s_state` 脏位自愈 + 离线 `fsck` + 私有哈希 `bcache`） |
+| `fat32d` | Tier 120 | 提供 FAT32 文件系统服务（VFAT LFN + `FAT[1]` 脏位自愈 + `FSInfo` + 私有哈希 `bcache`） |
+| `consoled` | Tier 120 | 零硬件特权、零反向能力的终端行规程服务，协调规范输入、回显与输出背压 |
+| `virtio_diskd` | Tier 130 | 无缓存 VirtIO 块设备服务，经逻辑 `dev_map`/`dev_ctl` 适配 MMIO/PCI、固定 DMA 页与 64 位切片 `BLK_SLICE_BADGE` 隔离 |
+| `uartd` | Tier 130 | 独占 16550A 串口逻辑 MMIO 与 `UART0_IRQ` 的中断驱动字节流服务 |
+| `timerd` | Tier 135 | 叶子层用户态定时器多路复用服务（独占 `SYS_timer_ctl`、32 槽静态 OOM 保底 + `sbrk` 动态最小堆） |
 
 ![机制图 01 系统总体架构](figures/fig01_architecture.png){ width=96% }
 
 ### 2.1.3 内核与用户态服务的职责划分
 
-内核保留系统安全运行和服务协作所必需的基础机制，主要包括进程创建、调度、执行替换和退出；虚拟地址空间、页表、COW 和缺页处理；IPC Endpoint、Capability 和请求管理；Trap、ECALL 与 IRQ 处理；设备 MMIO 授权及固定 DMA 内存管理；ELF 与 initramfs 加载所需的基础机制，以及用户进程退出时的资源清理和生命周期钩子。
+内核保留系统安全运行和服务协作所必需的基础机制，主要包括任务调度、预启动装配原语（`proc_create`/`fork_frozen`/`proc_vm_*`/`proc_resume`/`proc_abort`）与退出清理；虚拟地址空间、页表、COW、硬件 ASID 与缺页处理；纯 IPC Endpoint、Capability、`kpool` 动态池与 `AsyncCall`；Trap、ECALL（45 个系统调用由 64 位 `syscall_mask` 统一入口门控）与默认拒绝 IRQ 路由；单目标时钟截止期通知（`SYS_timer_ctl`）；零物理地址暴露的逻辑 `(dev_id, region)` MMIO 映射与总线控制（`dev_map`/`dev_ctl`）、固定物理内存（`pmem`）及按监管者隔离的 `dead_queue` 非阻塞退出投递（`pm_bind`/`proc_reap`）。内核已彻底移除 CPIO 引导解析、`exec.c`、`SYS_pause` 与全部向上 IPC 回调（`ipc_kcall*`），仅自举唯一根进程 `init`。
 
-用户态服务承担原本集中在内核内部的系统功能：vfsd 管理文件描述符、目录项、挂载关系、管道及当前工作目录等状态；xv6fsd、ext2d、fat32d 分别处理对应文件系统的元数据和数据操作；virtio_diskd 负责 VirtIO 块设备协议与 DMA 相关操作；consoled 负责控制台输入输出协调；uartd 负责底层串口操作。
+用户态服务承担全部系统策略与状态：`procd` 负责用户进程树管理与流式 ELF64 装载；`timerd` 负责睡眠定时多路复用；`vfsd` 管理文件描述符、目录项、挂载关系、管道、`ETXTBSY` 及当前工作目录等状态；`xv6fsd`、`ext2d`、`fat32d` 分别处理对应文件系统的元数据和数据操作；`virtio_diskd` 负责 VirtIO 块设备协议、DMA Scatter-Gather 与 64 位切片隔离；`consoled` 与 `uartd` 分别承担终端行规程和串口硬件收发。
 
-这一划分将复杂的文件系统和外设协议逻辑移出内核；用户态驱动则借助内核提供的 MMIO 白名单映射、固定 DMA 内存管理与中断路由机制安全访问硬件。
+这一划分将全部文件系统、进程管理、定时器策略和外设协议逻辑移出内核，并通过 `check_repo.py` 全部 9/9 类内核 ELF 禁用符号门禁持续守护；用户态驱动则借助内核提供的逻辑设备映射、固定物理内存与中断路由机制安全访问硬件。
 
 ### 2.1.4 用户态服务组成与依赖关系
 
@@ -183,11 +183,9 @@ virtio_diskd 位于块设备访问层，负责设备协议及底层 I/O 操作�
 
 ### 2.1.5 系统启动与初始能力注入
 
-微内核化之后，用户态服务需要通过 Capability 访问其他服务的通信 Endpoint 和受控资源。因此，系统启动不仅需要创建服务进程，还需要在服务进入正常执行前建立相应的初始授权关系。
+微内核化之后，用户态服务需要通过 Capability 访问其他服务的通信 Endpoint，并获得对应的系统调用/设备/IRQ 最小权限。因此，系统启动不仅需要创建服务进程，还需要在服务进入运行期前一次性完成安全装配。
 
-本项目由 init 负责系统服务创建和初始能力配置。服务启动过程可以概括为：init 根据服务配置创建用户态服务进程；子进程进入启动握手阶段，等待 init 完成必要的初始化；init 为服务准备所需的 Endpoint 能力，并配置相应的 Tier、设备或 IRQ 等资源；初始能力和配置完成后，服务进入正常执行阶段；服务运行期间，通过已持有的 Capability 与依赖服务进行 IPC。
-
-系统通过启动握手完成服务创建阶段的初始权限注入，启动期沿用简洁的约定槽位建立引导连接；进入运行期后，进程可通过局部的命名 Capability 接口按名查找已持有的能力槽，解耦服务业务代码与固定槽号的绑定。
+本项目由 `init`（PID 1）负责全部 9 个常驻服务的冷创建与权限配置。系统采用无握手、预启动原子装配流程：`init` 依据声明式 `svc_manifest` 调用 `proc_create()` 创建零用户页的 `CREATED` 服务任务，在用户态从内置只读 `services.cpio` 经 `proc_vm_alloc`/`proc_vm_write` 装载 ELF64 段与初始栈，随后在 `proc_resume()` 激活前一次性写入 `proc_set_tier()` 拓扑层级、`proc_set_priv()` 最小特权描述符（`syscall_mask` + `irq_mask` + `dev_mask`）以及 `ipc_cap_grant()` 具名能力槽（`CAP_NAME_*`）；激活后再以非阻塞 `SVC_PROBING` `PING` 确认服务就绪。进入运行期后，进程全部通过进程局部的命名 Capability 接口（`ipc_cap_find`）按名查找能力槽，彻底解耦业务代码与固定槽号绑定。
 
 ![机制图 03 服务启动与初始 Capability 注入](figures/fig03_bootstrap_capability.png){ width=96% }
 
@@ -301,7 +299,7 @@ Memory Grant 与 Capability Grant 职责分离：前者用于在单次请求期�
 
 ### 2.3.5 请求状态机与资源管理
 
-当前实现使用静态异步请求槽位池，并对每个进程设置在途请求配额。请求在内部经过准备、排队、服务处理、完成和回收等阶段，主要状态包括：
+内核将 Endpoint 池与异步请求槽位池实现为 **静态 `chunk 0` OOM 保底池 + 按需 4 KiB 页分块动态池（`kpool`）**，并在空闲动态页 `used_mask == 0` 时于锁外自动 `kfree` 回收，同时对每个进程设置严格的在途请求配额。异步请求在内部经过准备、排队、服务处理、完成和回收等阶段，主要状态包括：
 
 | 状态 | 含义 |
 |---|---|
@@ -313,11 +311,11 @@ Memory Grant 与 Capability Grant 职责分离：前者用于在单次请求期�
 | COMPLETED | 请求已经完成，等待调用方收割 |
 | DETACHING | 请求正在分离或取消相关资源 |
 
-当前实现的异步请求池容量为全局 128 个槽位，每个进程最多持有 16 个异步请求槽位。单个异步请求最多包含 4 个 Memory Grant。
+当前实现的 `kpool` 动态容量覆盖全系统理论峰值：`NIPC_EP_MAX = NPROC × NOIPC = 1,216`（静态 `chunk 0` 32 槽、尾部 8 槽专供 `init`/服务 OOM 保底），`NIPC_ASYNC_MAX = NPROC × NIPC_ASYNC_PER_PROC = 1,520`（静态 `chunk 0` 16 槽、尾部 8 槽专供 OOM 保底），单进程最多同时持有 `NIPC_ASYNC_PER_PROC = 20` 个在途异步请求槽位，单个请求最多包含 4 个 Memory Grant。
 
-请求标识中包含异步请求类型、槽位索引及 generation 等信息。generation 用于区分不同请求实例，减少槽位复用后旧标识错误匹配新请求的风险。回复 Endpoint 维护异步完成队列；内核通过队列和通知位协调完成记录的投递与回收。
+请求标识 `rcvid` 采用 12 位低位编码（`bit 0` 区分同步/异步，`bits 1..11` 统一承载 `0..2047` 槽索引，高位保留 52 位单调 `ipc_reply_gen` 防 ABA）。回复 Endpoint 维护异步完成队列，并通过一等内核完成门铃 `IPC_TAG_ASYNC` 电平重装唤醒调用方，与 64 位 `IPC_TAG_NOTIFY` 位图正交分离。
 
-静态槽位池与每进程配额构成了明确的流控上限，在途请求达到配额时直接返回背压错误，避免内核内存被无界消耗。
+动态 `kpool` + 静态 OOM 保底 + 每进程 20 槽上限既消除了固定小数组导致的并发瓶颈，又在零空闲页 OOM 下保证核心服务持续推进，超配额时明确返回 `EIPC_BUSY` 施加背压。
 
 ### 2.3.6 请求取消、服务退出与代际保护
 
@@ -385,17 +383,13 @@ virtio_diskd 位于文件系统与底层块设备之间，负责处理 VirtIO �
 
 控制台输出具有设备速度相对较慢、写入长度不确定等特点。若采用多级同步请求-回复链路，vfsd 可能在等待串口输出过程中长期阻塞，影响其处理其他文件请求和服务事件。
 
-### 2.4.7 基于低水位通知的 Console TX 流控
+### 2.4.7 Console 异步解耦与低水位流控
 
-当前 uartd 使用固定大小的 TX 环形缓冲区管理待发送数据。当缓冲区可用空间不足时，uartd 返回 `UART_AGAIN`，表示当前不能继续接受相应的数据写入。
+为保持严格自顶向下的能力 DAG（`consoled` 零硬件特权且对 `vfsd` 零反向 `CAP_N` 能力持有），`vfsd` 预留独立的 1-RX（512 B 行缓冲）与 1-TX（1 KiB 写分块）非阻塞 `ipc_acall` 通道驱动 `consoled`，并通过 `VFS_DEFERRED` 释放主循环，确保慢串口永不阻塞其他文件或管道操作。
 
-当串口发送推进使缓冲区可用空间达到低水位条件时，uartd 通过 CAP_N 发送通知，提示 consoled 可以重新尝试推进待处理输出。consoled 在收到 uartd 的 `UART_AGAIN` 后，将该状态向上返回为 `CONSOLE_AGAIN`。vfsd 收到该状态后记录当前写入进度，将原始用户请求保存为等待项，并通过内部延迟处理状态释放当前服务执行流程。
+在底层 `consoled → uartd` 链路上，`uartd` 使用 4096 字节 TX 环形缓冲区（低水位阈值 2048 字节）与 1024 字节 RX 环形缓冲区管理串口收发。当 TX 缓冲区可用空间不足时，`uartd` 立即返回 `UART_AGAIN`（永不阻塞）；`consoled` 记录已写进度并挂起当前请求，待串口中断排空至低水位后，由 `uartd` 通过纯数据面 `CAP_N`（`CONSOLE_NOTIFY_UART_TX`）异步唤醒 `consoled` 继续发送，直至整块写出完毕再经 `ipc_reply` 唤醒 `vfsd`（`IPC_TAG_ASYNC`）。同时 `init` 对 `consoled` 与 `vfsd` 投递分层非复用的生命周期通知（`CONSOLE_NOTIFY_UART_*` / `VFS_NOTIFY_CONSOLE_*`），保证 `uartd` 重启不误杀挂起的 `read(0)`。
 
-随后，当 consoled 通过 CAP_N 通知 vfsd 串口缓冲区具备继续写入的条件时，vfsd 再次推进相应等待项，继续发送剩余数据，直至原始请求完成。当前实现中，uartd 的 TX 环形缓冲区大小为 4096 字节，低水位阈值为 2048 字节。通知采用位图形式，主要表达“可以继续推进”的状态，而不是对每个字节或每个请求提供独立完成确认。
-
-![机制图 09 Console TX：基于低水位通知的非阻塞背压](figures/fig09_console_tx.png){ width=96% }
-
-Console TX 与 AsyncCall 各司其职：前者通过 `UART_AGAIN`/`CONSOLE_AGAIN`、`CAP_N` 低水位通知和 vfsd 等待者解决慢速串口输出背压（数据仍走同步 IPC Grant），后者提供面向存储与文件 I/O 的通用异步请求槽位与完成收割机制。
+![机制图 09 Console 异步解耦：分层通知与低水位背压](figures/fig09_console_tx.png){ width=96% }
 
 ## 2.5 服务生命周期与故障恢复
 
@@ -469,19 +463,20 @@ vfsd 与文件系统后端不同，它维护的是整个用户态文件操作环
 
 对于系统中尚未显式授权的设备资源，默认不允许普通用户进程直接访问。服务需要通过初始能力配置和内核提供的受控接口获得相应权限。
 
-### 2.6.2 MMIO 与 PMEM 资源管理
+### 2.6.2 逻辑 MMIO 与纯固定物理内存（PMEM）管理
 
-设备服务需要访问设备寄存器时，系统通过受控的 devmap 机制管理 MMIO 映射。内核依据相应的设备白名单和资源授权规则，限制进程能够映射的设备区域。
+设备服务需要访问设备寄存器时，系统彻底取消原始物理地址映射，改由逻辑 `(dev_id, region)` 映射原语 `dev_map` / `dev_unmap`、纯逻辑描述符 `devinfo`（16 B，零物理地址）与总线控制原语 `dev_ctl` 统一管理。内核结合每进程特权描述符 `p->priv.dev_mask` 与双架构 HAL `hal_dev_region()` 校验设备所有权并映射至高位窗口 `[DEV_MMIO_BASE, DEV_MMIO_TOP)`；LoongArch64 在启动期由 `la_pci_init()` 分配页对齐且互不重叠的 PCI BAR，仅向属主驱动以只读权限（`VM_DEV_RO_PERM`）暴露所属 Function 的单页 ECAM 配置空间。
 
-DMA 操作则需要内存缓冲区满足设备访问要求。系统通过 PMEM 相关机制管理固定的、允许用于 DMA 的内存页，并维护进程与映射资源之间的关系。当前实现对相关 PMEM 资源设置容量限制，并维护资源所有者和映射记录。进程退出或相关映射释放时，内核需要根据设备当前状态处理这些资源，避免在设备仍可能访问内存时立即释放底层页面。
+DMA 操作所需的物理缓冲由纯固定物理内存子系统 `pmem.c` 管理（独立受 `SYSCALL_MASK_PMEM` 门控、零设备耦合、零延迟隔离池）：为受授权进程分配清零且钉住的 4 KiB 物理 RAM 页（映射至 `[DEV_DMA_BASE, DEV_DMA_TOP)`，每进程上限 64 页 / 256 KiB），并返回剥离直接映射掩码后的逐页纯总线地址供驱动构造 Scatter-Gather 链。
 
-### 2.6.3 DMA Quiesce 与设备退出清理
+### 2.6.3 按设备硬件 DMA 静默与故障硬件熔断
 
-服务退出时，DMA 相关资源的安全回收需要先考虑设备是否仍可能访问相应内存。当前系统在 PMEM 释放路径中加入有界隔离和记录机制。对于仍存在映射或设备访问风险的页面，相关释放流程会根据状态采取隔离处理，避免直接将仍可能被设备访问的页面重新交给普通内存分配路径。
+进程退出或中止（`kexit()` / `kproc_abort()`）释放任何进程物理内存（`pmem_cleanup` 与 `releaseproc_mem`）前，设备层 `devmap_exit_cleanup(p)` 严格先对进程持有的每个 `dev_id` 调用 `hal_dev_quiesce_dma(dev_id)` 确认硬件 DMA 停机，再卸载 `devmaps[]` 并立即归还 `pmem` 物理页与用户页表：
 
-不同架构下的设备停止处理也存在差异。RISC-V 路径使用 VirtIO 设备状态处理相关退出流程；LoongArch 路径则通过相应 PCI 设备配置访问清除设备总线主控权限，并进行回读检查。
+- **RISC-V64**：校验 VirtIO magic，向设备状态寄存器写 `0` 并栅栏回读确认复位；
+- **LoongArch64**：依托 `la_pci_init()` 缓存的唯一 VirtIO-blk PCI Function 以 O(1) 清除 `PCI_COMMAND` 的 Bus Master 位（bit 2）并栅栏回读确认。
 
-在无 IOMMU 硬件保护的平台上，这套“最小授权 + 停机回读确认 + 失败页隔离”的组合机制有效守住了驱动崩溃后的内核内存安全底线；至于在途未完成磁盘请求的数据落盘与一致性，则交由上层文件系统恢复流程处理。
+若某个 `dev_id` 的硬件静默确认失败（`< 0`），`priv_release_locked(p, failed_devs)` 在释放 `p->priv` 时将该 `(1U << dev_id)` 位永久保留在 `claimed_devs` 中，直接在设备授权层熔断故障硬件（拒绝后续任何进程重申领该设备）。在无 IOMMU 平台上，这套“零物理地址暴露 + 独占授权 + 退出前停机回读确认 + 失败硬件熔断”机制守住了驱动崩溃后的内核内存安全底线；至于在途未完成磁盘请求的数据落盘与一致性，则交由上层文件系统 WAL / `fsck` 恢复流程处理。
 
 ### 2.6.4 RISC-V64 与 LoongArch64 适配
 
@@ -527,13 +522,13 @@ Console TX 则采用独立的 AGAIN 与低水位通知机制，说明不同类�
 
 1. **命名 Capability**：进程局部名称查找表，权限仍完全由内核能力表与权限位控制。
 2. **Tier 拓扑约束**：作用于分层服务间的同步阻塞 IPC，异步事件由独立非阻塞通知路径承载。
-3. **AsyncCall 配额**：采用静态槽池与每进程上限显式施压背压，防止在途请求无限膨胀。
+3. **AsyncCall 配额**：采用动态 4 KiB 分块 `kpool` + 静态 `chunk 0` OOM 保底槽与每进程 20 槽上限显式施加背压，防止在途请求无限膨胀。
 4. **Memory Grant**：内核受控跨地址空间复制，强调隔离边界而非跨进程持久共享内存。
 5. **内部异步 I/O**：作用于 vfsd、文件系统后端与 bcache 之间，对外保持原有同步 POSIX 文件接口。
 6. **Console TX 流控**：针对慢速串口输出的低水位通知背压机制，与通用 `AsyncCall` 职责分离。
 7. **vfsd 分级恢复**：重启后自动重建根卷与基础文件访问，旧 FD、管道、cwd 与非根挂载按设计失效。
 8. **三类文件系统自愈**：xv6fs 依托 WAL 与孤儿回收，ext2/FAT32 依托脏位检测与 `fsck` 修复，各自贴合原生格式。
-9. **无 IOMMU 设备保护**：依靠单设备独占授权、硬件 DMA 停机回读与失败页隔离防范驱动退出后的野 DMA 踩踏，在途写盘的数据落盘由上层文件系统一致性机制保障。
+9. **无 IOMMU 设备保护**：依靠零物理地址暴露的逻辑设备独占授权、退出前按设备硬件 DMA 停机回读确认与失败硬件 `claimed_devs` 永久熔断守住驱动退出后的内存安全底线，在途写盘的数据落盘由上层文件系统一致性机制保障。
 
 # 三、测试与应用
 
@@ -613,64 +608,109 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 ### 3.5.1 基准测试条件与口径
 
-[`docs/benchmark.md`](../benchmark.md) 记录了重构前宏内核基线（`c4efc2f`）与微内核版本（2026-12-22 基准报告，提交 `7f7be24`）在相同宿主机上的端到端性能对比。
+[`docs/benchmark.md`](../benchmark.md) 记录了重构前宏内核基线（`c4efc2f`）与当前 9 服务纯机制微内核（`d1df3cb`，2026-12-27 实测）在相同宿主机上的端到端性能对比。
 
-测试环境为 Intel Core i7-13700HX（Linux）、QEMU 11.1.3 与 `-smp 3`。RV64 使用 128 MiB 内存与 VirtIO-MMIO v2，LA64 使用 1 GiB 内存与 VirtIO-PCI Modern；每项文件系统测试均在独立临时磁盘镜像上运行。
+测试环境为 Intel Core i7-13700HX（24 线程，Linux）、QEMU 11.1.4（基线为同宿主机 QEMU 11.1.3）与 `-smp 3`。RV64 使用 128 MiB 内存与 VirtIO-MMIO v2，LA64 使用 1 GiB 内存与 VirtIO-PCI Modern；每项测试均在独立临时磁盘镜像上顺序独占运行，冷启动与 `vfsbench` 取 3 轮采样中位数，`usertests -q`、`ipctest`、`svcrecovertest` 取 2 轮采样中位数。
 
 文件读写基准由 `vfsbench` 执行：以 512 B 为基本单元完成顺序写入、关闭、删除与独立读取阶段，表中主机 wall-clock 时间对应单次 `vfsbench` 命令的读写综合总耗时。
 
 ### 3.5.2 文件读写与系统级性能对比
 
-在 xv6fs、ext2 与 FAT32 三种文件系统上，微内核版本较重构前宏内核基线均实现显著提速：
+在 xv6fs、ext2 与 FAT32 三种文件系统上，微内核（`d1df3cb`）较重构前宏内核基线（`c4efc2f`）实现 **2.7×–6.1×** 提速：
 
 ![性能图 P01 vfsbench 双架构命令总耗时](figures/chart01_vfsbench.png){ width=96% }
 
-| 文件系统与工作负载 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核版本 | 加速比 |
+| 文件系统与工作负载 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 加速比 |
 |---|---|---:|---:|---:|
-| xv6fs，3×128 KiB | RV64 | 7.04 s | 1.62 s | 4.3× |
-| xv6fs，3×128 KiB | LA64 | 2.22 s | 0.95 s | 2.3× |
-| ext2，3×256 KiB | RV64 | 10.11 s | 2.38 s | 4.2× |
-| ext2，3×256 KiB | LA64 | 3.11 s | 1.37 s | 2.3× |
-| FAT32，3×256 KiB | RV64 | 14.23 s | 2.61 s | 5.5× |
-| FAT32，3×256 KiB | LA64 | 4.38 s | 1.56 s | 2.8× |
+| xv6fs，3×128 KiB | RV64 | 7.04 s | **1.49 s** (`9t / 2t`) | **4.7×** |
+| xv6fs，3×128 KiB | LA64 | 2.22 s | **0.83 s** (`5t / 1t`) | **2.7×** |
+| ext2，3×256 KiB | RV64 | 10.11 s | **2.06 s** (`11t / 5t`) | **4.9×** |
+| ext2，3×256 KiB | LA64 | 3.11 s | **1.17 s** (`6t / 4t`) | **2.7×** |
+| FAT32，3×256 KiB | RV64 | 14.23 s | **2.34 s** (`13t / 5t`) | **6.1×** |
+| FAT32，3×256 KiB | LA64 | 4.38 s | **1.32 s** (`8t / 3t`) | **3.3×** |
 
-在系统级综合回归 `usertests -q` 与冷启动至 shell 耗时上，双架构同样取得明显领先：
+在系统级综合回归 `usertests -q` 与冷启动至 shell 耗时上，双架构同样取得显著领先：
 
 ![性能图 P02 usertests -q 双架构总耗时](figures/chart02_usertests.png){ width=90% }
 
-| 测试项目 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核版本 | 加速比 |
+| 测试项目 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 加速比 |
 |---|---|---:|---:|---:|
-| usertests -q | RV64 | 55.22 s | 10.30 s | 5.4× |
-| usertests -q | LA64 | 35.51 s | 9.12 s | 3.9× |
-| 冷启动至 shell | RV64 | 0.36 s | 0.18 s | 2.0× |
-| 冷启动至 shell | LA64 | 0.24 s | 0.16 s | 1.5× |
+| usertests -q | RV64 | 55.22 s | **8.83 s** | **6.3×** |
+| usertests -q | LA64 | 35.51 s | **8.92 s** | **4.0×** |
+| 冷启动至 shell | RV64 | 0.36 s | **0.13 s** (`0.127s`) | **2.8×** |
+| 冷启动至 shell | LA64 | 0.24 s | **0.12 s** (`0.119s`) | **2.0×** |
 
 ![性能图 P03 双架构冷启动至 Shell 耗时](figures/chart03_cold_boot.png){ width=90% }
 
-上述端到端提速反映了微内核拆分与 COW、IPC 快速路径、独立 128 块 `bcache` 及 16 KiB 批量 I/O 等多项工程优化的综合效果。另外，guest 侧 `uptime()` 计时粒度为 100 ms，适合粗粒度辅助参考，精确对比以宿主机 wall-clock 耗时为准。
+上述端到端提速反映了微内核拆分与双架构 COW、硬件 ASID、惰性 I-cache、L0 页表批处理、IPC 本地核直移交、O(1) 哈希 `bcache`、16 KiB 批量 I/O 及 `AsyncCall` 并发写流水线等系统级工程优化的综合效果。在微内核专项验证中，`ipctest`（19 项）耗时 RV64 7.94 s / LA64 7.62 s，`svcrecovertest`（全 8 可重启服务 + 4 波次 6 服务雪崩）耗时 RV64 35.48 s / LA64 34.80 s，`fscktest` 耗时 RV64 2.20 s / LA64 1.49 s，`/ipcdemo` 5 项实机机制实验全通过（6 笔 `timerd` 慢请求串行 6 ticks → `AsyncCall` 并发 1 tick）。
 
-### 3.5.3 内核静态规模变化
+### 3.5.3 微内核深度微基准、服务恢复 MTTR 与多核扩展性
 
-随着文件系统、VFS、块缓存与外设驱动整体迁出内核，特权态核心代码规模明显精简：
+除端到端 `vfsbench` 与 `usertests -q` 对比外，项目通过用户态五维基准工具 [`src/user/tests/microbench.c`](../../src/user/tests/microbench.c)（零内核改动，3 轮独立镜像采样中位数）进一步量化核心 IPC 原语延迟、Memory Grant 带宽、`AsyncCall` 流水线扩展、全服务故障恢复时间（MTTR）、多维存储/进程开销及 1–4 核 SMP 扩展性，并在同宿主机 `c4efc2f` 宏内核上以相同参数完成 POSIX 横评。
+
+**（1）核心 IPC 原语、Memory Grant 带宽与 `AsyncCall` 并发深度**
+
+![性能图 P06 微内核核心 IPC 吞吐基准](figures/chart06_ipc_microbench.png){ width=96% }
+
+| 核心原语指标 | RV64 微内核 | LA64 微内核 | 对比与说明 |
+|---|---:|---:|---|
+| 空陷入 `getpid()` | **7.20 µs** (`138.9K/s`) | **4.60 µs** (`217.2K/s`) | 宏内核 `14.86 / 7.76 µs`（**2.07× / 1.68×**） |
+| 非阻塞 `ipc_notify` | **9.66 µs** (`103.5K/s`) | **5.73 µs** (`174.4K/s`) | 64 位 `CAP_N` 位掩码合并唤醒 |
+| 同步直连 IPC RTT (`136 B`) | **39.86 µs** (`25.1K/s`) | **24.23 µs** (`41.3K/s`) | 较用户态 VFS Pipe 快 **6.0× / 5.4×** |
+| POSIX `pipe` RTT (`136 B`) | **239.41 µs** (`4.2K/s`) | **131.83 µs** (`7.6K/s`) | 较宏内核管道（`807.7 / 213.9 µs`）快 **3.37× / 1.62×** |
+| Memory Grant `64 KiB` 拷贝 | **660.3 MiB/s** (`94.7 µs`) | **1,075.2 MiB/s** (`58.1 µs`) | `64 B → 16 KiB` 延迟仅增 `+8.8 / +5.9 µs` |
+| `AsyncCall` 并发 `D=1 → D=16` | **12.2K → 34.5K ops/s** (**2.81×**) | **24.6K → 69.1K ops/s** (**2.80×**) | `D=16` 超同期同步直连 IPC **1.37× / 1.67×** |
+
+**（2）9 服务单点故障与 6 服务并发雪崩端到端恢复时间（MTTR）**
+
+![性能图 P07 9 服务单点与 6 服务雪崩 MTTR](figures/chart07_service_mttr.png){ width=96% }
+
+从 `kill(old_pid)` 起至 `init` 冷装配新实例且首笔业务请求（`TIMER_OP_PING`、控制台 TX、块驱动实盘写读或文件系统探测文件校验读）成功返回：`consoled`（**3.35 / 1.88 ms**）、`timerd`（**4.02 / 2.95 ms**，0-tick 自愈）与 `uartd`（**4.17 / 2.52 ms**）全部在 **0 tick（< 5 ms）** 内完成端到端自愈；含硬件 DMA 静默与 VirtQueue 重建的 `virtio_diskd` 仅需 **10.21 / 6.97 ms**；`xv6fsd`（**16.93 / 8.89 ms**）、`vfsd`（**23.82 / 12.37 ms**）、`ext2d`（**57.03 / 32.50 ms**）与 `fat32d`（**170.31 / 106.87 ms**）均自动恢复可用。6 服务同时雪崩恢复总耗时 **213.46 ms（RV64）/ 126.75 ms（LA64）**，低于 6 服务串行之和（262.0 / 159.6 ms），体现分层并行拉起优势。
+
+**（3）多维存储块大小梯度、元数据 `dcache` 与进程/虚存生命周期**
+
+![性能图 P08 块大小吞吐爬坡与宏微内核加速比](figures/chart08_fs_blocksize_proc.png){ width=96% }
+
+| 关键工作负载 | RV64 宏 → 微内核（加速比） | LA64 宏 → 微内核（加速比） | 机制归因 |
+|---|---|---|---|
+| 空进程 `fork + exit` | `1.39 → 0.46 ms`（**3.04×**） | `0.69 → 0.29 ms`（**2.42×**） | 用户态 `procd` + `FROZEN` 装配 + ASID |
+| **4 MiB 堆 COW `fork`** | `20.76 → 0.56 ms`（**36.85×**） | `14.01 → 0.38 ms`（**37.01×**） | 原子引用计数 COW，避免 1024 页全拷贝 |
+| `fork + exec` 启动 | `5.69 → 3.80 ms`（**1.50×**） | `3.08 → 2.38 ms`（**1.29×**） | 用户态流式 ELF64 装载 + 惰性 I-cache |
+| **16 KiB 写 (`xv6` / `ext2` / `FAT32`)** | **5.78 / 8.55 / 3.65 MiB/s**（**27× / 57× / 41×**） | **9.99 / 15.17 / 6.05 MiB/s**（**15× / 31× / 21×**） | 16 KiB 批量窗口分摊 IPC + 哈希 `bcache` 异步写 |
+| 三级路径 `stat()` 热路径 | `237 → 8,037/s`（**34.0×**） | `653 → 12,903/s`（**19.8×**） | `vfsd` 树形 `dcache` 命中免后端逐级查盘 |
+| 3-FS 并发混合读写 | `0.25 → 6.19 MiB/s`（**24.8×**） | `0.34 → 11.80 MiB/s`（**34.8×**） | 较串行再提速 `1.25×`；宏内核 LA64 并发退化 |
+
+> 需要客观指出：在 LA64 `512 B` 热缓存小块读场景下，跨进程 IPC 固定开销使微内核与宏内核基本持平（`0.93×–1.06×`）；块大小提升至 `4 KiB / 16 KiB` 后，IPC 次数按 `8×–32×` 分摊，微内核读吞吐随即领先 **1.8×–5.3×**、写吞吐领先 **14.6×–57.0×**。
+
+**（4）SMP 多核可扩展性（`CPUS = 1, 2, 3, 4`）**
+
+![性能图 P09 SMP 多核可扩展性评估](figures/chart09_smp_scaling.png){ width=96% }
+
+在 4 组并发直连 IPC（20,000 次 RTT）负载上，随核心数从 1 核增至 4 核，LA64 聚合吞吐由 `39.5K` 线性攀升至 **`124.4K ops/s`（3.15×）**，RV64 由 `24.4K` 攀升至 **`57.2K ops/s`（2.34×）**；3 文件系统并发混合读写在 2–3 核达到单一 `virtio_diskd` VirtQueue 上限（RV64 `6.30 MiB/s` / `1.20×`，LA64 `11.03 MiB/s` / `1.37×`）并保持平稳，无全局锁竞争坍塌。
+
+### 3.5.4 内核静态规模对比与 TCB 纯洁度
+
+随着进程管理、定时器、文件系统、VFS、块缓存与外设驱动整体迁出内核，核心代码由业务耦合彻底收敛为纯机制 TCB：
 
 ![性能图 P04 内核 C/ASM 源码规模对比](figures/chart04_kernel_loc.png){ width=90% }
 
-| 指标 | 宏内核基线 (`c4efc2f`) | 微内核版本 | 变化 |
+| 指标 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 变化 |
 |---|---:|---:|---:|
-| Kernel C/ASM 文件数 | 45 | 37 | 减少 8 个 |
-| Kernel C/ASM LOC | 10,884 | 8,311 | −23.6% |
-| RV64 Kernel .text | 52.0 KiB | 44.0 KiB | −15.4% |
-| LA64 Kernel .text | 80.0 KiB | 68.0 KiB | −15.0% |
+| Kernel C/ASM 文件数 | 45 | **37** | **减少 8 个** |
+| Kernel C/ASM LOC | 10,884 | **10,090** | **−7.3%** |
+| RV64 Kernel `.text` | 52.0 KiB | **52.0 KiB** | **0.0%（持平）** |
+| LA64 Kernel `.text` | 80.0 KiB | **80.0 KiB** | **0.0%（持平）** |
+| 内核 ELF 禁用符号门禁 | 全部业务在内核 | **9/9 清零（0 违规）** | **业务彻底迁出** |
 
 ![性能图 P05 内核 .text 代码段大小对比](figures/chart05_kernel_text.png){ width=90% }
 
-内核源码减少 23.6%、双架构 `.text` 代码段缩减约 15%，体现了特权态可信计算基（TCB）的显著收窄（由于 `.rodata` 内嵌只读 `/boot/*` 启动镜像，整体 ELF 文件体积高于基线）。
+微内核以更少的实现文件、−7.3% 的源码行数和与宏内核持平的 `.text` 体积承载了完整的纯 IPC、`AsyncCall`、动态 4 KiB 分块 `kpool`、每进程 `mm_lock`、硬件 ASID、`FROZEN` 预启动装配、64 位 `proc_priv`、逻辑 `dev_map`/`dev_ctl`/`la_pci_init` 与单目标 `timer_ctl` 机制；与此同时，全部 9/9 类业务禁用符号在双架构内核 ELF 中彻底清零（RV64 341 定义符号 / LA64 347 定义符号均 0 违规）。
 
-### 3.5.4 测量口径说明
+### 3.5.5 测量口径说明
 
-- **阶段快照与综合归因**：上述基准数据采自 2026-12-22 阶段基准报告（`c4efc2f` vs `7f7be24`），反映微内核重构叠加 COW、独立块缓存与 16 KiB 批量 I/O 的端到端整体收益；此后合入的 `AsyncCall`、`mm_lock` 等异步化改动尚未并入该组数据。
+- **多轮实测与综合归因**：微内核数据于 2026-12-27 在主线提交 `d1df3cb` 上多轮顺序独占实测取中位数，反映微内核重构叠加 COW、ASID、哈希 `bcache`、16 KiB 批量 I/O 与 `AsyncCall` 流水线优化的端到端整体表现。
 - **跨架构差异**：RV64（128 MiB + VirtIO-MMIO）与 LA64（1 GiB + VirtIO-PCI）沿用各自默认平台配置，对比聚焦同架构下宏/微内核的演进收益。
-- **静态体量与计时粒度**：内核 LOC 与 `.text` 衡量的是特权态 TCB 代码精简度（内嵌只读 `initramfs` 会增加总 ELF 文件体积）；guest `uptime()` tick 精度为 100 ms，短耗时对比以宿主机 wall-clock 为准。
+- **静态体量与计时粒度**：内核 LOC 与 `.text` 口径与 `web/server/kernel-metrics.ts` 保持严格一致（内核 `.rodata` 内嵌含 9 服务 `services.cpio` 的根进程 `init` 镜像）；guest `uptime()` tick 精度为 100 ms，精确耗时以宿主机 wall-clock 为准。
 
 ## 3.6 典型应用与系统演示
 
@@ -692,7 +732,11 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 ## 3.7 测试结果总结
 
-测试结果按照目标架构、功能类别和故障场景组织，分别说明核心机制、用户态服务、服务恢复及性能评估的验证方法。测试结论应关联具体源码版本、测试入口、运行环境和日志证据，并区分功能测试、架构兼容性验证与性能测量，避免将测试覆盖范围和性能结论混为一谈。
+在主线提交 `d1df3cb`（2026-12-27，QEMU 11.1.4，`-smp 3`）上，项目已完整通过以下双架构端到端验收：
+
+- **静态门禁（`python3 .github/scripts/check_repo.py`）**：Markdown 相对链接、共享 ABI 平台无关性、内核 IPC 纯洁性及双架构内核 ELF **9/9 类禁用符号**（RV64 341 / LA64 347 定义符号 0 违规）全部通过；
+- **全量并发功能与恢复回归（`make verify-all`）**：RISC-V 64 与 LoongArch64 共 **28/28 项套件全部 PASS**（总壁钟耗时 133.8 s，6 路并发加速 5.24×），完整覆盖 `usertests -q`、公共 VFS、ext2/FAT32/xv6fs、SMP 并发、挂载生命周期与风暴、`microkernel`（19 项 `ipctest` + 全 8 服务崩溃自愈与 4 波次 6 服务雪崩）、`fsck` 与 WAL `crash`；
+- **量化性能复测与五维微基准**：双架构三类文件系统 `vfsbench` 与 `usertests -q` 较宏内核基线 `c4efc2f` 提速 **2.7×–6.3×**（冷启动 **2.0×–2.8×**）；`microbench` 五维实测进一步验证同步直连 IPC **24.2 / 39.9 µs**、Memory Grant 峰值 **1,075 / 660 MiB/s**、`AsyncCall` 流水线 **2.8×** 吞吐爬坡、核心三服务 **1.9–4.2 ms（0 tick）** 自愈、6 服务并发雪崩 **126.8 / 213.5 ms** 恢复、4 MiB COW `fork` **37×**、16 KiB 批量写 **14.6×–57.0×** 及 4 核 IPC **3.15×（LA64）/ 2.34×（RV64）** 多核扩展，`/ipcdemo` 五项实机实验双架构 `SUMMARY mode=all ok=1`。
 
 # 四、总结与展望
 
@@ -726,9 +770,9 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 结合当前系统定位，实现中保留了以下工程权衡：
 
 - **通信与复制开销**：跨进程 IPC 与受控 Memory Grant 复制引入了额外的上下文切换和数据拷贝成本；
-- **静态异步配额**：`AsyncCall` 采用固定静态请求池与每进程配额（超额返回 `EIPC_BUSY`），并发上限受静态配置约束；
+- **异步请求配额**：`AsyncCall` 采用 4 KiB 分块动态 `kpool`（含静态 `chunk 0` OOM 保底槽）与每进程 20 槽上限（超额返回 `EIPC_BUSY`），在保证系统服务 OOM 进展的同时施压背压；
 - **状态恢复边界**：`vfsd` 自身重启后优先恢复根卷可用性，旧进程内存态的 FD、管道、`cwd` 与非根挂载按设计失效（非根卷需重新 `mount`）；
-- **无 IOMMU 硬件隔离**：当前面向无 IOMMU 平台，通过设备独占授权、退出前 DMA 停机回读与失败隔离页防范野 DMA 踩踏，尚未引入硬件级 IOMMU 隔离。
+- **无 IOMMU 硬件隔离**：当前面向无 IOMMU 平台，通过逻辑设备独占授权、退出前按设备 DMA 停机回读确认与失败硬件 `claimed_devs` 永久熔断防范野 DMA 踩踏，尚未引入硬件级 IOMMU 隔离。
 
 ## 4.4 后续改进方向
 
@@ -744,21 +788,18 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 | 模块 | 主要职责 |
 |---|---|
-| IPC | Endpoint、同步请求、通知、异步请求和请求生命周期 |
-| Capability | 进程能力表、权限检查、能力授予和命名查找 |
-| MM | 地址空间管理、页表、COW、缺页和跨进程复制 |
-| init | 系统服务启动、依赖管理和服务监督 |
-| vfsd | 统一文件操作入口与 VFS 状态管理 |
-| vfs_async | VFS 内部异步请求管理 |
-| xv6fsd | xv6fs 文件系统服务 |
-| ext2d | ext2 文件系统服务 |
-| fat32d | FAT32 文件系统服务 |
-| bcache | 文件系统缓存和异步 I/O 流水线 |
-| fs_server | 文件系统请求处理与并发协调 |
-| virtio_diskd | VirtIO 块设备服务 |
-| consoled | 控制台服务 |
-| uartd | 串口设备服务 |
-| PMEM/devmap | DMA 内存及设备映射资源管理 |
+| IPC / `kpool` | Endpoint、同步请求、通知、`AsyncCall`、4 KiB 页分块动态池与静态 OOM 保底 |
+| Capability | 进程能力表、权限检查、能力授予、`FROZEN` 预启动注入和命名查找 |
+| MM / `proc_priv` | 地址空间管理、页表、COW、ASID、跨进程 `mm_lock` 复制与 64 位系统调用/设备/IRQ 门控 |
+| `init` / `init_loader` | 单根监管进程、内置 9 服务 `services.cpio` 冷装载、事件驱动监控、退避熔断与只读服务目录 |
+| `procd` | POSIX 用户进程树、`fork`/`proc_fork_cfg`、`wait`/`wait_nohang`、`kill`、`proclist` 与流式 ELF64 装载 |
+| `timerd` | 叶子层用户态定时器多路复用服务（独占 `SYS_timer_ctl` + 动态最小堆） |
+| `vfsd` / `vfs_async` | 统一文件操作入口、动态页池化 FD/管道、树形 `dcache`、`ETXTBSY` 与统一异步挂载恢复 |
+| `xv6fsd` / `ext2d` / `fat32d` | 三类独立文件系统后端，分别实现 WAL 恢复或脏位自愈与离线 `fsck` |
+| `bcache` / `fs_server` | O(1) 哈希块缓存、异步写流水线、冷读去重与基于 `IPC_RECV_EVENTS_ONLY` 的写屏障协调 |
+| `virtio_diskd` | 架构无关无缓存 VirtIO 块驱动与 64 位切片 `BLK_SLICE_BADGE` 分区隔离 |
+| `consoled` / `uartd` | 零特权终端行规程与独占 16550A 串口中断驱动 |
+| `devmap` / `pmem` | 逻辑 `(dev_id, region)` MMIO 映射、`dev_ctl`、固定 DMA 物理页与退出硬件静默熔断 |
 
 # 附录 B：Capability 权限表
 
@@ -785,35 +826,32 @@ FREE → PREPARING → QUEUED / IN_SERVICE → COMPLETING → COMPLETED → FREE
 
 | 模块 | 主要源码位置 |
 |---|---|
-| 系统调用定义 | `src/kernel/include/syscall.h` |
-| IPC 与 Endpoint | `src/kernel/ipc/ipc.c`、`src/kernel/include/ipc.h` |
-| Capability | `src/kernel/ipc/ipc.c` |
-| 进程管理 | `src/kernel/core/proc.c`、`src/kernel/include/proc.h` |
-| 地址空间与跨进程复制 | `src/kernel/mm/uvm.c` |
-| 设备映射 | `src/kernel/dev/devmap.c` |
+| 系统调用定义 | `src/kernel/include/syscall.h`（1..45） |
+| IPC 与动态池 | `src/kernel/ipc/ipc.c`、`src/kernel/include/ipc.h`、`src/kernel/mm/kpool.c` |
+| 进程管理与特权 | `src/kernel/core/proc.c`、`src/kernel/include/proc.h`、`src/kernel/core/timer.c` |
+| 地址空间与跨进程复制 | `src/kernel/mm/uvm.c`、`src/kernel/mm/kalloc.c` |
+| 逻辑设备映射与控制 | `src/kernel/dev/devmap.c`、`src/kernel/dev/irq.c`、`src/kernel/include/devdrv.h` |
 | PMEM 管理 | `src/kernel/mm/pmem.c` |
-| init 服务管理 | `src/user/srv/init.c` |
-| VFS 服务 | `src/user/srv/vfsd.c` |
-| VFS 异步请求 | `src/user/srv/vfs_async.c` |
-| 文件系统缓存 | `src/user/lib/bcache.c` |
-| 文件系统服务公共处理 | `src/user/srv/fs_server.c` |
-| 控制台服务 | `src/user/srv/consoled.c` |
-| 串口服务 | `src/user/srv/uartd.c` |
+| `init` 监管与冷装载 | `src/user/srv/init.c`、`src/user/srv/init_loader.c` |
+| 用户态进程与定时服务 | `src/user/srv/procd.c`、`src/user/srv/timerd.c` |
+| VFS 与异步恢复 | `src/user/srv/vfsd.c`、`src/user/srv/vfs_async.c`、`src/user/srv/vfs_mount.c` |
+| 文件系统缓存与框架 | `src/user/lib/bcache.c`、`src/user/srv/fs_server.c` |
+| 控制台与串口服务 | `src/user/srv/consoled.c`、`src/user/srv/uartd.c` |
 | 块设备服务 | `src/user/srv/virtio_diskd.c` |
-
-注：以上为主要模块索引，具体函数和行号应在最终提交前依据固定 commit 重新核对。
 
 # 附录 E：测试模块与覆盖范围索引
 
 | 测试模块 | 主要覆盖内容 |
 |---|---|
-| ipctest | IPC、Capability、AsyncCall、请求取消及服务异常处理 |
-| fdtest | 文件描述符、VFS 操作及内部异步请求路径 |
-| bcachetest | bcache 状态、异步 I/O 流水线、读去重、预取和错误传播 |
-| constest | 控制台输入输出、并发写入及 Console TX 流控 |
-| fscktest | 文件系统检查及 FAT32 相关功能 |
-| dvmmaptest | 设备映射相关功能 |
-| pmemtest | PMEM 分配、映射与释放路径 |
+| `ipctest` | 19 项回归：IPC、Capability、FROZEN 装配、动态 `kpool`、`IPC_RECV_EVENTS_ONLY`、`timerd`、`AsyncCall` 及服务异常处理 |
+| `svcrecovertest` | 全部 8 个可重启服务（含 `timerd`）崩溃自愈、骨架构建回滚（`[7b]`）与 4 波次 6 服务雪崩恢复（`[8c]`） |
+| `vfsrecovertest` | 4 轮强杀 `vfsd` 后的根卷重建、非根卷重挂、孤儿回收与旧 FD 诚实失效 |
+| `fdtest` | 文件描述符、VFS 操作、`ETXTBSY` 及内部异步请求路径 |
+| `bcachetest` | O(1) 哈希 `bcache` 状态、异步写流水线、冷读去重、预取和错误传播 |
+| `constest` | 控制台输入输出、并发写入及 Console TX 流控 |
+| `fscktest` | ext2 / FAT32 洁净检查、已挂载拒绝、脏位自愈与崩溃孤儿回收 |
+| `dvmmaptest` / `pmemtest` | 普通用户进程非法调用 `dev_map`/`dev_ctl`/`devinfo`/`pmem_alloc` 权限拒绝与固定页边界 |
+| `ipcdemo` | 5 项实机机制实验：`badge`、`topo`、`grant`、`async` 与直连 IPC vs VFS Pipe 对比 |
 
 本索引用于说明测试程序的功能覆盖范围；具体执行环境、源码版本和运行结果以相应测试记录为准。
 
