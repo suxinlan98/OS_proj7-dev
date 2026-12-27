@@ -1,6 +1,6 @@
-<p align="center">
+<div align="center">
   <img src="docs/assets/logo.svg" alt="胡闹 OS · HN-xv6" width="384" />
-</p>
+</div>
 
 <div align="center">
 
@@ -34,7 +34,7 @@
 
 **HN-xv6** 由 **胡闹 OS** 战队（苏莘岚、林梓森、罗康予，指导教师：李丁丁）基于 MIT `xv6-riscv rev5` 与 2026 北航扩展版基线（`xv6-vfs-hal`）重构而成。项目将进程管理、定时器多路复用、VFS、三套文件系统、块缓存与常规外设驱动完整迁出内核，构建为 **10 个核心用户态进程（`init` + 9 个常驻服务）**；内核彻底收敛为调度、虚存与 COW、能力化纯 IPC、中断路由、单目标时钟截止期与硬件 DMA 静默等基础机制（45 个系统调用由 64 位 `syscall_mask` 统一门控，零向上 IPC 回调），原生支持 **RISC-V 64** 与 **LoongArch64** 双架构以及 **xv6fs**、**ext2**、**FAT32** 三类文件系统。
 
-> **演示与汇报材料**：[答辩PPT](docs/presentation/汇报PPT.pptx) · [系统设计方案](docs/design/design-proposal.pdf) · [Web控制台说明](docs/web-console.md) · 演示视频：*待挂在线链接*
+> **演示与汇报材料**：[答辩PPT](docs/presentation/汇报PPT.pptx) · [系统设计方案](docs/design/design-proposal.pdf) · [Web控制台说明](docs/web-console.md) · 演示视频：[百度网盘在线观看](https://pan.baidu.com/s/11JAclkESvKIOe1PW0Zy5Rw?pwd=3c1j)（提取码 `3c1j`）
 
 | 纯机制内核边界                                       | 用户态隔离与自愈                                         | 双架构回归与性能                                            | 实机 Demo 与 AI                            |
 |:---------------------------------------------:|:------------------------------------------------:|:---------------------------------------------------:|:---------------------------------------:|
