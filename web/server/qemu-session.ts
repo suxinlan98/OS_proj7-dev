@@ -11,6 +11,9 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import {
+  DEFAULT_CPU_COUNT,
+  MAX_CPU_COUNT,
+  MIN_CPU_COUNT,
   type Arch,
   type AvalancheResult,
   type AvalancheServiceDelta,
@@ -170,6 +173,7 @@ interface PendingWaiter {
 export class QemuSession extends EventEmitter {
   private readonly repoRoot: string;
   private arch: Arch = 'riscv';
+  private cpus: number = DEFAULT_CPU_COUNT;
   private sessionId = '';
   private proc: ChildProcess | null = null;
   private tmpFsImg: string | null = null;
@@ -216,6 +220,7 @@ export class QemuSession extends EventEmitter {
     return {
       sessionId: this.sessionId,
       arch: this.arch,
+      cpus: this.cpus,
       ready: this.ready,
       busy: this.busy,
       busyLabel: this.busyLabel,
@@ -237,6 +242,10 @@ export class QemuSession extends EventEmitter {
 
   getArch(): Arch {
     return this.arch;
+  }
+
+  getCpus(): number {
+    return this.cpus;
   }
 
   recordFsckResult(volume: 'ext2' | 'fat32', result: FsckResult): void {
@@ -589,15 +598,29 @@ export class QemuSession extends EventEmitter {
     return next;
   }
 
-  async start(arch: Arch = 'riscv', reason = 'boot'): Promise<SessionSnapshot> {
-    return this.runLifecycle(() => this.startLocked(arch, reason));
+  async start(
+    arch: Arch = 'riscv',
+    reason = 'boot',
+    cpus?: number
+  ): Promise<SessionSnapshot> {
+    return this.runLifecycle(() => this.startLocked(arch, reason, cpus));
   }
 
-  private async startLocked(arch: Arch = 'riscv', reason = 'boot'): Promise<SessionSnapshot> {
+  private async startLocked(
+    arch: Arch = 'riscv',
+    reason = 'boot',
+    cpus?: number
+  ): Promise<SessionSnapshot> {
     await this.stopLocked();
     const myGen = ++this.generation;
     this.arch = arch;
-    this.sessionId = `${arch}-${Date.now().toString(36)}`;
+    if (cpus !== undefined) {
+      if (!Number.isInteger(cpus) || cpus < MIN_CPU_COUNT || cpus > MAX_CPU_COUNT) {
+        throw new Error(`Invalid CPU count: ${cpus} (expected integer ${MIN_CPU_COUNT}..${MAX_CPU_COUNT})`);
+      }
+      this.cpus = cpus;
+    }
+    this.sessionId = `${arch}-${this.cpus}c-${Date.now().toString(36)}`;
     this.parser.reset();
     this.decoder = new StringDecoder('utf8');
     this.rawLog = '';
@@ -613,7 +636,7 @@ export class QemuSession extends EventEmitter {
     this.bootMs = null;
     this.bootedAt = Date.now();
     this.busy = true;
-    this.busyLabel = `启动 ${arch === 'riscv' ? 'RV64' : 'LA64'} QEMU...`;
+    this.busyLabel = `启动 ${arch === 'riscv' ? 'RV64' : 'LA64'} (${this.cpus} 核) QEMU...`;
     this.queue = Promise.resolve();
     this.suppressTerminal = false;
     this.hasDirtyUserStdin = false;
@@ -638,7 +661,7 @@ export class QemuSession extends EventEmitter {
 
     const child = spawn(
       'make',
-      ['-s', `ARCH=${arch}`, 'CPUS=3', `FSIMG=${tmpImg}`, 'qemu-prebuilt'],
+      ['-s', `ARCH=${arch}`, `CPUS=${this.cpus}`, `FSIMG=${tmpImg}`, 'qemu-prebuilt'],
       {
         cwd: srcDir,
         detached: true,

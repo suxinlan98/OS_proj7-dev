@@ -12,20 +12,22 @@ import {
   TOPO_SOURCE_LINK,
   type SourceLink,
 } from '../shared/catalog';
-import type {
-  Arch,
-  BenchResult,
-  InvariantResult,
-  InvariantTestId,
-  IpcLabCaseId,
-  IpcLabCaseResult,
-  KernelMetrics,
-  PulseEvent,
-  SelectableNodeId,
-  ServerWsMessage,
-  ServiceId,
-  SessionSnapshot,
-  VolumeId,
+import {
+  ALLOWED_CPU_COUNTS,
+  DEFAULT_CPU_COUNT,
+  type Arch,
+  type BenchResult,
+  type InvariantResult,
+  type InvariantTestId,
+  type IpcLabCaseId,
+  type IpcLabCaseResult,
+  type KernelMetrics,
+  type PulseEvent,
+  type SelectableNodeId,
+  type ServerWsMessage,
+  type ServiceId,
+  type SessionSnapshot,
+  type VolumeId,
 } from '../shared/protocol';
 import { BenchmarkView } from './components/BenchmarkView';
 import {
@@ -373,6 +375,7 @@ export function App() {
   }, [sourceDrawerOpen, guideOpen, guideStepIdx]);
 
   const arch: Arch = snapshot?.arch ?? 'loongarch';
+  const cpus: number = snapshot?.cpus ?? DEFAULT_CPU_COUNT;
   const profile = ARCH_PROFILES[arch];
   const archElf = kernelMetrics?.elf[arch] ?? null;
   const archViolations = archElf?.symbolGate.violations.length ?? 0;
@@ -387,9 +390,22 @@ export function App() {
     try {
       showToast(
         'info',
-        `正在切换至 ${nextArch === 'riscv' ? 'RISC-V 64' : 'LoongArch64'} 实机 QEMU...`
+        `正在以 ${cpus} 核 SMP 切换至 ${nextArch === 'riscv' ? 'RISC-V 64' : 'LoongArch64'} 实机 QEMU...`
       );
-      await consoleApi.switchArch(nextArch);
+      await consoleApi.switchArch(nextArch, cpus);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSwitchCpus = async (nextCpus: number) => {
+    if (nextCpus === cpus && snapshot?.ready) return;
+    try {
+      showToast(
+        'info',
+        `正在以 ${nextCpus} 核 SMP 重启 ${arch === 'riscv' ? 'RISC-V 64' : 'LoongArch64'} 实机 QEMU...`
+      );
+      await consoleApi.switchCpus(nextCpus);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -853,6 +869,21 @@ export function App() {
               LA64
             </button>
           </div>
+
+          <select
+            className="cpu-select"
+            aria-label="SMP CPU 核数选择"
+            value={cpus}
+            disabled={Boolean(snapshot?.busy)}
+            onChange={(e) => void handleSwitchCpus(Number(e.target.value))}
+            title="选择 QEMU SMP 多核数（1–8 核，受内核 NCPU=8 限制），切换后自动重启当前架构实机"
+          >
+            {ALLOWED_CPU_COUNTS.map((n) => (
+              <option key={n} value={n}>
+                {n} 核
+              </option>
+            ))}
+          </select>
           <div
             className={`tcb-badge ${archElf?.available && archViolations > 0 ? 'has-violation' : ''}`}
             title={topBarTcbTooltip}
@@ -896,13 +927,19 @@ export function App() {
                   <span className="mod-title">分层隔离架构与 IPC 通信图谱</span>
                 </div>
                 <div className="legend-row">
-                  <span className="legend-item">
+                  <span
+                    className="legend-item"
+                    title="箭头表示严格无环依赖 (DAG) 与唯一允许的调用发起方向，EIPC_TOPO 严禁逆向发起；同笔请求的 ipc_reply 与 Grant 数据沿原路回传"
+                  >
                     <span className="legend-swatch" />
-                    同步 IPC (严禁逆向)
+                    RPC 调用方向 (单向发起 · 含应答)
                   </span>
-                  <span className="legend-item">
+                  <span
+                    className="legend-item"
+                    title="纯单向非阻塞异步通知与门铃，无同步阻塞等待"
+                  >
                     <span className="legend-swatch notify" />
-                    CAP_N 异步通知
+                    CAP_N 异步通知 (单向)
                   </span>
                   <span className="legend-item">
                     <span className="legend-swatch selected" />

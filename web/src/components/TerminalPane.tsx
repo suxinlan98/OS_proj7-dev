@@ -570,7 +570,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               title={wsConnected ? (busy ? snapshot?.busyLabel ?? '执行中' : '已连接实机') : '重连中'}
             />
             <span>
-              {profile.shortLabel} · SMP 3 · {bootLabel}
+              {profile.shortLabel} · SMP {snapshot?.cpus ?? 3} · {bootLabel}
             </span>
           </div>
         </div>

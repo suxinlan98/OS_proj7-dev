@@ -40,10 +40,16 @@ export const consoleApi = {
 
   getMetrics: () => apiFetch<{ kernelMetrics: KernelMetrics }>('/api/metrics'),
 
-  switchArch: (arch: Arch) =>
-    apiFetch<{ snapshot: SessionSnapshot }>('/api/session/arch', {
+  switchArch: (arch: Arch, cpus?: number) =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/session/arch', {
       method: 'POST',
-      body: JSON.stringify({ arch }),
+      body: JSON.stringify(cpus !== undefined ? { arch, cpus } : { arch }),
+    }),
+
+  switchCpus: (cpus: number) =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/session/cpus', {
+      method: 'POST',
+      body: JSON.stringify({ cpus }),
     }),
 
   resetSession: () =>

@@ -583,6 +583,26 @@ describe('HTTP API validation and static Range serving', () => {
       { 'Content-Type': 'application/json' }
     );
     expect(badIpcLab.status).toBe(400);
+
+    for (const badCpus of [0, 9, -1, 2.5, '4']) {
+      const res = await rawHttp(
+        port,
+        'POST',
+        '/api/session/cpus',
+        JSON.stringify({ cpus: badCpus }),
+        { 'Content-Type': 'application/json' }
+      );
+      expect(res.status, `bad cpus=${String(badCpus)}`).toBe(400);
+    }
+
+    const badArchCpus = await rawHttp(
+      port,
+      'POST',
+      '/api/session/arch',
+      JSON.stringify({ arch: 'riscv', cpus: 16 }),
+      { 'Content-Type': 'application/json' }
+    );
+    expect(badArchCpus.status).toBe(400);
   });
 
   it('serves static assets with Content-Length, Accept-Ranges, HTTP 206 Range, and HEAD support', async () => {
@@ -628,8 +648,10 @@ describe('HTTP API validation and static Range serving', () => {
     const stateRes = await rawHttp(port, 'GET', '/api/state');
     expect(stateRes.status).toBe(200);
     const statePayload = JSON.parse(stateRes.body.toString('utf8')) as {
+      snapshot: { cpus: number };
       kernelMetrics: KernelMetrics;
     };
+    expect(statePayload.snapshot.cpus).toBe(3);
     expect(statePayload.kernelMetrics.source.lines).toBe(
       metricsPayload.kernelMetrics.source.lines
     );

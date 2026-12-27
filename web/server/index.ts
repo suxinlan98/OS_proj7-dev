@@ -11,17 +11,20 @@ import {
   BENCHMARK_BASELINES,
   INVARIANT_TESTS,
 } from '../shared/catalog.js';
-import type {
-  Arch,
-  BenchResult,
-  ClientWsMessage,
-  InvariantResult,
-  InvariantTestId,
-  IpcLabCaseId,
-  IpcLabCaseResult,
-  ServerWsMessage,
-  ServiceId,
-  VolumeId,
+import {
+  DEFAULT_CPU_COUNT,
+  MAX_CPU_COUNT,
+  MIN_CPU_COUNT,
+  type Arch,
+  type BenchResult,
+  type ClientWsMessage,
+  type InvariantResult,
+  type InvariantTestId,
+  type IpcLabCaseId,
+  type IpcLabCaseResult,
+  type ServerWsMessage,
+  type ServiceId,
+  type VolumeId,
 } from '../shared/protocol.js';
 import { FsBridge } from './fs-bridge.js';
 import { readKernelMetrics } from './kernel-metrics.js';
@@ -187,6 +190,7 @@ export function createConsoleServer(opts?: {
   repoRoot?: string;
   webRoot?: string;
   initialArch?: Arch;
+  initialCpus?: number;
   autoBoot?: boolean;
 }) {
   const resolved = resolvePaths();
@@ -396,17 +400,42 @@ export function createConsoleServer(opts?: {
         }
 
         if (method === 'POST' && pathname === '/api/session/arch') {
-          const body = await readJsonBody<{ arch?: Arch }>(req);
+          const body = await readJsonBody<{ arch?: Arch; cpus?: number }>(req);
           if (body.arch !== 'riscv' && body.arch !== 'loongarch') {
             return sendJson(res, 400, { error: 'arch must be riscv or loongarch' });
           }
-          const snapshot = await session.start(body.arch, 'switch_arch');
+          if (
+            body.cpus !== undefined &&
+            (!Number.isInteger(body.cpus) || body.cpus < MIN_CPU_COUNT || body.cpus > MAX_CPU_COUNT)
+          ) {
+            return sendJson(res, 400, {
+              error: `cpus must be an integer between ${MIN_CPU_COUNT} and ${MAX_CPU_COUNT}`,
+            });
+          }
+          const snapshot = await session.start(body.arch, 'switch_arch', body.cpus);
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
+        }
+
+        if (method === 'POST' && pathname === '/api/session/cpus') {
+          const body = await readJsonBody<{ cpus?: number }>(req);
+          if (
+            typeof body.cpus !== 'number' ||
+            !Number.isInteger(body.cpus) ||
+            body.cpus < MIN_CPU_COUNT ||
+            body.cpus > MAX_CPU_COUNT
+          ) {
+            return sendJson(res, 400, {
+              error: `cpus must be an integer between ${MIN_CPU_COUNT} and ${MAX_CPU_COUNT}`,
+            });
+          }
+          const snapshot = await session.start(session.getArch(), 'switch_cpus', body.cpus);
           const kernelMetrics = broadcastMetrics();
           return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
         if (method === 'POST' && pathname === '/api/session/reset') {
-          const snapshot = await session.start(session.getArch(), 'reset');
+          const snapshot = await session.start(session.getArch(), 'reset', session.getCpus());
           const kernelMetrics = broadcastMetrics();
           return sendJson(res, 200, { snapshot, kernelMetrics });
         }
@@ -686,7 +715,11 @@ export function createConsoleServer(opts?: {
 
   const boot = async () => {
     if (opts?.autoBoot !== false) {
-      const snap = await session.start(opts?.initialArch ?? 'loongarch', 'initial_boot');
+      const snap = await session.start(
+        opts?.initialArch ?? 'loongarch',
+        'initial_boot',
+        opts?.initialCpus ?? DEFAULT_CPU_COUNT
+      );
       broadcastMetrics();
       return snap;
     }
@@ -706,8 +739,13 @@ if (isMain) {
   const host = process.env.HOST ?? '127.0.0.1';
   const initialArch: Arch =
     process.env.ARCH === 'riscv' ? 'riscv' : 'loongarch';
+  const envCpus = Number(process.env.CPUS ?? DEFAULT_CPU_COUNT);
+  const initialCpus =
+    Number.isInteger(envCpus) && envCpus >= MIN_CPU_COUNT && envCpus <= MAX_CPU_COUNT
+      ? envCpus
+      : DEFAULT_CPU_COUNT;
 
-  const app = createConsoleServer({ initialArch, autoBoot: true });
+  const app = createConsoleServer({ initialArch, initialCpus, autoBoot: true });
 
   const handleSignal = async (sig: string) => {
     console.log(`\n[web-console] received ${sig}, shutting down QEMU cleanly...`);

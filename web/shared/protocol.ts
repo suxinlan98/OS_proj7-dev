@@ -3,6 +3,11 @@
 
 export type Arch = 'riscv' | 'loongarch';
 
+export const ALLOWED_CPU_COUNTS = [1, 2, 3, 4, 6, 8] as const;
+export const MIN_CPU_COUNT = 1;
+export const MAX_CPU_COUNT = 8;
+export const DEFAULT_CPU_COUNT = 3;
+
 export type ServiceId =
   | 'init'
   | 'procd'
@@ -85,6 +90,7 @@ export interface PulseEvent {
 export interface SessionSnapshot {
   sessionId: string;
   arch: Arch;
+  cpus: number;
   ready: boolean;
   busy: boolean;
   busyLabel: string | null;
