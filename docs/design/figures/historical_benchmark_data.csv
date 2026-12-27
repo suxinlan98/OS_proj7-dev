@@ -1,72 +1,116 @@
-﻿benchmark,architecture,workload,macro_baseline_c4efc2f,microkernel_d1df3cb,speedup_or_delta,unit,evidence_level,source
-vfsbench,RV64,xv6fs 3x128KiB,7.04,1.49,4.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,RV64,ext2 3x256KiB,10.11,2.06,4.9x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,RV64,FAT32 3x256KiB,14.23,2.34,6.1x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,xv6fs 3x128KiB,2.22,0.83,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,ext2 3x256KiB,3.11,1.17,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,FAT32 3x256KiB,4.38,1.32,3.3x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-usertests -q,RV64,full suite,55.22,8.83,6.3x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
-usertests -q,LA64,full suite,35.51,8.92,4.0x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
-cold boot,RV64,to shell,0.36,0.13,2.8x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-cold boot,LA64,to shell,0.24,0.12,2.0x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-kernel_loc,DUAL,src/kernel C+ASM,10884,10090,-7.3%,LOC,MEASURED_LIVE,docs/benchmark.md
-kernel_text,RV64,readelf .text,52.0,52.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
-kernel_text,LA64,readelf .text,80.0,80.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
-microbench_ipc,RV64,sync ipc_rtt 136B,N/A,39.86,6.0x_vs_pipe,us,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_ipc,LA64,sync ipc_rtt 136B,N/A,24.23,5.4x_vs_pipe,us,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_ipc,RV64,memory grant 64KiB,N/A,660.3,10.6K/s,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_ipc,LA64,memory grant 64KiB,N/A,1075.2,17.2K/s,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_ipc,RV64,AsyncCall D=16 vs D=1,12.2,34.5,2.81x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_ipc,LA64,AsyncCall D=16 vs D=1,24.6,69.1,2.80x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_mttr,RV64,consoled/timerd/uartd,N/A,3.35/4.02/4.17,0_tick,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_mttr,LA64,consoled/timerd/uartd,N/A,1.88/2.95/2.52,0_tick,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_mttr,RV64,6-service avalanche,N/A,213.46,parallel<262.0ms,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_mttr,LA64,6-service avalanche,N/A,126.75,parallel<159.6ms,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,RV64,4MiB COW fork,20.76,0.56,36.85x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,LA64,4MiB COW fork,14.01,0.38,37.01x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,RV64,empty fork+exit,1.39,0.46,3.04x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,LA64,empty fork+exit,0.69,0.29,2.42x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,RV64,fork+exec noop,5.69,3.80,1.50x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_proc,LA64,fork+exec noop,3.08,2.38,1.29x,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,RV64,ext2 16KiB write,0.15,8.55,57.0x,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,LA64,ext2 16KiB write,0.49,15.17,31.1x,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,RV64,dcache stat xv6fs,237,8037,34.0x,ops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,LA64,dcache stat xv6fs,653,12903,19.8x,ops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,RV64,3-FS concurrent W+R,0.25,6.19,24.8x,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_fs,LA64,3-FS concurrent W+R,0.34,11.80,34.8x,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_smp,RV64,4-pair IPC 1->4 CPUs,24.4,57.2,2.34x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-microbench_smp,LA64,4-pair IPC 1->4 CPUs,39.5,124.4,3.15x,Kops/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,0-hop getpid calibration,7.56,7.06,0.93x_vs_ctrl,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,0-hop getpid calibration,4.95,4.47,0.90x_vs_ctrl,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,cold boot (+9 services),101.6,124.4,1.22x_tax,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,cold boot (+9 services),84.1,114.8,1.36x_tax,ms,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,1-hop vfsd fstat(console),18.85,59.99,3.18x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,1-hop vfsd fstat(console),9.87,35.56,3.60x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,1-hop vfsd dup+close,21.52,82.40,3.83x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,1-hop vfsd dup+close,11.67,48.92,4.19x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,POSIX pipe RTT 136B,63.32,232.34,3.67x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,POSIX pipe RTT 136B,33.21,139.27,4.19x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,2-hop fstat(file),19.02,164.66,8.66x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,2-hop fstat(file),10.60,96.89,9.14x_tax,us,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,hot-cache read 64B (0 disk),1.87,0.31,5.95x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,hot-cache read 64B (0 disk),3.93,0.54,7.21x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,hot-cache read 512B (0 disk),13.03,2.52,5.17x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,hot-cache read 512B (0 disk),28.05,4.32,6.49x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,hot-cache read 4KiB (0 disk),40.19,14.41,2.79x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,hot-cache read 4KiB (0 disk),93.17,24.11,3.86x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,hot-cache read 16KiB (0 disk),48.19,28.41,1.70x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,hot-cache read 16KiB (0 disk),117.97,48.09,2.45x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,3-hop cold read 1KiB (0 prefetch),9.13,2.07,4.41x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,3-hop cold read 1KiB (0 prefetch),4.25,4.16,1.02x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,3-hop cold read 16KiB (+prefetch),14.40,7.09,2.03x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,3-hop cold read 16KiB (+prefetch),28.16,13.68,2.06x_tax,MiB/s,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,empty fork+exit (procd),0.11,0.45,4.08x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,empty fork+exit (procd),0.07,0.27,3.69x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,4MiB COW fork (procd),0.23,0.57,2.47x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,4MiB COW fork (procd),0.15,0.36,2.33x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,fork+exec noop (streaming ELF),0.79,3.83,4.82x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,fork+exec noop (streaming ELF),0.50,2.34,4.68x_tax,ms/op,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,xv6fs/ext2/FAT32 vfsbench 512B,0.65/0.82/1.20,1.49/2.06/2.34,2.29x/2.51x/1.95x_tax,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,xv6fs/ext2/FAT32 vfsbench 512B,0.35/0.52/0.71,0.83/1.17/1.32,2.37x/2.25x/1.86x_tax,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,RV64,usertests -q vs macro-ctrl,19.94,8.83,2.26x_faster_batch_dcache,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
-macro_ctrl_tax,LA64,usertests -q vs macro-ctrl,18.65,8.92,2.09x_faster_batch_dcache,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+benchmark,architecture,workload,group_a_macro_raw_61c85ecc,group_b_macro_parity_33bfa8a2,group_c_micro_9svc_77c45f2e,c_vs_a_speedup_or_delta,c_vs_b_parity_tax_or_ratio,c_iqr,unit,evidence_level,source
+kernel_loc,DUAL,src/kernel C+ASM,10887,13571,10146,-6.8%,-25.2%_vs_B_v2,0,LOC,MEASURED_LIVE,docs/benchmark.md
+kernel_text,RV64,readelf .text,52.0,68.0,52.0,+0.0%,-23.5%_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_pure_rodata,RV64,pure kernel .rodata (excl init ELF),2.30,5.70,3.05,+768B,-2712B_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_bss,RV64,readelf .bss,140.9,769.3,333.2,2.36x,-56.7%_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_business_symbols,RV64,9-category forbidden ELF symbols,132,143,0,0_violations,0_vs_143+_in_B_v2,0,symbols,MEASURED_LIVE,docs/benchmark.md
+kernel_text,LA64,readelf .text,80.0,104.0,84.0,+5.0%,-19.2%_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_pure_rodata,LA64,pure kernel .rodata (excl init ELF),2.41,5.79,3.11,+720B,-2744B_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_bss,LA64,readelf .bss,139.5,767.8,332.0,2.38x,-56.8%_vs_B_v2,0,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_business_symbols,LA64,9-category forbidden ELF symbols,147,158,0,0_violations,0_vs_143+_in_B_v2,0,symbols,MEASURED_LIVE,docs/benchmark.md
+cold_boot,RV64,to shell (-smp 3),696.32,238.21,323.04,2.16x_faster,1.36x_tax_(+84.8ms),21.10,ms,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,RV64,xv6fs 3x128KiB (512B),15.09,1.89,5.27,2.86x_faster,2.79x_tax,0.500,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,RV64,ext2 3x256KiB (512B),21.92,1.72,6.65,3.30x_faster,3.87x_tax,0.283,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,RV64,FAT32 3x256KiB (512B),31.09,2.06,8.65,3.59x_faster,4.20x_tax,0.136,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+usertests -q,RV64,full suite (-smp 3),106.00,25.35,19.23,5.51x_faster,1.32x_faster_than_B_v2,0.338,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+cold_boot,LA64,to shell (-smp 3),508.09,226.86,297.87,1.71x_faster,1.31x_tax_(+71.0ms),20.94,ms,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,xv6fs 3x128KiB (512B),5.81,1.31,2.97,1.96x_faster,2.27x_tax,0.139,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,ext2 3x256KiB (512B),8.23,1.09,3.77,2.18x_faster,3.46x_tax,0.163,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,FAT32 3x256KiB (512B),11.83,1.29,4.54,2.61x_faster,3.52x_tax,0.127,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+usertests -q,LA64,full suite (-smp 3),66.26,24.65,17.27,3.84x_faster,1.43x_faster_than_B_v2,0.418,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+microbench_ipc,RV64,syscall_getpid (20k),26.67,13.07,14.16,1.88x_faster,1.08x_parity,0.516,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,ipc_notify (20k),N/A,N/A,21.31,N/A,46.9K/s,1.129,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,sync ipc_rtt (136B),N/A,N/A,82.47,N/A,8.3x_vs_vfs_pipe,1.784,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,pipe_rtt (136B),1612.68,208.49,687.93,2.34x_faster,3.30x_tax,14.98,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,pipe_4K bulk (128x4KiB),0.240,76.69,12.00,50.0x_faster,6.39x_tax,0.83,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,grant_64B,N/A,N/A,0.47,N/A,130.42us,0.06,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,grant_512B,N/A,N/A,4.25,N/A,115.03us,0.37,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,grant_4K,N/A,N/A,31.43,N/A,124.28us,1.65,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,grant_16K,N/A,N/A,116.60,N/A,134.01us,4.90,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,grant_64K,N/A,N/A,339.87,N/A,183.90us,30.63,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,async_d1,N/A,N/A,4.92,N/A,1.00x_vs_D1,0.15,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,async_d4,N/A,N/A,10.79,N/A,2.19x_vs_D1,0.61,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,async_d8,N/A,N/A,11.21,N/A,2.28x_vs_D1,0.71,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,RV64,async_d16,N/A,N/A,13.23,N/A,2.69x_vs_D1,1.32,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,syscall_getpid (20k),15.27,8.18,8.04,1.90x_faster,0.98x_parity,0.079,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,ipc_notify (20k),N/A,N/A,10.38,N/A,96.3K/s,0.165,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,sync ipc_rtt (136B),N/A,N/A,42.96,N/A,7.8x_vs_vfs_pipe,0.653,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,pipe_rtt (136B),456.59,122.30,336.70,1.36x_faster,2.75x_tax,6.22,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,pipe_4K bulk (128x4KiB),0.961,175.65,20.53,21.4x_faster,8.56x_tax,2.28,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,grant_64B,N/A,N/A,0.97,N/A,62.84us,0.02,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,grant_512B,N/A,N/A,7.98,N/A,61.19us,0.08,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,grant_4K,N/A,N/A,62.55,N/A,62.45us,2.19,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,grant_16K,N/A,N/A,212.21,N/A,73.63us,5.68,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,grant_64K,N/A,N/A,563.35,N/A,110.94us,21.27,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,async_d1,N/A,N/A,9.79,N/A,1.00x_vs_D1,0.06,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,async_d4,N/A,N/A,22.63,N/A,2.31x_vs_D1,1.17,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,async_d8,N/A,N/A,32.24,N/A,3.29x_vs_D1,1.83,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_ipc,LA64,async_d16,N/A,N/A,36.30,N/A,3.71x_vs_D1,1.87,Kops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_timerd (clean boot),INF_PANIC,INF_PANIC,5.69,pid=5.27ms,heal=0.31ms,0.13,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_consoled (clean boot),INF_PANIC,INF_PANIC,9.44,pid=8.62ms,heal=0.72ms,1.51,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_uartd (clean boot),INF_PANIC,INF_PANIC,14.86,pid=13.83ms,heal=1.03ms,1.11,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_virtio_diskd (clean boot),INF_PANIC,INF_PANIC,30.76,pid=13.93ms,heal=17.07ms,2.18,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_xv6fsd (clean boot),INF_PANIC,INF_PANIC,32.57,pid=17.48ms,heal=15.91ms,1.93,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_vfsd (clean boot),INF_PANIC,INF_PANIC,38.68,pid=34.74ms,heal=4.19ms,1.56,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_ext2d (clean boot),INF_PANIC,INF_PANIC,185.94,pid=13.96ms,heal=170.60ms,11.69,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_fat32d (clean boot),INF_PANIC,INF_PANIC,607.67,pid=17.88ms,heal=589.71ms,1.96,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,RV64,mttr_avalanche6 (clean boot),INF_PANIC,INF_PANIC,750.81,pid=37.77ms,heal=713.05ms,28.10,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_timerd (clean boot),INF_PANIC,INF_PANIC,3.99,pid=3.82ms,heal=0.17ms,0.38,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_consoled (clean boot),INF_PANIC,INF_PANIC,4.94,pid=4.47ms,heal=0.47ms,0.43,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_uartd (clean boot),INF_PANIC,INF_PANIC,6.95,pid=6.32ms,heal=0.64ms,1.15,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_virtio_diskd (clean boot),INF_PANIC,INF_PANIC,21.06,pid=9.63ms,heal=11.48ms,0.72,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_xv6fsd (clean boot),INF_PANIC,INF_PANIC,21.30,pid=9.02ms,heal=12.58ms,1.76,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_vfsd (clean boot),INF_PANIC,INF_PANIC,25.04,pid=21.58ms,heal=2.88ms,0.86,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_ext2d (clean boot),INF_PANIC,INF_PANIC,110.17,pid=7.73ms,heal=102.43ms,4.17,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_fat32d (clean boot),INF_PANIC,INF_PANIC,403.81,pid=7.81ms,heal=396.03ms,30.36,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_mttr,LA64,mttr_avalanche6 (clean boot),INF_PANIC,INF_PANIC,409.23,pid=17.62ms,heal=391.59ms,10.68,ms,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,RV64,empty fork+exit+wait,2.120,0.264,1.157,1.83x_faster,4.38x_tax,0.069,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,RV64,4MiB COW fork,45.709,0.489,1.542,29.64x_faster,3.15x_tax,0.138,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,RV64,fork+exec noop,13.217,1.079,9.001,1.47x_faster,8.34x_tax,0.599,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_xv6_w_16K,0.089,1.309,1.860,20.9x_faster,1.42x_faster_than_B_v2,0.132,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_ext2_w_16K,0.059,1.308,3.069,52.0x_faster,2.35x_faster_than_B_v2,0.058,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_fat_w_16K,0.038,1.109,1.129,29.7x_faster,1.02x_faster_than_B_v2,0.017,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_seq3,0.090,2.124,1.695,18.8x_faster,1.25x_tax,0.042,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_conc3,0.103,2.603,1.883,18.3x_faster,1.38x_tax,0.030,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_stat_xv6,119.0,13310.1,4326.6,36.4x_faster,3.08x_tax,9.9,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_stat_ext2,114.2,9925.0,4231.4,37.1x_faster,2.35x_tax,17.7,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_meta_xv6,11.4,92.2,60.5,5.3x_faster,1.52x_tax,0.9,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,RV64,fs_meta_ext2,19.0,296.4,109.6,5.8x_faster,2.70x_tax,0.3,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,syscall_getpid,26.66,12.56,12.97,2.06x_vs_A,1.03x_tax,0.91,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_1hop_vfs_fstat,184.25,30.16,119.76,1.54x_vs_A,3.97x_tax,8.62,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_1hop_dupclose,64.17,35.30,181.26,0.35x_vs_A,5.13x_tax,7.17,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,pipe_rtt,1711.06,215.21,596.12,2.87x_vs_A,2.77x_tax,42.51,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_2hop_fs_fstat,199.34,29.95,352.59,0.57x_vs_A,11.77x_tax,41.34,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_openclose,6347.37,63.04,228.37,27.79x_vs_A,3.62x_tax,51.95,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_2hop_stat_hit,8156.01,52.42,248.71,32.79x_vs_A,4.74x_tax,26.55,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_hot_r_64B,0.128,1.135,0.157,1.23x_vs_A,7.23x_tax,0.013,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_hot_r_512B,0.946,9.020,1.236,1.31x_vs_A,7.30x_tax,0.096,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_hot_r_4K,2.097,32.113,7.604,3.63x_vs_A,4.22x_tax,0.139,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_hot_r_16K,2.302,39.612,14.898,6.47x_vs_A,2.66x_tax,1.381,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_cold_r_1K,0.544,10.153,0.882,1.62x_vs_A,11.51x_tax,0.012,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,RV64,tax_cold_r_16K,0.613,15.433,1.924,3.14x_vs_A,8.02x_tax,0.320,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,LA64,empty fork+exit+wait,2.554,0.208,0.696,3.67x_faster,3.35x_tax,0.014,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,LA64,4MiB COW fork,45.550,0.354,0.876,52.00x_faster,2.47x_tax,0.016,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_proc,LA64,fork+exec noop,6.540,0.807,4.995,1.31x_faster,6.19x_tax,0.072,ms/op,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_xv6_w_16K,0.256,2.467,2.837,11.1x_faster,1.15x_faster_than_B_v2,0.013,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_ext2_w_16K,0.164,2.898,4.976,30.3x_faster,1.72x_faster_than_B_v2,0.088,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_fat_w_16K,0.095,2.621,1.660,17.5x_faster,1.58x_tax,0.100,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_seq3,0.244,4.904,2.688,11.0x_faster,1.82x_tax,0.030,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_conc3,0.236,3.843,2.987,12.7x_faster,1.29x_tax,0.176,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_stat_xv6,375.0,31331.4,6902.9,18.4x_faster,4.54x_tax,127.4,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_stat_ext2,385.3,24503.5,7064.9,18.3x_faster,3.47x_tax,84.4,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_meta_xv6,33.9,199.3,94.6,2.8x_faster,2.11x_tax,3.6,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+microbench_fs,LA64,fs_meta_ext2,55.7,525.3,175.5,3.2x_faster,2.99x_tax,8.2,ops/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,syscall_getpid,14.70,8.26,8.16,1.80x_vs_A,0.99x_tax,0.23,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_1hop_vfs_fstat,60.77,17.55,65.61,0.93x_vs_A,3.74x_tax,1.17,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_1hop_dupclose,32.25,20.65,93.33,0.35x_vs_A,4.52x_tax,1.62,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,pipe_rtt,461.05,122.52,328.50,1.40x_vs_A,2.68x_tax,0.95,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_2hop_fs_fstat,60.99,16.54,194.18,0.31x_vs_A,11.74x_tax,0.56,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_openclose,1706.78,35.76,121.90,14.00x_vs_A,3.41x_tax,15.17,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_2hop_stat_hit,2209.36,27.31,140.90,15.68x_vs_A,5.16x_tax,3.28,us,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_hot_r_64B,0.443,2.214,0.279,0.63x_vs_A,7.94x_tax,0.009,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_hot_r_512B,3.122,17.099,2.212,0.71x_vs_A,7.73x_tax,0.021,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_hot_r_4K,7.488,64.483,13.005,1.74x_vs_A,4.96x_tax,0.057,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_hot_r_16K,8.492,81.250,26.394,3.11x_vs_A,3.08x_tax,0.568,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_cold_r_1K,1.468,16.472,1.521,1.04x_vs_A,10.83x_tax,0.012,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md
+macro_parity_tax,LA64,tax_cold_r_16K,1.793,25.494,3.996,2.23x_vs_A,6.38x_tax,0.082,MiB/s,MEASURED_3_MEDIAN_RDTIME,docs/benchmark.md

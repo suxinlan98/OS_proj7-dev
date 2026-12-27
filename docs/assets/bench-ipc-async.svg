@@ -1,118 +1,118 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560">
   <rect x="0" y="0" width="1120" height="560" fill="#FFFFFF"/>
   <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <text x="36" y="38" font-size="21" font-weight="700" fill="#0F172A">微内核核心 IPC 吞吐基准：Memory Grant 带宽与 AsyncCall 并发流水线</text>
-    <text x="36" y="60" font-size="13" fill="#475569">QEMU 11.1.4 (-smp 3) 3 轮中位数实测 · 同步直连 IPC: RV64 39.9 µs (25.1K/s) / LA64 24.2 µs (41.3K/s) · 空陷入 getpid: 7.2 / 4.6 µs</text>
+    <text x="36" y="38" font-size="20.5" font-weight="700" fill="#0F172A">微内核核心 IPC 吞吐基准：Memory Grant 带宽与 AsyncCall 并发流水线</text>
+    <text x="36" y="60" font-size="12.8" fill="#475569">QEMU 10.0.13 (-smp 3) 客机 rdtime() 纳秒级 3 轮中位数 · 同步直连 IPC: RV64 82.5 µs (12.1K/s) / LA64 43.0 µs (23.3K/s) · getpid: 14.2/8.0 µs</text>
     <rect x="36" y="74" width="18" height="11" rx="2.5" fill="#2563EB"/>
     <text x="60" y="84" font-size="12.5" fill="#1E293B">RISC-V 64 微内核</text>
     <rect x="205" y="74" width="18" height="11" rx="2.5" fill="#0D9488"/>
     <text x="229" y="84" font-size="12.5" fill="#1E293B">LoongArch64 微内核</text>
     <line x1="395" y1="79.5" x2="423" y2="79.5" stroke="#D97706" stroke-width="2" stroke-dasharray="5,3"/>
-    <text x="430" y="84" font-size="12.5" fill="#475569">同步直连 IPC RTT 吞吐参考线（ipc_call + reply_recv）</text>
+    <text x="430" y="84" font-size="12.5" fill="#475569">同步直连 IPC RTT 吞吐参考线（ipc_call + ipc_reply_recv）</text>
     <rect x="24" y="98" width="526" height="422" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
     <rect x="570" y="98" width="526" height="422" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="42" y="118" font-size="14" font-weight="700" fill="#0F172A">(a) Memory Grant 跨进程拷贝带宽 (MiB/s，越高越好)</text>
-    <text x="588" y="118" font-size="14" font-weight="700" fill="#0F172A">(b) AsyncCall 并发深度吞吐扩展 (K ops/s，越高越好)</text>
+    <text x="588" y="118" font-size="14" font-weight="700" fill="#0F172A">(b) AsyncCall (IPC_MSG_ASYNC+more) 深度扩展 (K ops/s)</text>
     <line x1="84" y1="462.0" x2="528" y2="462.0" stroke="#94A3B8" stroke-width="1.2"/>
-    <text x="76" y="466.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">0</text>
+    <text x="76" y="466.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">0</text>
     <line x1="84" y1="406.0" x2="528" y2="406.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="410.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">200</text>
+    <text x="76" y="410.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">100</text>
     <line x1="84" y1="350.0" x2="528" y2="350.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="354.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">400</text>
+    <text x="76" y="354.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">200</text>
     <line x1="84" y1="294.0" x2="528" y2="294.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="298.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">600</text>
+    <text x="76" y="298.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">300</text>
     <line x1="84" y1="238.0" x2="528" y2="238.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="242.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">800</text>
+    <text x="76" y="242.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">400</text>
     <line x1="84" y1="182.0" x2="528" y2="182.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="186.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">1000</text>
+    <text x="76" y="186.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">500</text>
     <line x1="84" y1="126.0" x2="528" y2="126.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="76" y="130.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">1200</text>
+    <text x="76" y="130.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">600</text>
     <line x1="84" y1="126" x2="84" y2="462" stroke="#94A3B8" stroke-width="1.2"/>
     <rect x="99.4" y="460.0" width="26" height="2.0" rx="3" fill="#2563EB"/>
     <rect x="131.4" y="460.0" width="26" height="2.0" rx="3" fill="#0D9488"/>
-    <text x="112.4" y="455.0" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">1.0</text>
-    <text x="144.4" y="455.0" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">1.7</text>
+    <text x="112.4" y="455.0" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">0.5</text>
+    <text x="144.4" y="455.0" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">1.0</text>
     <text x="128.4" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">64 B</text>
-    <text x="128.4" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">60/35µs</text>
-    <rect x="188.2" y="459.7" width="26" height="2.3" rx="3" fill="#2563EB"/>
-    <rect x="220.2" y="458.1" width="26" height="3.9" rx="3" fill="#0D9488"/>
-    <text x="201.2" y="454.7" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">8.1</text>
-    <text x="233.2" y="453.1" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">14</text>
+    <text x="128.4" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">130/63µs</text>
+    <rect x="188.2" y="459.6" width="26" height="2.4" rx="3" fill="#2563EB"/>
+    <rect x="220.2" y="457.5" width="26" height="4.5" rx="3" fill="#0D9488"/>
+    <text x="201.2" y="454.6" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">4.2</text>
+    <text x="233.2" y="452.5" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">8.0</text>
     <text x="217.2" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">512 B</text>
-    <text x="217.2" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">61/35µs</text>
-    <rect x="277.0" y="444.5" width="26" height="17.5" rx="3" fill="#2563EB"/>
-    <rect x="309.0" y="432.2" width="26" height="29.8" rx="3" fill="#0D9488"/>
-    <text x="290.0" y="439.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">63</text>
-    <text x="322.0" y="427.2" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">106</text>
+    <text x="217.2" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">115/61µs</text>
+    <rect x="277.0" y="444.4" width="26" height="17.6" rx="3" fill="#2563EB"/>
+    <rect x="309.0" y="427.0" width="26" height="35.0" rx="3" fill="#0D9488"/>
+    <text x="290.0" y="439.4" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">31</text>
+    <text x="322.0" y="422.0" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">63</text>
     <text x="306.0" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">4 KiB</text>
-    <text x="306.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">62/37µs</text>
-    <rect x="365.8" y="398.3" width="26" height="63.7" rx="3" fill="#2563EB"/>
-    <rect x="397.8" y="354.8" width="26" height="107.2" rx="3" fill="#0D9488"/>
-    <text x="378.8" y="393.3" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">228</text>
-    <text x="410.8" y="349.8" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">383</text>
+    <text x="306.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">124/62µs</text>
+    <rect x="365.8" y="396.7" width="26" height="65.3" rx="3" fill="#2563EB"/>
+    <rect x="397.8" y="343.2" width="26" height="118.8" rx="3" fill="#0D9488"/>
+    <text x="378.8" y="391.7" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">117</text>
+    <text x="410.8" y="338.2" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">212</text>
     <text x="394.8" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">16 KiB</text>
-    <text x="394.8" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">69/41µs</text>
-    <rect x="454.6" y="277.1" width="26" height="184.9" rx="3" fill="#2563EB"/>
-    <rect x="486.6" y="160.9" width="26" height="301.1" rx="3" fill="#0D9488"/>
-    <text x="467.6" y="272.1" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">660</text>
-    <text x="499.6" y="155.9" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">1075</text>
+    <text x="394.8" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">134/74µs</text>
+    <rect x="454.6" y="271.7" width="26" height="190.3" rx="3" fill="#2563EB"/>
+    <rect x="486.6" y="146.5" width="26" height="315.5" rx="3" fill="#0D9488"/>
+    <text x="467.6" y="266.7" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">340</text>
+    <text x="499.6" y="141.5" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">563</text>
     <text x="483.6" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">64 KiB</text>
-    <text x="483.6" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">95/58µs</text>
-    <text x="306.0" y="512" text-anchor="middle" font-size="11" fill="#64748B">单次授权载荷大小（下方标注 RV64 / LA64 单次延迟 µs）</text>
-    <rect x="96" y="138" width="234" height="58" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="483.6" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">184/111µs</text>
+    <text x="306.0" y="512" text-anchor="middle" font-size="11" fill="#64748B">单次授权载荷大小（下方标注 RV64 / LA64 客机 rdtime 延迟 µs）</text>
+    <rect x="96" y="138" width="248" height="58" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
     <text x="106" y="157" font-size="11.5" font-weight="700" fill="#0F172A">每进程 mm_lock 逐页直拷</text>
-    <text x="106" y="174" font-size="11" fill="#475569">64B→16KiB 延迟几乎持平 (+8.8/+5.9 µs)</text>
-    <text x="106" y="189" font-size="11" fill="#0D9488" font-weight="600">64 KiB 峰值：RV 660 / LA 1075 MiB/s</text>
+    <text x="106" y="174" font-size="11" fill="#475569">64B→16KiB 延迟仅增 +3.6/+10.8 µs</text>
+    <text x="106" y="189" font-size="11" fill="#0D9488" font-weight="600">64 KiB 峰值：RV 340 / LA 563 MiB/s</text>
     <line x1="626" y1="462.0" x2="1082" y2="462.0" stroke="#94A3B8" stroke-width="1.2"/>
-    <text x="618" y="466.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">0K</text>
+    <text x="618" y="466.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">0K</text>
     <line x1="626" y1="420.0" x2="1082" y2="420.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="424.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">10K</text>
+    <text x="618" y="424.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">5K</text>
     <line x1="626" y1="378.0" x2="1082" y2="378.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="382.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">20K</text>
+    <text x="618" y="382.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">10K</text>
     <line x1="626" y1="336.0" x2="1082" y2="336.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="340.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">30K</text>
+    <text x="618" y="340.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">15K</text>
     <line x1="626" y1="294.0" x2="1082" y2="294.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="298.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">40K</text>
+    <text x="618" y="298.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">20K</text>
     <line x1="626" y1="252.0" x2="1082" y2="252.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="256.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">50K</text>
+    <text x="618" y="256.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">25K</text>
     <line x1="626" y1="210.0" x2="1082" y2="210.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="214.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">60K</text>
+    <text x="618" y="214.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">30K</text>
     <line x1="626" y1="168.0" x2="1082" y2="168.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="172.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">70K</text>
+    <text x="618" y="172.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">35K</text>
     <line x1="626" y1="126.0" x2="1082" y2="126.0" stroke="#E2E8F0" stroke-width="0.9"/>
-    <text x="618" y="130.0" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#475569">80K</text>
+    <text x="618" y="130.0" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#475569">40K</text>
     <line x1="626" y1="126" x2="626" y2="462" stroke="#94A3B8" stroke-width="1.2"/>
-    <rect x="649.0" y="410.6" width="30" height="51.4" rx="3" fill="#2563EB"/>
-    <rect x="687.0" y="358.6" width="30" height="103.4" rx="3" fill="#0D9488"/>
-    <text x="664.0" y="405.6" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">12.2K</text>
-    <text x="702.0" y="353.6" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">24.6K</text>
+    <rect x="649.0" y="420.7" width="30" height="41.3" rx="3" fill="#2563EB"/>
+    <rect x="687.0" y="379.7" width="30" height="82.3" rx="3" fill="#0D9488"/>
+    <text x="664.0" y="415.7" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">4.9K</text>
+    <text x="702.0" y="374.7" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">9.8K</text>
     <text x="683.0" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">D=1</text>
-    <text x="683.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">基线 1.0×</text>
-    <rect x="763.0" y="333.1" width="30" height="128.9" rx="3" fill="#2563EB"/>
-    <rect x="801.0" y="200.9" width="30" height="261.1" rx="3" fill="#0D9488"/>
-    <text x="778.0" y="328.1" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">30.7K</text>
-    <text x="816.0" y="195.9" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">62.2K</text>
+    <text x="683.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">基线 1.0×</text>
+    <rect x="763.0" y="371.4" width="30" height="90.6" rx="3" fill="#2563EB"/>
+    <rect x="801.0" y="271.9" width="30" height="190.1" rx="3" fill="#0D9488"/>
+    <text x="778.0" y="366.4" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">10.8K</text>
+    <text x="816.0" y="266.9" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">22.6K</text>
     <text x="797.0" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">D=4</text>
-    <text x="797.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">2.51× / 2.52×</text>
-    <rect x="877.0" y="321.8" width="30" height="140.2" rx="3" fill="#2563EB"/>
-    <rect x="915.0" y="178.6" width="30" height="283.4" rx="3" fill="#0D9488"/>
-    <text x="892.0" y="316.8" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">33.4K</text>
-    <text x="930.0" y="173.6" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">67.5K</text>
+    <text x="797.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">2.19× / 2.31×</text>
+    <rect x="877.0" y="367.9" width="30" height="94.1" rx="3" fill="#2563EB"/>
+    <rect x="915.0" y="191.2" width="30" height="270.8" rx="3" fill="#0D9488"/>
+    <text x="892.0" y="362.9" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">11.2K</text>
+    <text x="930.0" y="186.2" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">32.2K</text>
     <text x="911.0" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">D=8</text>
-    <text x="911.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">2.73× / 2.74×</text>
-    <rect x="991.0" y="317.2" width="30" height="144.8" rx="3" fill="#2563EB"/>
-    <rect x="1029.0" y="171.8" width="30" height="290.2" rx="3" fill="#0D9488"/>
-    <text x="1006.0" y="312.2" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#2563EB">34.5K</text>
-    <text x="1044.0" y="166.8" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#0D9488">69.1K</text>
+    <text x="911.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">2.28× / 3.29×</text>
+    <rect x="991.0" y="350.8" width="30" height="111.2" rx="3" fill="#2563EB"/>
+    <rect x="1029.0" y="157.1" width="30" height="304.9" rx="3" fill="#0D9488"/>
+    <text x="1006.0" y="345.8" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#2563EB">13.2K</text>
+    <text x="1044.0" y="152.1" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.8" font-weight="700" fill="#0D9488">36.3K</text>
     <text x="1025.0" y="480" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">D=16</text>
-    <text x="1025.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748B">2.81× / 2.80×</text>
-    <line x1="626" y1="356.6" x2="1082" y2="356.6" stroke="#D97706" stroke-width="1.6" stroke-dasharray="5,3"/>
-    <line x1="626" y1="288.7" x2="1082" y2="288.7" stroke="#D97706" stroke-width="1.6" stroke-dasharray="5,3"/>
-    <rect x="632" y="267.7" width="118" height="17" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="0.8"/>
-    <text x="638" y="279.7" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#B45309">LA Sync 41.3K/s</text>
-    <rect x="740" y="361.6" width="118" height="17" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="0.8"/>
-    <text x="746" y="373.6" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#B45309">RV Sync 25.1K/s</text>
-    <text x="854.0" y="512" text-anchor="middle" font-size="11" fill="#64748B">在途并发窗口深度（对比用户态 VFS Pipe: RV 4.2K/s / LA 7.6K/s）</text>
-    <text x="36" y="544" font-size="11.5" fill="#64748B">注：microbench ipc 在独立 fs.img 上顺序 3 轮采集；AsyncCall 深度 D=16 批量 ipc_areap 吞吐较 D=1 提升 2.8×，超同期同步直连 IPC 1.37×–1.67×。</text>
+    <text x="1025.0" y="495" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#64748B">2.69× / 3.71×</text>
+    <line x1="626" y1="360.1" x2="1082" y2="360.1" stroke="#D97706" stroke-width="1.6" stroke-dasharray="5,3"/>
+    <line x1="626" y1="266.5" x2="1082" y2="266.5" stroke="#D97706" stroke-width="1.6" stroke-dasharray="5,3"/>
+    <rect x="632" y="246.5" width="122" height="17" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="0.8"/>
+    <text x="638" y="258.5" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="700" fill="#B45309">LA Sync 23.3K/s</text>
+    <rect x="740" y="364.1" width="122" height="17" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="0.8"/>
+    <text x="746" y="376.1" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="700" fill="#B45309">RV Sync 12.1K/s</text>
+    <text x="854.0" y="512" text-anchor="middle" font-size="11" fill="#64748B">在途并发窗口深度（对比用户态 VFS Pipe: RV 1.45K/s / LA 2.97K/s）</text>
+    <text x="36" y="544" font-size="11.4" fill="#64748B">注：全部采用客机零陷入 rdtime() 围绕热循环精确采样（零串口噪声）；D=16 吞吐较 D=1 提升 2.69× / 3.71×。</text>
   </g>
 </svg>
