@@ -444,7 +444,7 @@ function makeFsRelayHops(
       kind: 'sync',
       fromNode: fsNode,
       toNode: 'vfsd',
-      protocol: 'IPC_TAG_ASYNC · ipc_areap 收割',
+      protocol: 'IPC_MSG_ASYNC · 按需 ipc_areap 收割',
       isolation: '非阻塞收割 · 4K 页池事件循环',
     },
     {
@@ -525,7 +525,7 @@ function makeConsoleRelayHops(): PulseHop[] {
       kind: 'sync',
       fromNode: 'consoled',
       toNode: 'vfsd',
-      protocol: 'IPC_TAG_ASYNC · AsyncCall 完成回复',
+      protocol: 'IPC_MSG_ASYNC · AsyncCall 完成直收',
       isolation: 'consoled 零反向能力 · 严格自顶向下 DAG',
     },
     {
@@ -616,7 +616,7 @@ function makeProcRelayHops(): PulseHop[] {
       kind: 'sync',
       fromNode: 'vfsd',
       toNode: 'procd',
-      protocol: 'IPC_TAG_ASYNC · 非阻塞收割',
+      protocol: 'IPC_MSG_ASYNC · 非阻塞完成直收',
       isolation: 'vfsd 零 procd 反向能力',
     },
     {

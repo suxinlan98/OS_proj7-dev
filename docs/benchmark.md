@@ -164,7 +164,7 @@
 9 服务纯机制微内核在保持完整地址空间隔离、权限门控与用户态进程/定时器/文件系统解耦的同时，在各项文件系统与综合回归负载上较重构前宏内核基线提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**），在 16 KiB 批量写、4 MiB COW `fork` 与 `dcache` 热路径上进一步达到 **14.6×–57.0×** 加速，主要得益于以下系统级协同优化：
 
 1. **虚存与双架构陷入快速路径**：双架构原子 COW 引用计数、硬件 ASID TLB 标记与按核惰性 TLB/I-cache 同步、L0 叶子页表批量处理、LoongArch 中断帧精简（256 B → 160 B）、按需唤醒空闲核的定向 IPI 与无锁可运行槽位预过滤。
-2. **IPC 与单线程异步流水线**：同步 RPC 本地核直接移交（local-hart handoff）、每进程 IPC 缓冲区直拷、`ipc_reply_recv` 合并陷入、`AsyncCall`（`ipc_acall` / `ipc_areap` + `IPC_TAG_ASYNC`）非阻塞并发管线与每进程 `mm_lock` 逐页授权拷贝。
+2. **IPC 与单线程异步流水线**：同步 RPC 本地核直接移交（local-hart handoff）、每进程 IPC 缓冲区直拷、`ipc_reply_recv` 合并陷入、`AsyncCall`（`ipc_acall` + `IPC_MSG_ASYNC` 直收快路径 / `ipc_areap`）非阻塞并发管线与每进程 `mm_lock` 逐页授权拷贝。
 3. **用户态存储与服务池化**：三大文件系统后端各自维护独立 O(1) 指针链哈希 128 块 LRU `bcache`（配合最多 8 批并发异步写流水线喂满 `virtio_diskd` VirtQueue）、VFS 与 WAL 16 KiB 批量 I/O 窗口、动态 4 KiB 页分块池化（`kpool` / `upool`）、64 位字宽 `memset`/`memmove` 与树形 `dcache`/`vnode` 缓存。
 
 ### 测量口径说明

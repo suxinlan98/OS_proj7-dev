@@ -300,32 +300,34 @@ main(void)
     exit(1);
 
   ipc_loop_init(&srv_loop, recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if(req.notify & UART_IRQ_NOTIFY_BIT)
+  struct ipc_msg msg;
+  while(ipc_loop_next(&srv_loop, &msg) == EIPC_OK){
+    if(msg.type == IPC_MSG_NOTIFY){
+      if(msg.notify & UART_IRQ_NOTIFY_BIT)
         service_uart_hw(1);
       continue;
     }
+    if(msg.type != IPC_MSG_REQUEST)
+      continue;
 
-    if(req.tag == UART_OP_PING){
-      if(req.rcvid != 0){
+    if(msg.req.tag == UART_OP_PING){
+      if(msg.req.rcvid != 0){
         struct ipc_reply_msg rep;
         memset(&rep, 0, sizeof(rep));
         rep.status = 0;
-        ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+        ipc_loop_reply(&srv_loop, msg.req.rcvid, &rep);
       }
-    } else if(req.tag == UART_OP_WRITE){
-      if(req.rcvid != 0)
-        handle_write(&req);
-    } else if(req.tag == UART_OP_READ_POLL){
-      if(req.rcvid != 0)
-        handle_read_poll(&req);
-    } else if(req.rcvid != 0){
+    } else if(msg.req.tag == UART_OP_WRITE){
+      if(msg.req.rcvid != 0)
+        handle_write(&msg.req);
+    } else if(msg.req.tag == UART_OP_READ_POLL){
+      if(msg.req.rcvid != 0)
+        handle_read_poll(&msg.req);
+    } else if(msg.req.rcvid != 0){
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = EIPC_INVAL;
-      ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+      ipc_loop_reply(&srv_loop, msg.req.rcvid, &rep);
     }
   }
 

@@ -4,6 +4,7 @@ struct spinlock;
 struct ipc_endpoint;
 struct ipc_request_msg;
 struct ipc_reply_msg;
+struct ipc_msg;
 struct dev_info;
 
 // hal.c

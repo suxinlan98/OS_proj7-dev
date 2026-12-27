@@ -882,6 +882,21 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
 }
 
 static int
+handle_one_async_done(const struct ipc_async_done *d)
+{
+  uint64 cookie = d->cookie;
+  if((cookie & 1ULL) == 0){
+    if(timer_inflight_cnt > 0)
+      timer_inflight_cnt--;
+    if(timer_inflight_cnt == 0 || cookie == timer_latest_cookie)
+      timer_has_target = 0;
+    return 1;
+  }
+  enum svc_id id = (enum svc_id)((cookie >> 1) & 0x7fULL);
+  return handle_probe_done(id, d);
+}
+
+static int
 drain_async_events(void)
 {
   int progressed = 0;
@@ -889,19 +904,11 @@ drain_async_events(void)
   int n;
   while((n = ipc_areap(init_recv_cap, done, 8)) > 0){
     for(int k = 0; k < n; k++){
-      uint64 cookie = done[k].cookie;
-      if((cookie & 1ULL) == 0){
-        if(timer_inflight_cnt > 0)
-          timer_inflight_cnt--;
-        if(timer_inflight_cnt == 0 || cookie == timer_latest_cookie)
-          timer_has_target = 0;
+      if(handle_one_async_done(&done[k]))
         progressed = 1;
-      } else {
-        enum svc_id id = (enum svc_id)((cookie >> 1) & 0x7fULL);
-        if(handle_probe_done(id, &done[k]))
-          progressed = 1;
-      }
     }
+    if(done[n - 1].more == 0)
+      break;
   }
   return progressed;
 }
@@ -1205,8 +1212,6 @@ main(void)
         progressed = 1;
       if(reap_user_zombies() > 0)
         progressed = 1;
-      if(drain_async_events() > 0)
-        progressed = 1;
       if(step_services() > 0)
         progressed = 1;
       if(try_spawn_shell() > 0)
@@ -1228,16 +1233,22 @@ main(void)
     if(arm_supervisor_timer() > 0)
       continue;
 
-    struct ipc_request_msg ev;
+    struct ipc_msg ev;
     memset(&ev, 0, sizeof(ev));
     if(ipc_recv(init_recv_cap, &ev) != EIPC_OK)
       continue;
-    if(ev.tag == IPC_TAG_NOTIFY){
+    if(ev.type == IPC_MSG_ASYNC){
+      (void)handle_one_async_done(&ev.async);
+      if(ev.async.more > 0)
+        (void)drain_async_events();
+      continue;
+    }
+    if(ev.type == IPC_MSG_NOTIFY){
       if(ev.notify & INIT_NOTIFY_CHILD_EXIT)
         user_exit_pending = 1;
       continue;
     }
-    if(ev.rcvid != 0)
-      handle_srv_query(&ev);
+    if(ev.type == IPC_MSG_REQUEST && ev.req.rcvid != 0)
+      handle_srv_query(&ev.req);
   }
 }

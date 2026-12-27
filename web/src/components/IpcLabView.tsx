@@ -316,7 +316,7 @@ function buildSwimlaneSpec(
           },
           {
             title: 'Kernel AsyncPool',
-            sub: '动态 kpool · IPC_TAG_ASYNC',
+            sub: '动态 kpool · IPC_MSG_ASYNC',
           },
           {
             title: 'Worker Service',
@@ -348,7 +348,7 @@ function buildSwimlaneSpec(
           {
             from: 2,
             to: 0,
-            label: '逆序回包 → IPC_TAG_ASYNC + ipc_areap 收割',
+            label: '逆序回包 → IPC_MSG_ASYNC + ipc_areap 收割',
             badge: mAsync
               ? `${mAsync.wallMs} ms · ${mAsync.ticks}t · [${mAsync.extra?.order ?? '5..0'}]`
               : '~1t · 乱序 [5,4,3,2,1,0]',
@@ -375,7 +375,7 @@ function buildSwimlaneSpec(
         lanes: [
           {
             title: 'Client (基准发起)',
-            sub: client ? `PID #${client.pid} · 2000 轮` : '2000 轮 96B/40B',
+            sub: client ? `PID #${client.pid} · 2000 轮` : '2000 轮 88B/40B',
           },
           {
             title: 'Kernel IPC vs vfsd',
@@ -401,7 +401,7 @@ function buildSwimlaneSpec(
             from: 2,
             to: 0,
             label: '零 VFS 跳转、零 kalloc、合并回复接收单次陷入',
-            badge: '96B req / 40B resp',
+            badge: '88B req / 40B resp',
             tone: 'reply',
           },
           {

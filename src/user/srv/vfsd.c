@@ -837,40 +837,40 @@ main(void)
     exit(1);
 
   ipc_loop_init(&vfs_srv_loop, vfs_recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&vfs_srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_ASYNC){
-      vfs_async_pump_completions();
+  struct ipc_msg msg;
+  while(ipc_loop_next(&vfs_srv_loop, &msg) == EIPC_OK){
+    if(msg.type == IPC_MSG_ASYNC){
+      vfs_async_complete_one(&msg.async);
+      if(msg.async.more > 0)
+        vfs_async_pump_completions();
       vfs_async_pump_pending();
       continue;
     }
-    if(req.tag == IPC_TAG_NOTIFY){
-      // Drain ready async completions before DOWN/RESTART schedules recovery.
-      vfs_async_pump_completions();
-      if(req.notify & VFS_NOTIFY_ROOT_DOWN)
+    if(msg.type == IPC_MSG_NOTIFY){
+      if(msg.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);
-      if(req.notify & VFS_NOTIFY_EXT2_DOWN)
+      if(msg.notify & VFS_NOTIFY_EXT2_DOWN)
         vfs_notify_fs_down(FS_EXT2);
-      if(req.notify & VFS_NOTIFY_FAT32_DOWN)
+      if(msg.notify & VFS_NOTIFY_FAT32_DOWN)
         vfs_notify_fs_down(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_CONSOLE_DOWN)
+      if(msg.notify & VFS_NOTIFY_CONSOLE_DOWN)
         vfs_notify_console_down();
-      if(req.notify & VFS_NOTIFY_ROOT_RESTART)
+      if(msg.notify & VFS_NOTIFY_ROOT_RESTART)
         vfs_async_recover_fstype(FS_XV6);
-      if(req.notify & VFS_NOTIFY_EXT2_RESTART)
+      if(msg.notify & VFS_NOTIFY_EXT2_RESTART)
         vfs_async_recover_fstype(FS_EXT2);
-      if(req.notify & VFS_NOTIFY_FAT32_RESTART)
+      if(msg.notify & VFS_NOTIFY_FAT32_RESTART)
         vfs_async_recover_fstype(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_CONSOLE_RESTART)
+      if(msg.notify & VFS_NOTIFY_CONSOLE_RESTART)
         vfs_notify_console_restart();
       vfs_async_pump_pending();
       continue;
     }
 
-    if(req.rcvid == 0)
+    if(msg.type != IPC_MSG_REQUEST || msg.req.rcvid == 0)
       continue;
 
-    vfs_dispatch_request(&req);
+    vfs_dispatch_request(&msg.req);
   }
 
   exit(0);

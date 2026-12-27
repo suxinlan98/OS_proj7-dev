@@ -644,19 +644,24 @@ fs_server_try_dispatch_barrier(struct fs_server *srv)
 void
 fs_server_run(struct fs_server *srv)
 {
-  struct ipc_request_msg req;
+  struct ipc_msg msg;
   struct ipc_async_done done[16];
   for(;;){
     uint32 rflags = srv->has_barrier_req ? IPC_RECV_EVENTS_ONLY : 0;
-    if(ipc_loop_next_flags(&srv->loop, &req, rflags) != EIPC_OK)
+    if(ipc_loop_next_flags(&srv->loop, &msg, rflags) != EIPC_OK)
       break;
 
-    if(req.tag == IPC_TAG_ASYNC){
+    if(msg.type == IPC_MSG_ASYNC){
       if(srv->bc != 0){
-        int n;
-        while((n = ipc_areap(srv->recv_cap, done, 16)) > 0){
-          for(int i = 0; i < n; i++)
-            (void)bcache_complete_async(srv->bc, &done[i]);
+        (void)bcache_complete_async(srv->bc, &msg.async);
+        if(msg.async.more > 0){
+          int n;
+          while((n = ipc_areap(srv->recv_cap, done, 16)) > 0){
+            for(int i = 0; i < n; i++)
+              (void)bcache_complete_async(srv->bc, &done[i]);
+            if(done[n - 1].more == 0)
+              break;
+          }
         }
         fs_server_pump_waiters(srv);
         bcache_clear_errors(srv->bc);
@@ -664,23 +669,23 @@ fs_server_run(struct fs_server *srv)
       }
       continue;
     }
-    if(req.tag == IPC_TAG_NOTIFY)
+    if(msg.type == IPC_MSG_NOTIFY)
       continue;
-    if(req.rcvid == 0)
+    if(msg.type != IPC_MSG_REQUEST || msg.req.rcvid == 0)
       continue;
 
     // Health probes bypass session gating and async barriers.
-    if(req.tag == FS_OP_PING){
-      reply_status(srv, req.rcvid, FS_OK);
+    if(msg.req.tag == FS_OP_PING){
+      reply_status(srv, msg.req.rcvid, FS_OK);
       continue;
     }
 
-    if(fs_server_should_barrier(srv, req.tag)){
-      srv->barrier_req = req;
+    if(fs_server_should_barrier(srv, msg.req.tag)){
+      srv->barrier_req = msg.req;
       srv->has_barrier_req = 1;
       continue;
     }
 
-    fs_server_dispatch_one(srv, &req);
+    fs_server_dispatch_one(srv, &msg.req);
   }
 }

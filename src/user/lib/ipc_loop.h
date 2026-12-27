@@ -46,18 +46,18 @@ ipc_loop_flush(struct ipc_loop *lp)
 }
 
 static inline int
-ipc_loop_next_flags(struct ipc_loop *lp, struct ipc_request_msg *req, uint32 flags)
+ipc_loop_next_flags(struct ipc_loop *lp, struct ipc_msg *msg, uint32 flags)
 {
   uint64 rcvid = lp->pending_rcvid;
   lp->pending_rcvid = 0;
   return ipc_reply_recv_flags(lp->recv_cap, rcvid,
-                              rcvid ? &lp->pending_rep : 0, req, flags);
+                              rcvid ? &lp->pending_rep : 0, msg, flags);
 }
 
 static inline int
-ipc_loop_next(struct ipc_loop *lp, struct ipc_request_msg *req)
+ipc_loop_next(struct ipc_loop *lp, struct ipc_msg *msg)
 {
-  return ipc_loop_next_flags(lp, req, 0);
+  return ipc_loop_next_flags(lp, msg, 0);
 }
 
 #endif // _USER_IPC_LOOP_H_

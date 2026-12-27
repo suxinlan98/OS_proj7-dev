@@ -15,7 +15,7 @@ date: 2026 年 12 月
 
 本项目基于 MIT xv6-riscv rev5 及 2026 年 BUAA 扩展版本开展彻底的微内核化重构，面向 RISC-V64 与 LoongArch64 两种架构，将 POSIX 进程管理（`procd`）、定时器多路复用（`timerd`）、VFS（`vfsd`）、三类文件系统（`xv6fsd`/`ext2d`/`fat32d`）、块设备驱动（`virtio_diskd`）、控制台（`consoled`）和串口（`uartd`）整体迁出内核，组织为由单根进程 `init`（PID 1，内嵌 9 服务只读 `services.cpio`）监管的 **九个独立用户态常驻服务**。内核收敛为进程调度、虚拟内存与 COW、能力化纯 IPC 与动态 `kpool`、异常与中断路由、单目标时钟截止期通知（`SYS_timer_ctl`）、逻辑设备映射与总线控制（`dev_map`/`dev_ctl`）及硬件 DMA 静默等基础机制，全部 45 个系统调用由每进程 64 位 `proc_priv::syscall_mask` 统一入口门控，并通过 9/9 类内核 ELF 禁用符号门禁。
 
-围绕用户态服务化后出现的通信、数据传递和生命周期管理问题，项目实现同步 IPC、Capability 权限控制、Memory Grant、命名 Capability、`FROZEN` 预启动装配与 Tier 单向通信约束，并进一步引入基于动态 4 KiB 分块池（`kpool`）与一等门铃事件 `IPC_TAG_ASYNC` 的 AsyncCall 异步请求机制。针对异步请求期间调用方仍可能修改自身地址空间的问题，项目增加 per-process `mm_lock`，配合在途 Grant 计数、请求状态和取消排空机制，协调跨进程内存访问与进程生命周期操作。在服务层，项目将异步请求机制应用于哈希 `bcache`、文件系统后端和 VFS 内部处理；对于控制台输出与输入，则采用 `vfsd → consoled → uartd` 自顶向下 `AsyncCall` 与低水位通知背压机制，消除慢速串口操作对单线程服务的阻塞。
+围绕用户态服务化后出现的通信、数据传递和生命周期管理问题，项目实现同步 IPC、Capability 权限控制、Memory Grant、命名 Capability、`FROZEN` 预启动装配与 Tier 单向通信约束，并进一步引入基于动态 4 KiB 分块池（`kpool`）与定型入站消息信封 `struct ipc_msg`（`IPC_MSG_REQUEST` / `IPC_MSG_NOTIFY` / `IPC_MSG_ASYNC`）的 AsyncCall 异步请求机制。针对异步请求期间调用方仍可能修改自身地址空间的问题，项目增加 per-process `mm_lock`，配合在途 Grant 计数、请求状态和取消排空机制，协调跨进程内存访问与进程生命周期操作。在服务层，项目将异步请求机制应用于哈希 `bcache`、文件系统后端和 VFS 内部处理；对于控制台输出与输入，则采用 `vfsd → consoled → uartd` 自顶向下 `AsyncCall` 与低水位通知背压机制，消除慢速串口操作对单线程服务的阻塞。
 
 在故障处理方面，项目将内核资源清理（含按设备硬件 DMA 静默与失败硬件 `claimed_devs` 永久熔断）与纯事件驱动 `init` 服务监管相结合，保护 `init` 与 `procd` 构成最小不可杀用户态 TCB，支持 `timerd` 0-tick 自愈、驱动透明恢复、根/非根卷统一异步事务自动重挂载以及 `vfsd` 会话重建，并针对多服务并发崩溃落地批量收割与雪崩防误熔断机制。
 
@@ -294,7 +294,7 @@ Memory Grant 与 Capability Grant 职责分离：前者用于在单次请求期�
 
 服务端仍然通过普通 IPC 接收和处理接口获取请求。对于服务端而言，异步请求表现为带有特殊请求标识的 IPC 请求；服务端完成处理后，仍通过相应的回复接口提交结果。
 
-异步请求完成后，内核将完成记录放入对应回复 Endpoint 的完成队列，并通过一等完成事件标签 `IPC_TAG_ASYNC` 通知调用方（与 64 位通知位图事件 `IPC_TAG_NOTIFY` 完全正交）。调用方使用 `ipc_areap` 批量收割完成记录，获取对应 cookie、返回状态及服务端回复数据。
+异步请求完成后，内核将完成记录放入对应回复 Endpoint 的完成队列（维护精确计数 `compq_cnt`），并在调用方执行 `ipc_recv*` / `ipc_reply_recv*` 时通过 96 B 定型消息信封 `struct ipc_msg`（`type == IPC_MSG_ASYNC`，与普通请求 `IPC_MSG_REQUEST` 及 64 位通知位图 `IPC_MSG_NOTIFY` 完全正交，使出站 88 B `ipc_request_msg::tag` 64 位空间零保留）直接弹出并返回首条完成项 `msg.async`（内含剩余完成条数 `more`）。单笔完成（`more == 0`）无需再调用 `ipc_areap`；多笔并发完成（`more > 0`）时，调用方再按需调用 `ipc_areap` 批量收割剩余完成记录。
 
 ![机制图 07 AsyncCall 请求、完成回收与取消](figures/fig07_asynccall_lifecycle.png){ width=96% }
 
@@ -314,7 +314,7 @@ Memory Grant 与 Capability Grant 职责分离：前者用于在单次请求期�
 
 当前实现的 `kpool` 动态容量覆盖全系统理论峰值：`NIPC_EP_MAX = NPROC × NOIPC = 1,216`（静态 `chunk 0` 32 槽、尾部 8 槽专供 `init`/服务 OOM 保底），`NIPC_ASYNC_MAX = NPROC × NIPC_ASYNC_PER_PROC = 1,520`（静态 `chunk 0` 16 槽、尾部 8 槽专供 OOM 保底），单进程最多同时持有 `NIPC_ASYNC_PER_PROC = 20` 个在途异步请求槽位，单个请求最多包含 4 个 Memory Grant。
 
-请求标识 `rcvid` 采用 12 位低位编码（`bit 0` 区分同步/异步，`bits 1..11` 统一承载 `0..2047` 槽索引，高位保留 52 位单调 `ipc_reply_gen` 防 ABA）。回复 Endpoint 维护异步完成队列，并通过一等内核完成门铃 `IPC_TAG_ASYNC` 电平重装唤醒调用方，与 64 位 `IPC_TAG_NOTIFY` 位图正交分离。
+请求标识 `rcvid` 采用 12 位低位编码（`bit 0` 区分同步/异步，`bits 1..11` 统一承载 `0..2047` 槽索引，高位保留 52 位单调 `ipc_reply_gen` 防 ABA）。回复 Endpoint 维护异步完成队列与实时计数 `compq_cnt`，以最高接收优先级通过 `IPC_MSG_ASYNC` 两阶段拷出弹出首条完成项并提示 `more` 余量，与 64 位 `IPC_MSG_NOTIFY` 位图正交分离。
 
 动态 `kpool` + 静态 OOM 保底 + 每进程 20 槽上限既消除了固定小数组导致的并发瓶颈，又在零空闲页 OOM 下保证核心服务持续推进，超配额时明确返回 `EIPC_BUSY` 施加背压。
 
@@ -388,7 +388,7 @@ virtio_diskd 位于文件系统与底层块设备之间，负责处理 VirtIO �
 
 为保持严格自顶向下的能力 DAG（`consoled` 零硬件特权且对 `vfsd` 零反向 `CAP_N` 能力持有），`vfsd` 预留独立的 1-RX（512 B 行缓冲）与 1-TX（1 KiB 写分块）非阻塞 `ipc_acall` 通道驱动 `consoled`，并通过 `VFS_DEFERRED` 释放主循环，确保慢串口永不阻塞其他文件或管道操作。
 
-在底层 `consoled → uartd` 链路上，`uartd` 使用 4096 字节 TX 环形缓冲区（低水位阈值 2048 字节）与 1024 字节 RX 环形缓冲区管理串口收发。当 TX 缓冲区可用空间不足时，`uartd` 立即返回 `UART_AGAIN`（永不阻塞）；`consoled` 记录已写进度并挂起当前请求，待串口中断排空至低水位后，由 `uartd` 通过纯数据面 `CAP_N`（`CONSOLE_NOTIFY_UART_TX`）异步唤醒 `consoled` 继续发送，直至整块写出完毕再经 `ipc_reply` 唤醒 `vfsd`（`IPC_TAG_ASYNC`）。同时 `init` 对 `consoled` 与 `vfsd` 投递分层非复用的生命周期通知（`CONSOLE_NOTIFY_UART_*` / `VFS_NOTIFY_CONSOLE_*`），保证 `uartd` 重启不误杀挂起的 `read(0)`。
+在底层 `consoled → uartd` 链路上，`uartd` 使用 4096 字节 TX 环形缓冲区（低水位阈值 2048 字节）与 1024 字节 RX 环形缓冲区管理串口收发。当 TX 缓冲区可用空间不足时，`uartd` 立即返回 `UART_AGAIN`（永不阻塞）；`consoled` 记录已写进度并挂起当前请求，待串口中断排空至低水位后，由 `uartd` 通过纯数据面 `CAP_N`（`CONSOLE_NOTIFY_UART_TX`）异步唤醒 `consoled` 继续发送，直至整块写出完毕再经 `ipc_reply` 唤醒 `vfsd`（`IPC_MSG_ASYNC`）。同时 `init` 对 `consoled` 与 `vfsd` 投递分层非复用的生命周期通知（`CONSOLE_NOTIFY_UART_*` / `VFS_NOTIFY_CONSOLE_*`），保证 `uartd` 重启不误杀挂起的 `read(0)`。
 
 ![机制图 09 Console 异步解耦：分层通知与低水位背压](figures/fig09_console_tx.png){ width=96% }
 

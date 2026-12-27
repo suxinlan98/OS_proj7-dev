@@ -258,39 +258,39 @@ main(void)
     exit(1);
 
   ipc_loop_init(&timer_loop, recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&timer_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
-      if(req.notify & TIMER_NOTIFY_TICK)
+  struct ipc_msg msg;
+  while(ipc_loop_next(&timer_loop, &msg) == EIPC_OK){
+    if(msg.type == IPC_MSG_NOTIFY){
+      if(msg.notify & TIMER_NOTIFY_TICK)
         handle_tick(recv_cap);
       continue;
     }
-    if(req.tag == IPC_TAG_ASYNC || req.rcvid == 0)
+    if(msg.type != IPC_MSG_REQUEST || msg.req.rcvid == 0)
       continue;
 
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
 
-    switch(req.tag){
+    switch(msg.req.tag){
     case TIMER_OP_PING:
       if(heap_buf != static_buf)
         heap_gc_dead();
       rep.status = 0;
-      ipc_loop_reply(&timer_loop, req.rcvid, &rep);
+      ipc_loop_reply(&timer_loop, msg.req.rcvid, &rep);
       break;
 
     case TIMER_OP_SLEEP: {
-      uint64 delta = req.data[0];
+      uint64 delta = msg.req.data[0];
       if(delta == 0){
         rep.status = 0;
-        ipc_loop_reply(&timer_loop, req.rcvid, &rep);
+        ipc_loop_reply(&timer_loop, msg.req.rcvid, &rep);
         break;
       }
 
       long now_rc = timer_ctl(recv_cap, TIMER_NOTIFY_TICK, armed_deadline);
       if(now_rc < 0){
         rep.status = -1;
-        ipc_loop_reply(&timer_loop, req.rcvid, &rep);
+        ipc_loop_reply(&timer_loop, msg.req.rcvid, &rep);
         break;
       }
       uint64 now = (uint64)now_rc;
@@ -300,9 +300,9 @@ main(void)
       // Clamp deadline below TIMER_DEADLINE_NONE (disarm sentinel) on overflow.
       uint64 max_dl = TIMER_DEADLINE_NONE - 1ULL;
       uint64 dl = (delta > max_dl - now) ? max_dl : (now + delta);
-      if(heap_push(dl, req.rcvid) < 0){
+      if(heap_push(dl, msg.req.rcvid) < 0){
         rep.status = EIPC_NOSPACE;
-        ipc_loop_reply(&timer_loop, req.rcvid, &rep);
+        ipc_loop_reply(&timer_loop, msg.req.rcvid, &rep);
         break;
       }
 
@@ -312,7 +312,7 @@ main(void)
 
     default:
       rep.status = EIPC_INVAL;
-      ipc_loop_reply(&timer_loop, req.rcvid, &rep);
+      ipc_loop_reply(&timer_loop, msg.req.rcvid, &rep);
       break;
     }
   }
