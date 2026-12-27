@@ -21,12 +21,13 @@
 // Conventional process-local label for a daemon's own CAP_R slot
 #define CAP_NAME_SELF   "self"
 
-// Kernel-delivered asynchronous event tags (placed in ipc_request_msg.tag)
-#define IPC_TAG_NOTIFY   (1ULL << 63)          // 64-bit notification bitmask in msg.notify
-#define IPC_TAG_ASYNC    ((1ULL << 63) | 1ULL) // Completed AsyncCall items ready via ipc_areap()
+// Incoming IPC message envelope types (stamped in ipc_msg.type by ipc_recv* / ipc_reply_recv*)
+#define IPC_MSG_REQUEST 1U
+#define IPC_MSG_NOTIFY  2U
+#define IPC_MSG_ASYNC   3U
 
 // Receive filter flags for ipc_recv_flags() / ipc_reply_recv_flags()
-#define IPC_RECV_EVENTS_ONLY (1U << 0)  // Deliver only IPC_TAG_ASYNC / IPC_TAG_NOTIFY (keep sendq queued)
+#define IPC_RECV_EVENTS_ONLY (1U << 0)  // Deliver only IPC_MSG_ASYNC / IPC_MSG_NOTIFY (keep sendq queued)
 
 // Capability access rights
 #define CAP_R           (1U << 0)   // Exclusive receive right (at most 1 per endpoint; non-inheritable)
@@ -53,16 +54,15 @@ struct ipc_grant {
   uint16 flags;                     // Bitmask of IPC_GRANT_R | IPC_GRANT_W
 };
 
-// Standard fixed-size IPC request / notification message (ipc_send / ipc_recv / ipc_call / ipc_call_grant)
+// Standard fixed-size IPC request message (ipc_send / ipc_call / ipc_call_grant / ipc_acall)
 struct ipc_request_msg {
-  uint64 tag;                       // Opcode / message type (or IPC_TAG_NOTIFY / IPC_TAG_ASYNC)
-  uint64 badge;                     // Kernel-stamped sender badge (0 on notify)
-  uint64 notify;                    // Kernel-stamped async notification bitmask (0 on sync msg)
-  uint64 rcvid;                     // Kernel-stamped reply ID (>0 on ipc_call*, 0 on send/notify)
+  uint64 tag;                       // Unreserved 64-bit user opcode / message type
+  uint64 badge;                     // Kernel-stamped sender badge
+  uint64 rcvid;                     // Kernel-stamped reply ID (>0 on ipc_call*/ipc_acall, 0 on send)
   uint64 data[IPC_MSG_WORDS];       // Inline message words
   uint32 grant_len[NIPC_GRANTS];    // Kernel-stamped byte lengths of granted windows
   uint16 grant_flags[NIPC_GRANTS];  // Kernel-stamped rights (IPC_GRANT_R | IPC_GRANT_W) per slot
-  int    sender_pid;                // Kernel-stamped sender PID (0 on notify / kernel hook)
+  int    sender_pid;                // Kernel-stamped sender PID
 };
 
 // Standard fixed-size IPC reply message (ipc_reply / ipc_call resp)
@@ -71,18 +71,30 @@ struct ipc_reply_msg {
   uint64 data[IPC_MSG_WORDS];       // Inline reply words
 };
 
-// Fixed-size AsyncCall completion record reaped via ipc_areap()
+// Fixed-size AsyncCall completion record (delivered in ipc_msg.async and reaped via ipc_areap())
 struct ipc_async_done {
   uint64               cookie;      // Caller-supplied correlation identifier
   int                  ipc_ret;     // EIPC_OK (0) or EIPC_DEAD (-2)
-  int                  reserved;    // Zero padding
+  int                  more;        // Remaining completed items queued on reply_ep after this item (>= 0)
   struct ipc_reply_msg reply;       // Service reply (valid when ipc_ret == EIPC_OK)
 };
 
+// Typed incoming IPC message envelope returned by ipc_recv* / ipc_reply_recv*
+struct ipc_msg {
+  uint32 type;                      // Kernel-stamped: IPC_MSG_REQUEST | IPC_MSG_NOTIFY | IPC_MSG_ASYNC
+  uint32 reserved;                  // Zero padding
+  union {
+    struct ipc_request_msg req;     // Valid when type == IPC_MSG_REQUEST
+    uint64                 notify;  // Valid when type == IPC_MSG_NOTIFY
+    struct ipc_async_done  async;   // Valid when type == IPC_MSG_ASYNC
+  };
+};
+
 _Static_assert(sizeof(struct ipc_grant) == 16, "ipc_grant must be 16 bytes");
-_Static_assert(sizeof(struct ipc_request_msg) == 96, "ipc_request_msg must be 96 bytes");
+_Static_assert(sizeof(struct ipc_request_msg) == 88, "ipc_request_msg must be 88 bytes");
 _Static_assert(sizeof(struct ipc_reply_msg) == 40, "ipc_reply_msg must be 40 bytes");
 _Static_assert(sizeof(struct ipc_async_done) == 56, "ipc_async_done must be 56 bytes");
+_Static_assert(sizeof(struct ipc_msg) == 96, "ipc_msg must be 96 bytes");
 
 struct ipc_endpoint;
 

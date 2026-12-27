@@ -839,13 +839,11 @@ test_timerd_recovery(void)
   if(new_pid <= 0)
     fail("timerd did not restart with a new pid");
 
-  struct ipc_request_msg ev;
-  struct ipc_async_done done;
+  struct ipc_msg ev;
   memset(&ev, 0, sizeof(ev));
-  memset(&done, 0, sizeof(done));
-  if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC ||
-     ipc_areap(rep_r, &done, 1) != 1 ||
-     done.cookie != 0x71E0ULL || done.ipc_ret != EIPC_DEAD)
+  if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC ||
+     ev.async.more != 0 ||
+     ev.async.cookie != 0x71E0ULL || ev.async.ipc_ret != EIPC_DEAD)
     fail("in-flight async TIMER_OP_SLEEP did not fail cleanly with EIPC_DEAD");
   ipc_close(rep_r);
 

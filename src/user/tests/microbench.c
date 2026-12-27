@@ -203,10 +203,10 @@ bench_ipc_notify(void)
   int dt = uptime() - t0;
 
   // Verify coalesced notification bits actually arrived.
-  struct ipc_request_msg msg;
+  struct ipc_msg msg;
   memset(&msg, 0, sizeof(msg));
   if(ipc_recv_flags(rcap, &msg, IPC_RECV_EVENTS_ONLY) != EIPC_OK ||
-     msg.tag != IPC_TAG_NOTIFY || msg.notify != ~0ULL)
+     msg.type != IPC_MSG_NOTIFY || msg.notify != ~0ULL)
     ok = 0;
 
   mb_end("ipc_notify", ok, dt);
@@ -226,16 +226,17 @@ bench_ipc_rtt(void)
   int srv_r = -1;
   int srv_pid = fork_with_caps(&spec, 1, &srv_r);
   if(srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
     uint64 prev = 0;
     for(int i = 0; i < BENCH_IPC_RTT_N + 1; i++){
-      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &msg) != EIPC_OK ||
+         msg.type != IPC_MSG_REQUEST)
         exit(1);
       rep.status = EIPC_OK;
-      rep.data[0] = req.data[0] + 1;
-      prev = req.rcvid;
+      rep.data[0] = msg.req.data[0] + 1;
+      prev = msg.req.rcvid;
     }
     ipc_reply(prev, &rep);
     ipc_close(srv_r);
@@ -349,18 +350,19 @@ bench_grant_size(const char *name, int len, int iters)
   int srv_r = -1;
   int srv_pid = fork_with_caps(&spec, 1, &srv_r);
   if(srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
     uint64 prev = 0;
     for(int i = 0; i < iters + 1; i++){
-      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &msg) != EIPC_OK ||
+         msg.type != IPC_MSG_REQUEST)
         exit(1);
-      if(ipc_grant_read(req.rcvid, 0, g_grant_dst, 0, (uint64)len) != EIPC_OK)
+      if(ipc_grant_read(msg.req.rcvid, 0, g_grant_dst, 0, (uint64)len) != EIPC_OK)
         exit(2);
       rep.status = EIPC_OK;
       rep.data[0] = (uint64)g_grant_dst[0] + (uint64)g_grant_dst[len - 1];
-      prev = req.rcvid;
+      prev = msg.req.rcvid;
     }
     ipc_reply(prev, &rep);
     ipc_close(srv_r);
@@ -421,16 +423,17 @@ bench_async_depth(const char *name, int depth, int total)
   int srv_r = -1;
   int srv_pid = fork_with_caps(&spec, 1, &srv_r);
   if(srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
     uint64 prev = 0;
     for(int i = 0; i < total + 1; i++){
-      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+      if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &msg) != EIPC_OK ||
+         msg.type != IPC_MSG_REQUEST)
         exit(1);
       rep.status = EIPC_OK;
-      rep.data[0] = req.data[0] + 1;
-      prev = req.rcvid;
+      rep.data[0] = msg.req.data[0] + 1;
+      prev = msg.req.rcvid;
     }
     ipc_reply(prev, &rep);
     ipc_close(srv_r);
@@ -444,14 +447,16 @@ bench_async_depth(const char *name, int depth, int total)
   }
 
   // Warmup 1 async call so server is parked inside ipc_reply_recv.
-  struct ipc_request_msg req, ev;
+  struct ipc_request_msg req;
+  struct ipc_msg ev;
   struct ipc_async_done done[BENCH_ASYNC_BATCH];
   memset(&req, 0, sizeof(req));
   int ok = 1;
   if(ipc_acall(srv_w, rep_r, 999999ULL, &req, 0, 0) != EIPC_OK ||
      ipc_recv(rep_r, &ev) != EIPC_OK ||
-     ipc_areap(rep_r, done, 1) != 1 ||
-     done[0].ipc_ret != EIPC_OK)
+     ev.type != IPC_MSG_ASYNC ||
+     ev.async.more != 0 ||
+     ev.async.ipc_ret != EIPC_OK)
     ok = 0;
 
   mb_start(name, total, depth);
@@ -468,18 +473,21 @@ bench_async_depth(const char *name, int depth, int total)
     }
     if(!ok)
       break;
-    // Drain any already-completed items first; block only when none ready.
-    int n = ipc_areap(rep_r, done, BENCH_ASYNC_BATCH);
-    if(n == 0){
-      if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.tag != IPC_TAG_ASYNC){
+    // ipc_recv delivers the head completion directly (without blocking when
+    // already queued); call ipc_areap only when ev.async.more > 0.
+    if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC){
+      ok = 0;
+      break;
+    }
+    done[0] = ev.async;
+    int n = 1;
+    if(ev.async.more > 0){
+      int r = ipc_areap(rep_r, done + 1, BENCH_ASYNC_BATCH - 1);
+      if(r <= 0){
         ok = 0;
         break;
       }
-      n = ipc_areap(rep_r, done, BENCH_ASYNC_BATCH);
-    }
-    if(n <= 0){
-      ok = 0;
-      break;
+      n += r;
     }
     for(int k = 0; k < n; k++){
       if(done[k].ipc_ret != EIPC_OK ||
@@ -1286,16 +1294,17 @@ bench_smp_ipc4(void)
       if(spid == 0){
         close(rdy[1]);
         close(go[0]);
-        struct ipc_request_msg req;
+        struct ipc_msg msg;
         struct ipc_reply_msg rep;
         memset(&rep, 0, sizeof(rep));
         uint64 prev = 0;
         for(int i = 0; i < BENCH_SMP_IPC_N + 1; i++){
-          if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &req) != EIPC_OK)
+          if(ipc_reply_recv(srv_r, prev, prev ? &rep : 0, &msg) != EIPC_OK ||
+             msg.type != IPC_MSG_REQUEST)
             exit(1);
           rep.status = EIPC_OK;
-          rep.data[0] = req.data[0] + 1;
-          prev = req.rcvid;
+          rep.data[0] = msg.req.data[0] + 1;
+          prev = msg.req.rcvid;
         }
         ipc_reply(prev, &rep);
         ipc_close(srv_r);

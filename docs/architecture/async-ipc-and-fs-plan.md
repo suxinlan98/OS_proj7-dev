@@ -87,13 +87,13 @@
   struct ipc_async_done {
     uint64               cookie;    // 提交时传入的关联标识
     int                  ipc_ret;   // EIPC_OK (0) 或 EIPC_DEAD (-2)
-    int                  reserved;
+    int                  more;      // remaining completed items on reply_ep->compq
     struct ipc_reply_msg reply;     // status + data[IPC_MSG_WORDS]
   };
   _Static_assert(sizeof(struct ipc_async_done) == 56, "ipc_async_done size");
 
   // 提交异步调用（6 参数，永不阻塞；要求 target_cap 具 CAP_W 且满足 EIPC_TOPO，reply_cap 具本进程 CAP_R）
-  // 完成时自动挂入 reply_cap 的 compq 并以一等门铃事件 IPC_TAG_ASYNC 唤醒 ipc_reply_recv()
+  // 完成时自动挂入 reply_cap 的 compq，由 ipc_recv* / ipc_reply_recv* 直接以 IPC_MSG_ASYNC 弹出首条并提示 more
   int ipc_acall(int target_cap, int reply_cap, uint64 cookie,
                 const struct ipc_request_msg *req,
                 const struct ipc_grant *grants, int ngrants);
@@ -101,7 +101,7 @@
   // 非阻塞批量收割已完成项：返回实际取出的条数 (0..max_n)，或 < 0 错误码
   int ipc_areap(int reply_cap, struct ipc_async_done *out, int max_n);
   ```
-  - *优势*：`ipc_request_msg`（96 B）与 `ipc_reply_msg`（40 B）完全正交不混用；8 笔磁盘 I/O 同时完成只需 **1 次 `ipc_areap`** 批量拷出；调用方通过 `max_n` 控制单轮收割预算，防止高频完成事件饿死 `sendq` 请求；因为 `notify_pending` 在 `do_ipc_recv_inner` 中是 Priority 1（高于 `sendq`），即使 `sendq` 塞满新请求也绝不会阻塞在途完成通知导致死锁。
+  - *优势*：出站 `ipc_request_msg`（88 B，移除 `notify` 字段且 64 位 `tag` 全空间无保留）、`ipc_reply_msg`（40 B）与入站定型信封 `ipc_msg`（96 B：`IPC_MSG_REQUEST` / `IPC_MSG_NOTIFY` / `IPC_MSG_ASYNC`）完全正交不混用；单笔完成（`more == 0`）直接由 `ipc_recv*` / `ipc_reply_recv*` 一步返回、**零 `ipc_areap` 陷入**，多笔磁盘 I/O 同时完成（`more > 0`）再通过 **1 次 `ipc_areap`** 批量拷出其余项；因为 `compq` 在 `do_ipc_recv_inner` 中是 Priority 1（高于 `notify_pending` 与 `sendq`），即使 `sendq` 塞满新请求也绝不会阻塞在途完成投递导致死锁。
 - **方案 B（备选）：`ipc_reply_recv` 直接返回 `IPC_TAG_REPLY`**
   - 仅新增 `ipc_acall` 1 个系统调用；将 `compq` 作为 `do_ipc_recv_inner` 的 Priority 2（排在 `notify_pending` 后、`sendq` 前），扩充 `ipc_request_msg` 增加 `cookie`、`reply_ret`、`reply_status` 字段（112 B）。单笔省 1 次 `areap` 陷入，但多笔完成需逐笔陷入且混用请求/应答结构。
 
@@ -166,10 +166,10 @@
 上述三项任务已全部在 `feat/async-ipc-and-fs` 上分步原子实现并通过双架构全量回归：
 
 1. **任务 1：内核 `AsyncCall` 原语（[ipc.h](../../src/kernel/include/ipc.h)、[ipc.c](../../src/kernel/ipc/ipc.c)、[ipctest.c](../../src/user/tests/ipctest.c)）**
-   - 采用一等门铃事件 `IPC_TAG_ASYNC` + `ipc_acall` / `ipc_areap` + 56 B `struct ipc_async_done`（由最初的 `IPC_NOTIFY_ASYNC` 演进为独立内核事件标签 `IPC_TAG_ASYNC`，彻底释放全部 64 位 `notify` 位图给 `CAP_N` / IRQ / `pm_bind` / `timer_ctl`），单进程上限 `NIPC_ASYNC_PER_PROC = 20`，并由最初的定长池进一步演进为 `chunk 0` 静态 OOM 保底池（`NIPC_EP_STATIC = 32` / `NIPC_ASYNC_STATIC = 16`，尾部各保留 8 槽供 `init` 与常驻服务 OOM 保底）+ 锁外按需 4 KiB 页分块扩展与空页自动 `kfree` 回收（全系统上限 `NIPC_EP_MAX = NPROC * NOIPC = 1216`、`NIPC_ASYNC_MAX = NPROC * NIPC_ASYNC_PER_PROC = 1520`）；
+   - 采用 96 B 入站定型信封 `struct ipc_msg`（`IPC_MSG_REQUEST` / `IPC_MSG_NOTIFY` / `IPC_MSG_ASYNC`，将出站 `ipc_request_msg` 精简至 88 B 并彻底释放全部 64 位 `req.tag` 与 64 位 `notify` 位图）+ `ipc_acall` / `ipc_areap` + 56 B `struct ipc_async_done`（含剩余完成计数 `more`，`more == 0` 由 `ipc_recv*` 一步直收免 `ipc_areap`），单进程上限 `NIPC_ASYNC_PER_PROC = 20`，并采用 `chunk 0` 静态 OOM 保底池（`NIPC_EP_STATIC = 32` / `NIPC_ASYNC_STATIC = 16`，尾部各保留 8 槽供 `init` 与常驻服务 OOM 保底）+ 锁外按需 4 KiB 页分块扩展与空页自动 `kfree` 回收（全系统上限 `NIPC_EP_MAX = NPROC * NOIPC = 1216`、`NIPC_ASYNC_MAX = NPROC * NIPC_ASYNC_PER_PROC = 1520`）；
    - 统一 12 位低位 `rcvid` 编码（`bit 0` 区分同步/异步，`bits 1..11` 统一承载 `0..2047` 索引，高位保留 52 位 `ipc_reply_gen`，异步槽索引严格仅在 `async_lock` 内经 `async_slot_by_idx_locked` 解析以防空页 `kfree` 后 SMP UAF，端点通过 `refcnt + mem_pins` 保障指针生命周期），`ep->sendq` 使用轻量 `ipc_sq_node` 统一维护同步与异步请求严格 FIFO；
    - 确立严格单端点锁序 `ep->lock -> async_lock -> p->lock`（绝不同时持有两把 `ep->lock`），引入 `ASYNC_COMPLETING` / `ASYNC_DETACHING` 两阶段交接彻底消除锁反转与丢失唤醒；
-   - `ep_has_potential_producers_locked()` 纳入 `async_inflight_refs` 与 `compq_head`，使纯 `CAP_R` 私有回复端点可直接等待 `ipc_acall` 而不误报 `EIPC_DEAD`；`ipc_areap()` 在部分收割后自动重装 `ep->async_pending`（`IPC_TAG_ASYNC`）、排空后清除该标志防止空转；`ipc_close(reply_cap)` 与 `ipc_proc_clear_image()` 同步取消并排空绑定槽位与 `grant_in_use`，即刻归还配额。
+   - `ep_has_potential_producers_locked()` 与 `ep_has_potential_event_producers_locked()` 纳入 `ep_async_refs` 与 `compq_head`，使纯 `CAP_R` 私有回复端点可直接等待 `ipc_acall` 并在 `EIPC_DEAD` 前排空已完成项；`do_ipc_recv_inner()` 与 `sys_ipc_areap()` 均采用两阶段先 `copyout` 后弹出 `compq`（维护精确 `ep->compq_cnt` 与 `more` 计数，坏地址 `copyout` 失败绝不丢包）；`ipc_close(reply_cap)` 与 `ipc_proc_clear_image()` 同步取消并排空绑定槽位与 `grant_in_use`，即刻归还配额。
 2. **任务 2：`*fsd`（`bcache` + `xv6fs_log` + `fs_server`）异步化（[bcache.c](../../src/user/lib/bcache.c)、[xv6fs_log.c](../../src/user/srv/xv6fs_log.c)、[fs_server.c](../../src/user/srv/fs_server.c)、[bcachetest.c](../../src/user/tests/bcachetest.c)）**
    - 为 `bcache` 提供双通道异步挂载 `bcache_attach_async(bc, event_cap, pipe_cap)`：专用 `pipe_cap` 支撑 `bcache_flush()` / `bcache_write_contig()` / `bcache_write_runs()` 及 `xv6fs_log.c` `write_log()` / `install_trans()` 阶段内最多 `BCACHE_PIPE_SLOTS = 8` 批并发写流水线（严格保持 WAL 四阶段屏障）；`event_cap`（即 `fs_srv->recv_cap`）支撑 `bcache_try_read()` / `bcache_prefetch()` 非阻塞冷读、同块去重与临时 `B_ERROR` 错误传播（避免错误重试死循环）；
    - `fs_server` 增加 `FS_ERR_AGAIN` 挂起表 `waiters[32]`，并通过内核 `IPC_RECV_EVENTS_ONLY` 接收过滤标志与单槽 `barrier_req` 将后续阻塞屏障请求直接保留在内核 `ep->sendq` FIFO 队列中（移除原定长 `deferred[32]` 缓冲数组），使三大后端（`xv6fsd` / `ext2d` / `fat32d`）的并发 `FS_OP_READ`（及 `xv6fsd` `FS_OP_LOOKUP`）异步推进且缓存命中 / `FS_OP_STAT` / `FS_OP_PING` 可插队响应，写/变更/卸载及超出 `FS_MAX_WAITERS` 的请求则无丢失有序等待活跃读批完成后原子执行。

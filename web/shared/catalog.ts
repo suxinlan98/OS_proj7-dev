@@ -546,7 +546,7 @@ export const KERNEL_SOURCES = (arch: Arch): SourceLink[] => [
     highlightEnd: 2816,
     anchor: 'sys_ipc_acall(void)',
     spanLines: 48,
-    note: '提供 ipc_acall / ipc_areap 非阻塞请求与一等 IPC_TAG_ASYNC 门铃，底层由动态页分块 kpool 支撑',
+    note: '提供 ipc_acall / ipc_areap 非阻塞请求与 IPC_MSG_ASYNC 直收快路径（more 计数），底层由动态页分块 kpool 支撑',
   },
   {
     label: `hal.c (${ARCH_PROFILES[arch].shortLabel}) · 硬件 DMA 静默`,
@@ -1333,9 +1333,9 @@ export const IPC_LAB_CATALOG: Record<IpcLabCaseId, IpcLabCaseMeta> = {
     title: 'AsyncCall 并发管线 vs 同步串行',
     category: 'compare',
     categoryLabel: '机制对比',
-    tagline: '6 笔并发提交 · IPC_TAG_ASYNC 门铃 · 崩溃 1:1 EIPC_DEAD',
+    tagline: '6 笔并发提交 · IPC_MSG_ASYNC 直收+批量收割 · 崩溃 1:1 EIPC_DEAD',
     summary:
-      '同一模拟慢 I/O 服务（经 timerd 延时 1 tick）处理 6 笔请求：同步 ipc_call 逐笔阻塞约 6 ticks，而 ipc_acall/ipc_areap 经动态 kpool 一次性非阻塞压入全部 6 笔并由一等 IPC_TAG_ASYNC 门铃逆序收割，同时验证服务中途崩溃时 3/3 确定性收割 EIPC_DEAD。',
+      '同一模拟慢 I/O 服务（经 timerd 延时 1 tick）处理 6 笔请求：同步 ipc_call 逐笔阻塞约 6 ticks，而 ipc_acall 经动态 kpool 一次性非阻塞压入全部 6 笔并由 IPC_MSG_ASYNC（直载首笔 + more 余量提示按需 ipc_areap）逆序收割，同时验证服务中途崩溃时 3/3 确定性收割 EIPC_DEAD。',
     syscalls: ['ipc_call_grant', 'ipc_acall', 'ipc_areap', 'ipc_recv'],
     sources: [
       {
@@ -1345,7 +1345,7 @@ export const IPC_LAB_CATALOG: Record<IpcLabCaseId, IpcLabCaseMeta> = {
         highlightEnd: 2824,
         anchor: 'sys_ipc_acall(void)',
         spanLines: 56,
-        note: '动态页分块 kpool 支撑的异步请求槽池，配合一等 IPC_TAG_ASYNC 事件门铃实现零队头阻塞收割',
+        note: '动态页分块 kpool 支撑的异步请求槽池，配合 96B ipc_msg 的 IPC_MSG_ASYNC 直收快路径与 more 批量收割实现零队头阻塞',
       },
       {
         label: 'ipcdemo.c · demo_async 同步/异步实测对比',
@@ -1364,9 +1364,9 @@ export const IPC_LAB_CATALOG: Record<IpcLabCaseId, IpcLabCaseMeta> = {
     title: '内核直连 IPC vs 用户态 POSIX Pipe',
     category: 'compare',
     categoryLabel: '性能对比',
-    tagline: '2000 轮实机往返 (96B/40B) · 直观量化微内核传输开销',
+    tagline: '2000 轮实机往返 (88B/40B) · 直观量化微内核传输开销',
     summary:
-      '在当前实机 QEMU 连续执行 2000 轮 96B/40B 双向往返，对比直接走内核 ipc_call + ipc_reply_recv 直移交与经由 vfsd 转发的 POSIX pipe(write/read)，实测揭示纯机制 IPC 传输层本身的极低路径成本。',
+      '在当前实机 QEMU 连续执行 2000 轮 88B/40B 双向往返，对比直接走内核 ipc_call + ipc_reply_recv 直移交与经由 vfsd 转发的 POSIX pipe(write/read)，实测揭示纯机制 IPC 传输层本身的极低路径成本。',
     syscalls: ['ipc_call', 'ipc_reply_recv', 'pipe', 'read', 'write'],
     sources: [
       {

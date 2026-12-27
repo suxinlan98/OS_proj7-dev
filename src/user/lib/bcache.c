@@ -526,17 +526,23 @@ bcache_mark_dirty(struct bcache *bc, struct bbuf *b)
 static int
 bcache_pipe_reap(int pipe_cap, struct ipc_async_done *done, int max_n)
 {
-  int n = ipc_areap(pipe_cap, done, max_n);
-  if(n != 0)
-    return n;
+  if(max_n <= 0)
+    return EIPC_INVAL;
   for(;;){
-    struct ipc_request_msg ev;
+    struct ipc_msg ev;
     int rc = ipc_recv(pipe_cap, &ev);
     if(rc != EIPC_OK)
       return rc;
-    n = ipc_areap(pipe_cap, done, max_n);
-    if(n != 0)
-      return n;
+    if(ev.type != IPC_MSG_ASYNC)
+      continue;
+    done[0] = ev.async;
+    int got = 1;
+    if(ev.async.more > 0 && max_n > 1){
+      int extra = ipc_areap(pipe_cap, done + 1, max_n - 1);
+      if(extra > 0)
+        got += extra;
+    }
+    return got;
   }
 }
 

@@ -978,69 +978,76 @@ on_exec_async_done(int idx, const struct ipc_async_done *done)
 // ---- Async completion & pending queue pumps ----
 
 static void
+pm_complete_one_async(const struct ipc_async_done *d)
+{
+  uint slot = (uint)(d->cookie & 0xffULL);
+  if(slot >= PM_MAX_ASYNC)
+    return;
+  struct pm_async_slot *a = &async_slots[slot];
+  if(a->kind == PM_ASYNC_NONE || a->cookie != d->cookie)
+    return;
+
+  struct pm_async_slot cur = *a;
+  pm_async_free(a);
+
+  if(cur.kind == PM_ASYNC_FORK){
+    struct pm_proc *parent = find_pm_proc(cur.ppid);
+    struct pm_proc *child = find_pm_proc(cur.cpid);
+    int vfs_ok = (d->ipc_ret == EIPC_DEAD) ||
+                 (d->ipc_ret == EIPC_OK && d->reply.status == 0);
+    int parent_ok = (parent != 0 && parent->state == PM_P_LIVE &&
+                     !parent->exit_pending);
+
+    // Resume frozen child only if parent is live and VFS cloned FDs (or vfsd
+    // is down); otherwise roll back cloned FDs and abort child.
+    if(child != 0 && parent_ok && vfs_ok && proc_resume(cur.cpid, 0) == 0){
+      child->state = PM_P_LIVE;
+      (void)pm_reply_direct(cur.rcvid, cur.cpid, 0);
+    } else {
+      if(child != 0){
+        if(d->ipc_ret == EIPC_OK && d->reply.status == 0){
+          // Clean cloned VFS FDs before releasing child's FROZEN kernel slot.
+          child->aborted_frozen = 1;
+          child->state = PM_P_EXITING_VFS;
+          child->exit_vfs_sent = 0;
+          (void)pm_submit_vfs_exit_proc(child);
+        } else {
+          (void)proc_abort(cur.cpid);
+          memset(child, 0, sizeof(*child));
+        }
+      } else {
+        (void)proc_abort(cur.cpid);
+      }
+      if(parent_ok)
+        (void)pm_reply_direct(cur.rcvid, -1, 0);
+    }
+    pm_check_deferred_exit(cur.ppid);
+  } else if(cur.kind == PM_ASYNC_EXIT){
+    struct pm_proc *pp = find_pm_proc(cur.cpid);
+    if(pp != 0 && pp->state == PM_P_EXITING_VFS){
+      if(pp->aborted_frozen){
+        (void)proc_abort(pp->pid);
+        memset(pp, 0, sizeof(*pp));
+      } else {
+        pp->state = PM_P_ZOMBIE;
+        pm_try_wake_waiter(pp->ppid);
+      }
+    }
+  } else if(cur.kind == PM_ASYNC_EXEC){
+    on_exec_async_done(cur.exec_idx, d);
+  }
+}
+
+static void
 pm_pump_async_completions(void)
 {
   struct ipc_async_done done[PM_MAX_ASYNC];
   int n;
   while((n = ipc_areap(pm_recv_cap, done, PM_MAX_ASYNC)) > 0){
-    for(int i = 0; i < n; i++){
-      uint slot = (uint)(done[i].cookie & 0xffULL);
-      if(slot >= PM_MAX_ASYNC)
-        continue;
-      struct pm_async_slot *a = &async_slots[slot];
-      if(a->kind == PM_ASYNC_NONE || a->cookie != done[i].cookie)
-        continue;
-
-      struct pm_async_slot cur = *a;
-      pm_async_free(a);
-
-      if(cur.kind == PM_ASYNC_FORK){
-        struct pm_proc *parent = find_pm_proc(cur.ppid);
-        struct pm_proc *child = find_pm_proc(cur.cpid);
-        int vfs_ok = (done[i].ipc_ret == EIPC_DEAD) ||
-                     (done[i].ipc_ret == EIPC_OK && done[i].reply.status == 0);
-        int parent_ok = (parent != 0 && parent->state == PM_P_LIVE &&
-                         !parent->exit_pending);
-
-        // Resume frozen child only if parent is live and VFS cloned FDs (or vfsd
-        // is down); otherwise roll back cloned FDs and abort child.
-        if(child != 0 && parent_ok && vfs_ok && proc_resume(cur.cpid, 0) == 0){
-          child->state = PM_P_LIVE;
-          (void)pm_reply_direct(cur.rcvid, cur.cpid, 0);
-        } else {
-          if(child != 0){
-            if(done[i].ipc_ret == EIPC_OK && done[i].reply.status == 0){
-              // Clean cloned VFS FDs before releasing child's FROZEN kernel slot.
-              child->aborted_frozen = 1;
-              child->state = PM_P_EXITING_VFS;
-              child->exit_vfs_sent = 0;
-              (void)pm_submit_vfs_exit_proc(child);
-            } else {
-              (void)proc_abort(cur.cpid);
-              memset(child, 0, sizeof(*child));
-            }
-          } else {
-            (void)proc_abort(cur.cpid);
-          }
-          if(parent_ok)
-            (void)pm_reply_direct(cur.rcvid, -1, 0);
-        }
-        pm_check_deferred_exit(cur.ppid);
-      } else if(cur.kind == PM_ASYNC_EXIT){
-        struct pm_proc *pp = find_pm_proc(cur.cpid);
-        if(pp != 0 && pp->state == PM_P_EXITING_VFS){
-          if(pp->aborted_frozen){
-            (void)proc_abort(pp->pid);
-            memset(pp, 0, sizeof(*pp));
-          } else {
-            pp->state = PM_P_ZOMBIE;
-            pm_try_wake_waiter(pp->ppid);
-          }
-        }
-      } else if(cur.kind == PM_ASYNC_EXEC){
-        on_exec_async_done(cur.exec_idx, &done[i]);
-      }
-    }
+    for(int i = 0; i < n; i++)
+      pm_complete_one_async(&done[i]);
+    if(done[n - 1].more == 0)
+      break;
   }
 }
 
@@ -1458,24 +1465,26 @@ main(void)
   procd_drain_exits();
 
   ipc_loop_init(&pm_loop, pm_recv_cap);
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&pm_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_ASYNC){
-      pm_pump_async_completions();
+  struct ipc_msg msg;
+  while(ipc_loop_next(&pm_loop, &msg) == EIPC_OK){
+    if(msg.type == IPC_MSG_ASYNC){
+      pm_complete_one_async(&msg.async);
+      if(msg.async.more > 0)
+        pm_pump_async_completions();
       pm_pump_pending();
       continue;
     }
-    if(req.tag == IPC_TAG_NOTIFY){
-      if(req.notify & PM_NOTIFY_EXIT)
+    if(msg.type == IPC_MSG_NOTIFY){
+      if(msg.notify & PM_NOTIFY_EXIT)
         procd_drain_exits();
       pm_pump_pending();
       continue;
     }
 
-    if(req.rcvid == 0)
+    if(msg.type != IPC_MSG_REQUEST || msg.req.rcvid == 0)
       continue;
 
-    pm_dispatch_request(&req);
+    pm_dispatch_request(&msg.req);
     pm_pump_pending();
   }
 

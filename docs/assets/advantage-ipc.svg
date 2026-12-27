@@ -60,7 +60,7 @@
     <rect x="136" y="394" width="132" height="24" rx="5" fill="#F1F5F9" stroke="#CBD5E1"/>
     <text x="202" y="410" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#334155">receiver_epoch</text>
     <text x="48" y="436" font-size="10.2" fill="#475569">4 KiB 分块动态池 + 静态 OOM 保底</text>
-    <text x="48" y="452" font-size="10.2" fill="#475569">IPC_TAG_ASYNC 与 64b NOTIFY 正交</text>
+    <text x="48" y="452" font-size="10.2" fill="#475569">96B ipc_msg 信封 · ASYNC/NOTIFY 正交</text>
     <text x="48" y="469" font-size="10" fill="#475569">旧代次 → ksources / IRQ 绑定自动失效</text>
 
     <rect x="38" y="488" width="240" height="226" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
@@ -106,7 +106,7 @@
     <line x1="440" y1="427" x2="440" y2="436" stroke="#3B82F6" stroke-width="2" marker-end="url(#ipBlue)"/>
 
     <rect x="320" y="439" width="240" height="54" rx="8" fill="#DCFCE7" stroke="#34D399"/>
-    <text x="440" y="459" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065F46">5 回复 / IPC_TAG_ASYNC 批量收割</text>
+    <text x="440" y="459" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065F46">5 回复 / IPC_MSG_ASYNC 直收+批量</text>
     <text x="440" y="476" text-anchor="middle" font-size="10.2" fill="#166534">ipc_areap() 收割；崩溃 1:1 投递 EIPC_DEAD</text>
 
     <text x="322" y="517" font-size="11.5" font-weight="700" fill="#334155">grant 槽位（NIPC_GRANTS = 4）</text>

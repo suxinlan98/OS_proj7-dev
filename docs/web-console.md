@@ -15,7 +15,7 @@
 | **`01 分层拓扑与 IPC 自愈` + `</> 查看源码`** | Demo 质量 · 设计精巧度 · 运行稳定性 | 一眼看清 12 节点多级用户态 DAG（`sh` / `init` + `procd` / `vfsd` + 3×FS / `consoled` + `virtio_diskd` / `uartd` / `timerd` + Kernel TCB）、用户/内核特权边界、`EIPC_TOPO` 单向截断、同步 IPC 与 `CAP_N` 异步通知；任意点击 10 个核心进程实机 `kill` 验证自愈/防杀（`init` + `procd`）/熔断，并直链真实 `src/` 源码 |
 | **`02 三卷文件系统`（实机命令 1:1 映射）** | 功能完成度 · 运行稳定性 | 同时操作 `xv6fs`（`/`）、`ext2`（`/mnt`）、`FAT32`（`/fat`，含 LFN），验证跨卷复制、在线强杀单卷服务时其余卷零中断、异步事务重挂与离线 `fsck` 一致性检查 |
 | **`03 双架构性能与不变量验真`** | 设计精巧度 · 功能完成度 · 运行稳定性 | 实时解析磁盘 `build/{riscv,loongarch}/kernel/kernel` ELF `.text`/`.symtab` 9/9 门禁与 `src/kernel/**/*.{c,S}` 源码 LOC 对照宏内核基线（`c4efc2f`），同屏对比双架构端到端 **2.7×–6.3×** 提速，并支持实机跑 `vfsbench` 及 4 项核心不变量测试（`ipctest` 19 项 / `svcrecovertest` 全 8 服务 / `fscktest` / `dvmmaptest+pmemtest`） |
-| **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 零内核修改、零新增 syscall，通过轻量用户态程序 `ipcdemo`（基于 `proc_fork_cfg`、`proclist`、`timerd` 与 `IPC_TAG_ASYNC`）实机演示 Badge 防伪造、`EIPC_TOPO` 单调升层与死锁截断、零拷贝 Grant 越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
+| **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 零内核修改、零新增 syscall，通过轻量用户态程序 `ipcdemo`（基于 `proc_fork_cfg`、`proclist`、`timerd` 与 `IPC_MSG_ASYNC`）实机演示 Badge 防伪造、`EIPC_TOPO` 单调升层与死锁截断、零拷贝 Grant 越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
 | **`MOD.B // LIVE QEMU PTY` + 交互式图文导览** | Demo 质量 · 现场答辩效率 | 100% 真实 QEMU 伪终端输出杜绝“假动画”质疑；8 步自控节奏交互引导框配合通俗中文讲解、定制 SVG 原理配图、一键实机演示与源码直达，零语音打扰、零节奏强推，随时无缝自由探索 |
 
 ---
@@ -65,8 +65,8 @@
   1. **`01 能力权限与防伪造 Badge`（攻防）**：工厂句柄拒收发（`EIPC_PERM`）、单 `CAP_R` 唯一性（`EIPC_BUSY`）、scoped `CAP_GRANT_W` 单调性防篡改（`EIPC_PERM`）、`proc_fork_cfg` / `fork()` 自动剥离管理能力（`CLOFORK`）、伪造 `req.badge=0xDEADBEEF` 被内核强制覆写为 `0xCAFE1234`。
   2. **`02 EIPC_TOPO 分层死锁截断`（攻防）**：普通进程通过 `proc_fork_cfg` 越权申请服务层 `Tier 100` 与运行期 `proc_set_tier` 遭拒、单调升层 `20→30` 放行而降层 `20→15`/`30→20` 遭拒、`Mid(20)→Leaf(30)` 合法下行放行、逆向/同层/自呼即时返回 `EIPC_TOPO (-7)`、`CAP_N` 异步通知合法上行。
   3. **`03 零拷贝临时内存授权边界`（攻防）**：`ipc_call_grant` 隐藏调用方 VA，攻击只读窗写入（`EIPC_PERM`）、越界读取（`EIPC_INVAL`）、读只写窗（`EIPC_PERM`）及回复后重用 `rcvid` 读取（`EIPC_DEAD` 自动撤销）。
-  4. **`04 AsyncCall 并发管线 vs 同步串行`（对比）**：同负载 6 笔经 `timerd` 慢 I/O 请求实测对比同步串行 `ipc_call` 与经动态 `kpool` + `IPC_TAG_ASYNC` 门铃的非阻塞并发 `ipc_acall`/`ipc_areap`（峰值并发 `peak=6`、逆序 Cookie `[5,4,3,2,1,0]` 收割与服务中途崩溃 3/3 `EIPC_DEAD` 确定性回收）。
-  5. **`05 内核直连 IPC vs 用户态 POSIX Pipe`（对比）**：2000 轮 `96B/40B` 往返实测对比内核直连 `ipc_call + ipc_reply_recv` 与经由 `vfsd` 转发的 `pipe(write/read)`。
+  4. **`04 AsyncCall 并发管线 vs 同步串行`（对比）**：同负载 6 笔经 `timerd` 慢 I/O 请求实测对比同步串行 `ipc_call` 与经动态 `kpool` + `IPC_MSG_ASYNC` 直收+批量收割的非阻塞并发 `ipc_acall`/`ipc_areap`（峰值并发 `peak=6`、逆序 Cookie `[5,4,3,2,1,0]` 收割与服务中途崩溃 3/3 `EIPC_DEAD` 确定性回收）。
+  5. **`05 内核直连 IPC vs 用户态 POSIX Pipe`（对比）**：2000 轮 `88B/40B` 往返实测对比内核直连 `ipc_call + ipc_reply_recv` 与经由 `vfsd` 转发的 `pipe(write/read)`。
 - 前端同时展示客机真实 `uptime()` ticks（10 Hz）与服务端 UART 流式实测宿主机 `wallMs`，并渲染含真实子进程 PID 与拦截标记的交互式 SVG 泳道图与源码直达入口。
 
 ### 6. 常驻右模块 `MOD.B // LIVE QEMU PTY`

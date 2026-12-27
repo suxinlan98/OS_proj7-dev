@@ -426,39 +426,41 @@ main(void)
   ipc_loop_init(&srv_loop, recv_cap);
   pull_uart_rx();
 
-  struct ipc_request_msg req;
-  while(ipc_loop_next(&srv_loop, &req) == EIPC_OK){
-    if(req.tag == IPC_TAG_NOTIFY){
+  struct ipc_msg msg;
+  while(ipc_loop_next(&srv_loop, &msg) == EIPC_OK){
+    if(msg.type == IPC_MSG_NOTIFY){
       // On UART_RESTART, re-pull RX and retry any parked TX against the new uartd.
-      if(req.notify & CONSOLE_NOTIFY_UART_DOWN)
+      if(msg.notify & CONSOLE_NOTIFY_UART_DOWN)
         fail_pending_tx();
-      if(req.notify & (CONSOLE_NOTIFY_UART_RX | CONSOLE_NOTIFY_UART_RESTART))
+      if(msg.notify & (CONSOLE_NOTIFY_UART_RX | CONSOLE_NOTIFY_UART_RESTART))
         pull_uart_rx();
-      if(req.notify & (CONSOLE_NOTIFY_UART_TX | CONSOLE_NOTIFY_UART_RESTART))
+      if(msg.notify & (CONSOLE_NOTIFY_UART_TX | CONSOLE_NOTIFY_UART_RESTART))
         pump_pending_tx();
       continue;
     }
+    if(msg.type != IPC_MSG_REQUEST)
+      continue;
 
-    if(req.tag == CONSOLE_OP_PING){
-      if(req.rcvid != 0){
+    if(msg.req.tag == CONSOLE_OP_PING){
+      if(msg.req.rcvid != 0){
         struct ipc_reply_msg rep;
         memset(&rep, 0, sizeof(rep));
         rep.status = 0;
-        ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+        ipc_loop_reply(&srv_loop, msg.req.rcvid, &rep);
         ipc_loop_flush(&srv_loop);
       }
       pull_uart_rx();
-    } else if(req.tag == CONSOLE_OP_WRITE){
-      if(req.rcvid != 0)
-        handle_write(&req);
-    } else if(req.tag == CONSOLE_OP_READ){
-      if(req.rcvid != 0)
-        handle_read(&req);
-    } else if(req.rcvid != 0){
+    } else if(msg.req.tag == CONSOLE_OP_WRITE){
+      if(msg.req.rcvid != 0)
+        handle_write(&msg.req);
+    } else if(msg.req.tag == CONSOLE_OP_READ){
+      if(msg.req.rcvid != 0)
+        handle_read(&msg.req);
+    } else if(msg.req.rcvid != 0){
       struct ipc_reply_msg rep;
       memset(&rep, 0, sizeof(rep));
       rep.status = EIPC_INVAL;
-      ipc_loop_reply(&srv_loop, req.rcvid, &rep);
+      ipc_loop_reply(&srv_loop, msg.req.rcvid, &rep);
     }
   }
 

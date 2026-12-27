@@ -27,7 +27,8 @@ struct badge_child_report {
   int    recv_on_w_rc;
   int    call_rc;
   uint64 obs_badge;
-  uint64 obs_notify;
+  uint64 obs_tag;
+  uint32 obs_type;
   int    obs_sender_pid;
 };
 
@@ -208,7 +209,7 @@ demo_badge(void)
     return 1;
   }
 
-  struct ipc_request_msg dummy;
+  struct ipc_msg dummy;
   memset(&dummy, 0, sizeof(dummy));
   int factory_rc = ipc_recv(master, &dummy);
 
@@ -216,15 +217,17 @@ demo_badge(void)
   int srv_recv = -1;
   int srv_pid = fork_with_caps_tiered(&srv_spec, 1, &srv_recv, PROC_TIER_FREE);
   if(srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
-    if(ipc_recv(srv_recv, &req) == EIPC_OK && req.rcvid != 0){
+    if(ipc_recv(srv_recv, &msg) == EIPC_OK &&
+       msg.type == IPC_MSG_REQUEST && msg.req.rcvid != 0){
       rep.status = EIPC_OK;
-      rep.data[0] = req.badge;
-      rep.data[1] = req.notify;
-      rep.data[2] = (uint64)req.sender_pid;
-      ipc_reply(req.rcvid, &rep);
+      rep.data[0] = msg.req.badge;
+      rep.data[1] = msg.req.tag;
+      rep.data[2] = (uint64)msg.req.sender_pid;
+      rep.data[3] = (uint64)msg.type;
+      ipc_reply(msg.req.rcvid, &rep);
     }
     ipc_close(srv_recv);
     exit(0);
@@ -277,23 +280,25 @@ demo_badge(void)
     rep.clofork_gw_rc = ipc_close(scoped_gw);
 
     // CAP_W cannot receive.
-    struct ipc_request_msg m;
+    struct ipc_msg m;
     memset(&m, 0, sizeof(m));
     rep.recv_on_w_rc = ipc_recv(cli_w, &m);
 
-    // Forge outgoing badge & notify; kernel must overwrite both before delivery.
+    // Forge outgoing badge & sender_pid with a high-bit 64-bit tag; kernel must
+    // overwrite identity fields while preserving all 64 bits of user req.tag.
     struct ipc_request_msg req;
     struct ipc_reply_msg resp;
     memset(&req, 0, sizeof(req));
     memset(&resp, 0, sizeof(resp));
-    req.tag = 42;
+    req.tag = (1ULL << 63) | 42ULL;
     req.badge = 0xDEADBEEFULL;
-    req.notify = 0xFEEDFACEULL;
+    req.sender_pid = 0x7777;
     req.data[0] = 0x1234;
     rep.call_rc = ipc_call(cli_w, &req, &resp);
     rep.obs_badge = resp.data[0];
-    rep.obs_notify = resp.data[1];
+    rep.obs_tag = resp.data[1];
     rep.obs_sender_pid = (int)resp.data[2];
+    rep.obs_type = (uint32)resp.data[3];
 
     write_all(rp[1], &rep, sizeof(rep));
     close(rp[1]);
@@ -326,7 +331,8 @@ demo_badge(void)
   int ok5 = (got_rep && crep.recv_on_w_rc == EIPC_PERM);
   int ok6 = (got_rep && crep.call_rc == EIPC_OK &&
              crep.obs_badge == 0xCAFE1234ULL &&
-             crep.obs_notify == 0 &&
+             crep.obs_type == IPC_MSG_REQUEST &&
+             crep.obs_tag == ((1ULL << 63) | 42ULL) &&
              crep.obs_sender_pid == cli_pid);
 
   emit_check("badge", "factory_deny", "ipc_recv(factory)", factory_rc, EIPC_PERM, ok1,
@@ -340,9 +346,9 @@ demo_badge(void)
   emit_check("badge", "recv_on_cap_w", "ipc_recv(CAP_W)", crep.recv_on_w_rc, EIPC_PERM, ok5,
              "EIPC_PERM,send_right_only");
 
-  printf("[ipcdemo] CHECK case=badge id=kernel_badge_stamp op=ipc_call(forged=0xDEADBEEF) rc=%d expect=%d ok=%d detail=stamped=0x%lx,notify=%lu,sender_pid=%d\n",
+  printf("[ipcdemo] CHECK case=badge id=kernel_badge_stamp op=ipc_call(forged=0xDEADBEEF) rc=%d expect=%d ok=%d detail=stamped=0x%lx,type=%u,sender_pid=%d\n",
          crep.call_rc, EIPC_OK, ok6 ? 1 : 0,
-         crep.obs_badge, crep.obs_notify, crep.obs_sender_pid);
+         crep.obs_badge, crep.obs_type, crep.obs_sender_pid);
 
   all_ok = ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && st1 == 0 && st2 == 0;
   printf("[ipcdemo] END case=badge ok=%d ticks=%d\n", all_ok ? 1 : 0, uptime() - t0);
@@ -385,8 +391,8 @@ demo_topo(void)
   int sib_r = -1;
   int sib_pid = fork_with_caps_tiered(&sib_spec, 1, &sib_r, 20);
   if(sib_pid == 0){
-    struct ipc_request_msg sreq;
-    ipc_recv(sib_r, &sreq);
+    struct ipc_msg smsg;
+    ipc_recv(sib_r, &smsg);
     ipc_close(sib_r);
     exit(0);
   }
@@ -414,13 +420,14 @@ demo_topo(void)
     int up_w       = mid_slots[3];
     int up_n       = mid_slots[4];
 
-    struct ipc_request_msg mreq, dreq;
+    struct ipc_msg mmsg;
+    struct ipc_request_msg dreq;
     struct ipc_reply_msg drep, mrep;
     memset(&dreq, 0, sizeof(dreq));
     memset(&drep, 0, sizeof(drep));
     memset(&mrep, 0, sizeof(mrep));
 
-    if(ipc_recv(mid_r, &mreq) == EIPC_OK){
+    if(ipc_recv(mid_r, &mmsg) == EIPC_OK && mmsg.type == IPC_MSG_REQUEST){
       struct topo_mid_report trep;
       memset(&trep, 0, sizeof(trep));
 
@@ -452,13 +459,14 @@ demo_topo(void)
           if(leaf_r < 0 || ipc_cap_set_name(leaf_r, 0) != EIPC_OK)
             exit(2);
 
-          struct ipc_request_msg lreq, bad_req;
+          struct ipc_msg lmsg;
+          struct ipc_request_msg bad_req;
           struct ipc_reply_msg bad_rep, lrep;
           memset(&bad_req, 0, sizeof(bad_req));
           memset(&bad_rep, 0, sizeof(bad_rep));
           memset(&lrep, 0, sizeof(lrep));
 
-          if(ipc_recv(leaf_r, &lreq) == EIPC_OK){
+          if(ipc_recv(leaf_r, &lmsg) == EIPC_OK && lmsg.type == IPC_MSG_REQUEST){
             struct topo_leaf_report lr;
             memset(&lr, 0, sizeof(lr));
             lr.leaf_tier = query_self_tier();
@@ -470,10 +478,10 @@ demo_topo(void)
             lr.up_cli_rc = ipc_call(up_w, &bad_req, &bad_rep);
             lr.up_notify_rc = ipc_notify(up_n, 0xA5ULL);
 
-            ipc_grant_write(lreq.rcvid, 0, 0, &lr, sizeof(lr));
+            ipc_grant_write(lmsg.req.rcvid, 0, 0, &lr, sizeof(lr));
             lrep.status = 0;
-            lrep.data[0] = lreq.data[0] + 30;
-            ipc_reply(lreq.rcvid, &lrep);
+            lrep.data[0] = lmsg.req.data[0] + 30;
+            ipc_reply(lmsg.req.rcvid, &lrep);
           }
 
           ipc_close(leaf_r);
@@ -518,9 +526,9 @@ demo_topo(void)
       if(leaf_ep >= 0)
         ipc_close(leaf_ep);
 
-      ipc_grant_write(mreq.rcvid, 0, 0, &trep, sizeof(trep));
+      ipc_grant_write(mmsg.req.rcvid, 0, 0, &trep, sizeof(trep));
       mrep.status = 0;
-      ipc_reply(mreq.rcvid, &mrep);
+      ipc_reply(mmsg.req.rcvid, &mrep);
     }
 
     for(int i = 0; i < 5; i++)
@@ -549,7 +557,8 @@ demo_topo(void)
   cg.len = sizeof(trep);
   cg.flags = IPC_GRANT_W;
 
-  struct ipc_request_msg creq, nmsg;
+  struct ipc_request_msg creq;
+  struct ipc_msg nmsg;
   struct ipc_reply_msg cresp;
   memset(&creq, 0, sizeof(creq));
   memset(&cresp, 0, sizeof(cresp));
@@ -598,7 +607,7 @@ demo_topo(void)
   int ok6 = (entry_rc == EIPC_OK &&
              trep.leaf.up_notify_rc == EIPC_OK &&
              nrecv_rc == EIPC_OK &&
-             nmsg.tag == IPC_TAG_NOTIFY &&
+             nmsg.type == IPC_MSG_NOTIFY &&
              nmsg.notify == 0xA5ULL);
 
   emit_check("topo", "svc_tier_deny", "proc_fork_cfg(0,100,0,0)", svc_tier_rc, -1, ok1,
@@ -659,38 +668,39 @@ demo_grant(void)
     close(rp[0]);
     struct grant_srv_report r;
     memset(&r, 0, sizeof(r));
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
 
-    if(ipc_recv(srv_recv, &req) == EIPC_OK && req.rcvid != 0){
-      r.grant0_len = (int)req.grant_len[0];
-      r.grant0_flags = (int)req.grant_flags[0];
-      r.grant1_len = (int)req.grant_len[1];
-      r.grant1_flags = (int)req.grant_flags[1];
+    if(ipc_recv(srv_recv, &msg) == EIPC_OK &&
+       msg.type == IPC_MSG_REQUEST && msg.req.rcvid != 0){
+      r.grant0_len = (int)msg.req.grant_len[0];
+      r.grant0_flags = (int)msg.req.grant_flags[0];
+      r.grant1_len = (int)msg.req.grant_len[1];
+      r.grant1_flags = (int)msg.req.grant_flags[1];
 
       memset(grant_srv_tmp, 0, sizeof(grant_srv_tmp));
       // Valid read from slot 0 (IPC_GRANT_R).
-      r.read_ro_rc = ipc_grant_read(req.rcvid, 0, grant_srv_tmp, 0, 64);
+      r.read_ro_rc = ipc_grant_read(msg.req.rcvid, 0, grant_srv_tmp, 0, 64);
 
       // Attack 1: write into read-only grant slot 0.
       const char *evil = "PWNED";
-      r.write_ro_rc = ipc_grant_write(req.rcvid, 0, 0, evil, 5);
+      r.write_ro_rc = ipc_grant_write(msg.req.rcvid, 0, 0, evil, 5);
 
       // Attack 2: out-of-bounds read past granted window length (128 > 64).
-      r.oob_rc = ipc_grant_read(req.rcvid, 0, grant_srv_tmp, 0, 128);
+      r.oob_rc = ipc_grant_read(msg.req.rcvid, 0, grant_srv_tmp, 0, 128);
 
       // Attack 3: read from write-only grant slot 1.
-      r.read_wo_rc = ipc_grant_read(req.rcvid, 1, grant_srv_tmp, 0, 64);
+      r.read_wo_rc = ipc_grant_read(msg.req.rcvid, 1, grant_srv_tmp, 0, 64);
 
       // Valid write into write-only grant slot 1.
       char reply_buf[64];
       memset(reply_buf, 0, sizeof(reply_buf));
       strcpy(reply_buf, "REPLY:");
       memmove(reply_buf + 6, grant_srv_tmp, 20);
-      r.write_wo_rc = ipc_grant_write(req.rcvid, 1, 0, reply_buf, 64);
+      r.write_wo_rc = ipc_grant_write(msg.req.rcvid, 1, 0, reply_buf, 64);
 
-      uint64 spent_rcvid = req.rcvid;
+      uint64 spent_rcvid = msg.req.rcvid;
       rep.status = EIPC_OK;
       ipc_reply(spent_rcvid, &rep);
 
@@ -771,8 +781,8 @@ demo_grant(void)
 }
 
 // =========================================================================
-// Case 4: AsyncCall pipelining (IPC_TAG_ASYNC + ipc_areap) vs sync serial
-//         + 1:1 crash EIPC_DEAD completion
+// Case 4: AsyncCall pipelining (IPC_MSG_ASYNC + more + ipc_areap) vs sync
+//         serial + 1:1 crash EIPC_DEAD completion
 // =========================================================================
 static int
 demo_async(void)
@@ -797,28 +807,29 @@ demo_async(void)
   int srv_recv = -1;
   int srv_pid = fork_with_caps_tiered(&spec, 1, &srv_recv, PROC_TIER_FREE);
   if(srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     uchar out[64];
 
     // Phase 1: handle DEMO_ASYNC_N sequential blocking sync requests.
     for(int i = 0; i < DEMO_ASYNC_N; i++){
-      if(ipc_recv(srv_recv, &req) != EIPC_OK)
+      if(ipc_recv(srv_recv, &msg) != EIPC_OK || msg.type != IPC_MSG_REQUEST)
         exit(1);
       pause(1);
       memset(out, (uchar)(0x30 + i), sizeof(out));
-      ipc_grant_write(req.rcvid, 0, 0, out, sizeof(out));
+      ipc_grant_write(msg.req.rcvid, 0, 0, out, sizeof(out));
       memset(&rep, 0, sizeof(rep));
       rep.status = EIPC_OK;
-      rep.data[0] = req.data[0] + 100;
-      ipc_reply(req.rcvid, &rep);
+      rep.data[0] = msg.req.data[0] + 100;
+      ipc_reply(msg.req.rcvid, &rep);
     }
 
     // Phase 2: receive ALL DEMO_ASYNC_N async requests BEFORE sending any reply
     // (proves zero head-of-line blocking), do one shared pause(1), reply in reverse!
     for(int i = 0; i < DEMO_ASYNC_N; i++){
-      if(ipc_recv(srv_recv, &async_srv_reqs[i]) != EIPC_OK)
+      if(ipc_recv(srv_recv, &msg) != EIPC_OK || msg.type != IPC_MSG_REQUEST)
         exit(1);
+      async_srv_reqs[i] = msg.req;
     }
     pause(1);
     for(int i = DEMO_ASYNC_N - 1; i >= 0; i--){
@@ -832,7 +843,7 @@ demo_async(void)
     }
 
     // Phase 3: hold 1 in-service async call while 2 remain queued, then exit.
-    struct ipc_request_msg held;
+    struct ipc_msg held;
     if(ipc_recv(srv_recv, &held) == EIPC_OK)
       pause(1);
     ipc_close(srv_recv);
@@ -874,7 +885,7 @@ demo_async(void)
   printf("[ipcdemo] PHASE case=async name=sync_end ticks=%d count=%d\n",
          sync_ticks, DEMO_ASYNC_N);
 
-  // --- Phase 2: Pipelined AsyncCall (ipc_acall + IPC_TAG_ASYNC + ipc_areap) ---
+  // --- Phase 2: Pipelined AsyncCall (ipc_acall + IPC_MSG_ASYNC + ipc_areap) ---
   printf("[ipcdemo] PHASE case=async name=async_start\n");
   int ta0 = uptime();
   int submit_ok = 1;
@@ -898,18 +909,21 @@ demo_async(void)
   int reaped = 0;
   int async_data_ok = submit_ok;
   while(reaped < DEMO_ASYNC_N && submit_ok){
-    struct ipc_request_msg ev;
-    if(ipc_recv(rep_r, &ev) != EIPC_OK ||
-       ev.tag != IPC_TAG_ASYNC ||
-       ev.notify != 0){
+    struct ipc_msg ev;
+    if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC){
       async_data_ok = 0;
       break;
     }
     struct ipc_async_done done[DEMO_ASYNC_N];
-    int n = ipc_areap(rep_r, done, DEMO_ASYNC_N);
-    if(n <= 0){
-      async_data_ok = 0;
-      break;
+    done[0] = ev.async;
+    int n = 1;
+    if(ev.async.more > 0){
+      int r = ipc_areap(rep_r, done + 1, DEMO_ASYNC_N - 1);
+      if(r <= 0){
+        async_data_ok = 0;
+        break;
+      }
+      n += r;
     }
     for(int k = 0; k < n && reaped < DEMO_ASYNC_N; k++){
       int idx = (int)(done[k].cookie - 0x1000ULL);
@@ -953,15 +967,18 @@ demo_async(void)
   int creaped = 0;
   int last_dead_rc = 0;
   while(creaped < DEMO_CRASH_N && crash_submit_ok){
-    struct ipc_request_msg ev;
-    if(ipc_recv(rep_r, &ev) != EIPC_OK ||
-       ev.tag != IPC_TAG_ASYNC ||
-       ev.notify != 0)
+    struct ipc_msg ev;
+    if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.type != IPC_MSG_ASYNC)
       break;
     struct ipc_async_done done[DEMO_CRASH_N];
-    int n = ipc_areap(rep_r, done, DEMO_CRASH_N);
-    if(n <= 0)
-      break;
+    done[0] = ev.async;
+    int n = 1;
+    if(ev.async.more > 0){
+      int r = ipc_areap(rep_r, done + 1, DEMO_CRASH_N - 1);
+      if(r <= 0)
+        break;
+      n += r;
+    }
     for(int k = 0; k < n && creaped < DEMO_CRASH_N; k++){
       last_dead_rc = done[k].ipc_ret;
       if(done[k].ipc_ret == EIPC_DEAD)
@@ -1013,16 +1030,17 @@ demo_bench(void)
   int srv_recv = -1;
   int ipc_srv_pid = fork_with_caps_tiered(&bspec, 1, &srv_recv, PROC_TIER_FREE);
   if(ipc_srv_pid == 0){
-    struct ipc_request_msg req;
+    struct ipc_msg msg;
     struct ipc_reply_msg rep;
     memset(&rep, 0, sizeof(rep));
     uint64 prev_rcvid = 0;
     for(int i = 0; i < DEMO_BENCH_N + 1; i++){
-      if(ipc_reply_recv(srv_recv, prev_rcvid, prev_rcvid ? &rep : 0, &req) != EIPC_OK)
+      if(ipc_reply_recv(srv_recv, prev_rcvid, prev_rcvid ? &rep : 0, &msg) != EIPC_OK ||
+         msg.type != IPC_MSG_REQUEST)
         exit(1);
       rep.status = EIPC_OK;
-      rep.data[0] = req.data[0] + 1;
-      prev_rcvid = req.rcvid;
+      rep.data[0] = msg.req.data[0] + 1;
+      prev_rcvid = msg.req.rcvid;
     }
     ipc_reply(prev_rcvid, &rep);
     ipc_close(srv_recv);

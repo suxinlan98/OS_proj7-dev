@@ -6,7 +6,7 @@
 // Holds value-copied deferred request/rcvid envelopes only (never kernel IPC
 // object pointers). An inline 16-slot static reserve guarantees progress under
 // zero-free-page OOM conditions without heap allocation; bursts beyond 16 items
-// chain 4 KiB pages from upage_alloc() (42 FIFO slots per page) and release
+// chain 4 KiB pages from upage_alloc() (46 FIFO slots per page) and release
 // drained pages via upage_free() so interleaved vfiles/pipes/req_queue growth
 // never strands interior pages below brk.
 //
@@ -31,7 +31,7 @@ struct req_queue_page {
 };
 
 _Static_assert(REQ_QUEUE_STATIC_CAP > 0, "REQ_QUEUE_STATIC_CAP must be positive");
-_Static_assert(REQ_QUEUE_PAGE_SLOTS == 42U, "REQ_QUEUE_PAGE_SLOTS must be 42");
+_Static_assert(REQ_QUEUE_PAGE_SLOTS == 46U, "REQ_QUEUE_PAGE_SLOTS must be 46");
 _Static_assert(sizeof(struct req_queue_page) <= UPAGE_SIZE,
                "req_queue_page must fit in one 4 KiB page");
 
