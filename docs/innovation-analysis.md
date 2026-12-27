@@ -112,7 +112,7 @@
 
 内核侧落地了原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 中断帧精简（256 B → 160 B）、`uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理、本地核 IPC 直接移交、`ipc_reply_recv` 合并陷入、动态 4 KiB 分块 `kpool` 与每进程 `mm_lock` + `AsyncCall`；用户态侧落地了 O(1) 指针链哈希 `bcache`、16 KiB 批量 I/O、WAL 阶段内最多 8 批并发异步写流水线、动态页池化 `upool` 与树形 `dcache`。
 
-核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）。
+核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统 `vfsbench` 与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）；`microbench` 五维深度实测进一步给出同步直连 IPC **24.2 / 39.9 µs**、Memory Grant 峰值 **1,075 / 660 MiB/s**、`AsyncCall` 流水线 **2.8×**、核心三服务 **1.9–4.2 ms（0 tick）** 端到端自愈、6 服务并发雪崩 **126.8 / 213.5 ms** 恢复、4 MiB COW `fork` **37×**、16 KiB 批量写 **14.6×–57.0×** 及 4 核并发 IPC **3.15×（LA64）/ 2.34×（RV64）** 扩展等量化结果。
 
 ## 4. 成熟技术基线与本项目实现差异
 

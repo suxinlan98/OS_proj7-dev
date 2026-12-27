@@ -323,6 +323,7 @@ UPROGS=\
 	$(BUILD)/$U/_unlinkopen\
 	$(BUILD)/$U/_bigfile\
 	$(BUILD)/$U/_vfsbench\
+	$(BUILD)/$U/_microbench\
 	$(BUILD)/$U/_usertests\
 	$(BUILD)/$U/_grind\
 	$(BUILD)/$U/_wc\
