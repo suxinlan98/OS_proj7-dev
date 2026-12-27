@@ -11,7 +11,7 @@
 bash tests/check_env.sh
 
 # 静态检查：Markdown 相对链接、禁止追踪的构建产物/敏感文件、
-# 内核 IPC/ABI 纯洁性及全部 8 类内核 ELF 禁用符号
+# 内核 IPC/ABI 纯洁性及全部 9 类内核 ELF 禁用符号
 python3 .github/scripts/check_repo.py
 ```
 
@@ -56,7 +56,7 @@ bash tests/full_usertests.sh loongarch
 | **挂载生命周期** | `mount_lifecycle` | `loongarch_mount_lifecycle` | 挂载 / 卸载状态机边界与引用保护 |
 | **反复重挂载** | `remount_io` | `loongarch_remount_io` | 反复重挂载 I/O 与私有 `bcache` 一致性 |
 | **挂载风暴** | `mount_storm` | `loongarch_mount_storm` | 高频并发挂载 / 卸载与防饥饿退避压测 |
-| **微内核核心** | `microkernel` | `loongarch_microkernel` | IPC/能力、拓扑截断、FD/终端、bcache 与全部 7 服务崩溃自愈 |
+| **微内核核心** | `microkernel` | `loongarch_microkernel` | IPC/能力（19 项）、拓扑截断、FD/终端、bcache、环境变量与全部 8 个可重启服务崩溃自愈（含 `timerd` 与多波次雪崩恢复） |
 | **文件系统自愈** | `fsck` | `loongarch_fsck` | 离线 `/fsck`、脏位自动修复与 ext2/FAT32 崩溃孤儿回收 |
 | **WAL 崩溃恢复** | `crash` | `loongarch_crash` | `xv6fsd` WAL 日志重放与孤儿 inode/目录恢复 |
 

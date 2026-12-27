@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **`01 分层拓扑与 IPC 自愈` + `</> 查看源码`** | Demo 质量 · 设计精巧度 · 运行稳定性 | 一眼看清 12 节点多级用户态 DAG（`sh` / `init` + `procd` / `vfsd` + 3×FS / `consoled` + `virtio_diskd` / `uartd` / `timerd` + Kernel TCB）、用户/内核特权边界、`EIPC_TOPO` 单向截断、同步 IPC 与 `CAP_N` 异步通知；任意点击 10 个核心进程实机 `kill` 验证自愈/防杀（`init` + `procd`）/熔断，并直链真实 `src/` 源码 |
 | **`02 三卷文件系统`（实机命令 1:1 映射）** | 功能完成度 · 运行稳定性 | 同时操作 `xv6fs`（`/`）、`ext2`（`/mnt`）、`FAT32`（`/fat`，含 LFN），验证跨卷复制、在线强杀单卷服务时其余卷零中断、异步事务重挂与离线 `fsck` 一致性检查 |
-| **`03 双架构性能与不变量验真`** | 设计精巧度 · 功能完成度 · 运行稳定性 | 实时解析磁盘 `build/{riscv,loongarch}/kernel/kernel` ELF `.text`/`.symtab` 9/9 门禁与 `src/kernel/**/*.{c,S}` 源码 LOC 对照宏内核基线（`c4efc2f`），同屏对比双架构端到端 **2.3×–5.5×** 提速，并支持实机跑 `vfsbench` 及 4 项核心不变量测试（`ipctest` 19 项 / `svcrecovertest` 全 8 服务 / `fscktest` / `dvmmaptest+pmemtest`） |
+| **`03 双架构性能与不变量验真`** | 设计精巧度 · 功能完成度 · 运行稳定性 | 实时解析磁盘 `build/{riscv,loongarch}/kernel/kernel` ELF `.text`/`.symtab` 9/9 门禁与 `src/kernel/**/*.{c,S}` 源码 LOC 对照宏内核基线（`c4efc2f`），同屏对比双架构端到端 **2.7×–6.3×** 提速，并支持实机跑 `vfsbench` 及 4 项核心不变量测试（`ipctest` 19 项 / `svcrecovertest` 全 8 服务 / `fscktest` / `dvmmaptest+pmemtest`） |
 | **`04 IPC 机制实验`（`/ipcdemo`）** | 设计精巧度 · 安全隔离 · 演示直观度 | 零内核修改、零新增 syscall，通过轻量用户态程序 `ipcdemo`（基于 `proc_fork_cfg`、`proclist`、`timerd` 与 `IPC_TAG_ASYNC`）实机演示 Badge 防伪造、`EIPC_TOPO` 单调升层与死锁截断、零拷贝 Grant 越权防御、`AsyncCall` 并发管线与直连 IPC vs VFS Pipe 对比，前端实时渲染返回码、耗时对比与 SVG 泳道图 |
 | **`MOD.B // LIVE QEMU PTY` + 交互式图文导览** | Demo 质量 · 现场答辩效率 | 100% 真实 QEMU 伪终端输出杜绝“假动画”质疑；8 步自控节奏交互引导框配合通俗中文讲解、定制 SVG 原理配图、一键实机演示与源码直达，零语音打扰、零节奏强推，随时无缝自由探索 |
 
@@ -53,7 +53,7 @@
 
 ### 4. 视图 `03`：双架构性能基准与不变量验真
 - **顶部实时体量与 ELF 门禁摘要**：服务端 `kernel-metrics.ts` 直接解析磁盘上的 `build/{riscv,loongarch}/kernel/kernel`（ELF64 `.text`/`.rodata`/`.data`/`.bss` 与 `.symtab`/`.strtab` **9/9 类禁用符号门禁**，新增第 9 类 `procd/initramfs/ipc_kcall`）并实时扫描 `src/kernel/**/*.{c,S}` LOC，对照历史宏内核基线（`c4efc2f`）动态计算真实增减百分比，彻底杜绝过时硬编码数字；支持一键 `↻ 实读 ELF/LOC` 立即刷新。
-- **中部双架构量化对比与实机测速**：展示 `xv6fs`、`ext2`、`FAT32` 与 `usertests -q` 的双架构加速比（`2.3×–5.5×`，见 [benchmark.md](benchmark.md)），并配备 **`当前实机运行 vfsbench`** 按钮——在 `MOD.B` 真实执行 `vfsbench` 并将本次实测 ticks 与壁钟耗时以博朗橙叠加标记在对比条上。
+- **中部双架构量化对比与实机测速**：展示 `xv6fs`、`ext2`、`FAT32` 与 `usertests -q` 的双架构加速比（`2.7×–6.3×`，见 [benchmark.md](benchmark.md)），并配备 **`当前实机运行 vfsbench`** 按钮——在 `MOD.B` 真实执行 `vfsbench` 并将本次实测 ticks 与壁钟耗时以博朗橙叠加标记在对比条上。
 - **底部微内核核心不变量一键验真（4 项真实测试芯片）**：点击后在 `MOD.B` 实机执行并实时解析 `PASS/FAIL`：
   1. **`ipctest`**（19 项能力授权、FROZEN 装配、动态 `kpool`、`EIPC_TOPO` 死锁截断、`timerd` 与 `AsyncCall` 回归）
   2. **`svcrecovertest`**（全 8 可重启服务含 `timerd` 崩溃重启、多波次雪崩与挂载/缓存洁净态幂等回归）

@@ -300,7 +300,7 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
           <text x="22" y="64" fontSize="8.5" fontWeight="700" fill="#15803D">纯微内核实测</text>
           <rect x="104" y="55" width="54" height="11" rx="3" fill="#22C55E" />
           <rect x="155" y="52" width="4" height="17" rx="1.5" fill="#EA580C" />
-          <text x="168" y="64" fontFamily="var(--font-mono)" fontSize="9" fontWeight="700" fill="#15803D">快 2.3× – 5.5×</text>
+          <text x="168" y="64" fontFamily="var(--font-mono)" fontSize="9" fontWeight="700" fill="#15803D">快 2.7× – 6.3×</text>
           <text x="248" y="64" fontSize="8" fill="#EA580C">● 实机叠加</text>
 
           {/* Bottom: Live ELF & LOC reader */}
