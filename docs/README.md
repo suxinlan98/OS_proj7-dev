@@ -6,9 +6,9 @@
 
 | 文档 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| 系统设计方案（Markdown） | [`design/design-proposal.md`](design/design-proposal.md) | 项目背景、9 服务微内核架构、IPC 与 Capability、异步机制、故障恢复、设备资源管理与双架构实测；终版同步 |
-| 系统设计方案（Word） | [`design/design-proposal-v0.3.docx`](design/design-proposal-v0.3.docx) | 设计方案的 Word 版本，图表已同步嵌入 |
-| 设计目录与图表说明 | [`design/README.md`](design/README.md) | 设计正文、DOCX、10 张机制图、5 张双架构实测性能与体量图及数据文件说明 |
+| 系统设计方案（Markdown） | [`design/design-proposal.md`](design/design-proposal.md) | 项目背景、9 服务微内核架构、IPC 与 Capability、异步机制、故障恢复、设备资源管理与双架构实测 |
+| 系统设计方案（Word） | [`design/design-proposal.docx`](design/design-proposal.docx) | 系统设计方案的 Word 版本，全部机制图与性能对比图已嵌入 |
+| 设计目录与图表说明 | [`design/README.md`](design/README.md) | 设计正文、DOCX、10 张机制图、5 张双架构性能与体量对比图及数据文件说明 |
 | 项目开发日志 | [`development-log.md`](development-log.md) | 开发阶段、重要进展、主要问题与解决方法、阶段性测试、团队协作与比赛收获 |
 | 优势与创新点分析 | [`innovation-analysis.md`](innovation-analysis.md) | 五项核心设计特点、三项工程贡献与实现差异分析 |
 | 答辩 PPT | [`presentation/汇报PPT.pptx`](presentation/汇报PPT.pptx) | 项目答辩与演示文稿 |
@@ -42,7 +42,7 @@ Prompt 按主题分类存放在 `AI_prompts/` 下：
 
 - [测试与验证指南](../tests/README.md)：环境自检、静态门禁、双架构测试目标矩阵、并发运行和单套件调试。
 - [双架构量化性能基准](benchmark.md)：测试环境、内核静态体量、双架构端到端耗时、专项测试耗时与复现命令。
-- [性能基准数据 CSV](design/figures/historical_benchmark_data.csv)：性能与静态规模演进对比图的数据、单位和出处索引（覆盖 `c4efc2f`、`7f7be24` 与终版 `d1df3cb`），对应图表位于 `design/figures/chart01_*` 至 `chart05_*`（提供 PNG 与 SVG）。
+- [性能基准数据 CSV](design/figures/historical_benchmark_data.csv)：性能与内核静态规模对比图的数据、单位和出处索引（宏内核基线 `c4efc2f` vs 微内核 `d1df3cb`），对应图表位于 `design/figures/chart01_*` 至 `chart05_*`（提供 PNG 与 SVG）。
 
 ## 5. 历史归档
 

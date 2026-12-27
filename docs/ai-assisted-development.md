@@ -82,11 +82,11 @@
 
 针对审计报告梳理出的 20 项问题，团队通过两阶段协作推进整改：第一阶段明确逐项修复、小步改动、避免过度设计的约束；第二阶段基于首版实现给出六项具体审查意见，并要求拆分大提交，最终按主题拆解落地为 `1a2e5c5`、`77bbc1e`、`9f9ec09`、`8626637`、`d53b038`、`5e50533` 等一系列独立提交，覆盖服务退避熔断、IPC 回复合并、权限拒绝测试、DMA 释放保护、`gets()` 缓存优化与动态源码锚点。
 
-### 5.4 README、性能基准与终版文档体系收口
+### 5.4 README、性能基准与全仓文档收口
 
-对应归档：[20261222 Prompt 记录](AI_prompts/documentation/20261222-001-readme-redesign-and-dual-arch-benchmark.md) 与 [20261227 终版同步记录](AI_prompts/documentation/20261227-002-final-docs-sync-and-benchmark.md)，提交：`7f7be24`、`bc69619` 及终版收口 PR。
+对应归档：[20261222 Prompt 记录](AI_prompts/documentation/20261222-001-readme-redesign-and-dual-arch-benchmark.md) 与 [20261227 收口同步记录](AI_prompts/documentation/20261227-002-final-docs-sync-and-benchmark.md)，提交：`7f7be24`、`bc69619` 及收口 PR。
 
-团队围绕文档可读性与口径一致性持续迭代：先完成首页叙事结构与双架构量化基准拆解，再在 9 服务微内核收口（`procd`、`timerd`、`AsyncCall`、动态 `kpool`、逻辑 `dev_map`/`dev_ctl` 与 Web 控制台同步）后复测全套双架构性能与 28 项并发回归，统一同步 README、架构说明、设计方案、创新分析、开发日志与全套矢量图示，确保文档数据、源码锚点与 Web 控制台实时指标完全一致。
+团队围绕文档可读性与口径一致性持续迭代：先完成首页叙事结构与双架构量化基准拆解，再在 9 服务微内核收口（`procd`、`timerd`、`AsyncCall`、动态 `kpool`、逻辑 `dev_map`/`dev_ctl` 与 Web 控制台同步）后复测全套双架构性能与 28 项并发回归，统一同步 README、架构说明、设计方案、创新分析、开发日志与全套机制/性能图示，确保文档数据、源码锚点与 Web 控制台实时指标完全一致。
 
 ## 总结
 

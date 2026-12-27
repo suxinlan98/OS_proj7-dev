@@ -2,7 +2,7 @@
 
 - **项目名称：** HN-xv6（面向 RISC-V 64 与 LoongArch64 的 xv6 纯机制微内核）
 - **参赛团队：** 胡闹 OS（苏莘岚、林梓森、罗康予，指导教师：李丁丁）
-- **基线范围：** 基于 MIT `xv6-riscv rev5` 与 2026 北航扩展版（`xv6-vfs-hal`）完成微内核化重构的终版主线实现（`d1df3cb`）
+- **基线范围：** 基于 MIT `xv6-riscv rev5` 与 2026 北航扩展版（`xv6-vfs-hal`）完成微内核化重构的主线核心实现（`d1df3cb`）
 
 ## 1. 项目定位与总体优势
 
@@ -102,17 +102,17 @@
 
 服务化系统的恢复语义必须通过覆盖旧 FD、旧会话、嵌套挂载、磁盘孤儿、失败回滚、延迟通知与多波次雪崩的自动化故障注入来验证，且每场测试必须使用独立磁盘副本。
 
-`run_parallel.py` 统一编排双架构编译、`check_repo.py` 9/9 静态门禁与 28 项并发 QEMU 回归（终版 `d1df3cb` 全量 **28/28 PASS**，壁钟 133.8 s），为每次运行复制独立临时 `fs.img`。用户态测试在关键状态点主动终止目标服务：`svcrecovertest` 覆盖全部 8 个可重启服务（含 `timerd` 0-tick 自愈）、骨架构建失败回滚（`[7b]`）与 4 波次 6 服务雪崩恢复（`[8c]`）；`vfsrecovertest` 四轮强杀 `vfsd` 验证根卷重建与孤儿回收；`vfsinflighttest` 与 `vfsfullwritetest` 覆盖阻塞管道读写中途崩溃；`fscktest` 验证脏位自愈与已挂载拒绝；`ipctest` 覆盖 19 项核心 IPC/能力/动态池/异步回归；`/ipcdemo` 与宿主机实机 Web 控制台（`web/`）则将 12 节点拓扑、1–8 核 SMP 切换、8 步交互式图文导览、磁盘 ELF 门禁实读与实机故障注入直观呈现给评委。
+`run_parallel.py` 统一编排双架构编译、`check_repo.py` 9/9 静态门禁与 28 项并发 QEMU 回归（`d1df3cb` 全量 **28/28 PASS**，壁钟 133.8 s），为每次运行复制独立临时 `fs.img`。用户态测试在关键状态点主动终止目标服务：`svcrecovertest` 覆盖全部 8 个可重启服务（含 `timerd` 0-tick 自愈）、骨架构建失败回滚（`[7b]`）与 4 波次 6 服务雪崩恢复（`[8c]`）；`vfsrecovertest` 四轮强杀 `vfsd` 验证根卷重建与孤儿回收；`vfsinflighttest` 与 `vfsfullwritetest` 覆盖阻塞管道读写中途崩溃；`fscktest` 验证脏位自愈与已挂载拒绝；`ipctest` 覆盖 19 项核心 IPC/能力/动态池/异步回归；`/ipcdemo` 与宿主机实机 Web 控制台（`web/`）则将 12 节点拓扑、1–8 核 SMP 切换、8 步交互式图文导览、磁盘 ELF 门禁实读与实机故障注入直观呈现给评委。
 
 核心测试源码见 [svcrecovertest.c](../src/user/tests/svcrecovertest.c#L1583)、[vfsrecovertest.c](../src/user/tests/vfsrecovertest.c#L607)、[vfsinflighttest.c](../src/user/tests/vfsinflighttest.c#L478)、[vfsfullwritetest.c](../src/user/tests/vfsfullwritetest.c#L493) 与 [fscktest.c](../src/user/tests/fscktest.c#L455)，并发磁盘隔离见 [run_parallel.py](../tests/runner/run_parallel.py#L103) 与 [run_qemu_case.py](../tests/runner/run_qemu_case.py#L42)；`dvmmaptest` 与 `pmemtest` 则用于按需验证普通用户进程调用设备/固定内存系统调用的权限拒绝。
 
 ### 3.3 微内核约束下的双架构性能与异步流水线优化
 
-用户态 9 服务拆分引入了额外的 IPC 切换与跨进程拷贝，团队在虚存、陷入入口、块缓存、服务池化与单线程异步流水线上做了系统级协同优化，使终版微内核在全部测试负载上大幅反超宏内核基线。
+用户态 9 服务拆分引入了额外的 IPC 切换与跨进程拷贝，团队在虚存、陷入入口、块缓存、服务池化与单线程异步流水线上做了系统级协同优化，使微内核在全部测试负载上大幅反超宏内核基线。
 
 内核侧落地了原子 COW 引用计数、双架构硬件 ASID 与按核惰性 TLB/I-cache 同步、LoongArch 中断帧精简（256 B → 160 B）、`uvmalloc`/`uvmunmap`/`uvmcopy` 的 L0 页表批量处理、本地核 IPC 直接移交、`ipc_reply_recv` 合并陷入、动态 4 KiB 分块 `kpool` 与每进程 `mm_lock` + `AsyncCall`；用户态侧落地了 O(1) 指针链哈希 `bcache`、16 KiB 批量 I/O、WAL 阶段内最多 8 批并发异步写流水线、动态页池化 `upool` 与树形 `dcache`。
 
-核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 终版实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）。
+核心源码见 [kalloc.c](../src/kernel/mm/kalloc.c#L44)、[uvm.c](../src/kernel/mm/uvm.c#L302)、[uvm.c](../src/kernel/mm/uvm.c#L561) 与 [bcache.c](../src/user/lib/bcache.c#L170)。在 2026-12-27 实测（`d1df3cb` vs 宏内核基线 `c4efc2f`，详见 [docs/benchmark.md](benchmark.md)）中，双架构三类文件系统与 `usertests -q` 综合回归整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）。
 
 ## 4. 成熟技术基线与本项目实现差异
 

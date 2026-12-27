@@ -5,11 +5,9 @@ lang: zh-CN
 date: 2026 年 12 月
 ---
 
-**文档版本：** V0.3（终版收口同步，锚定提交 `d1df3cb`）
-
 **参赛团队：** 胡闹 OS（苏莘岚、林梓森、罗康予，指导教师：李丁丁）
 
-> **说明：** 本文基于终版 9 服务纯机制微内核主线实现（`d1df3cb`）同步整理，涵盖系统架构、IPC 与异步机制、用户态服务、故障恢复与双架构验证；文中双架构实测性能与 28/28 回归数据引自 [`docs/benchmark.md`](../benchmark.md)。
+> **说明：** 本文基于 9 服务纯机制微内核主线实现（`d1df3cb`）整理，涵盖系统架构、IPC 与异步机制、用户态服务、故障恢复与双架构验证；文中双架构实测性能与 28/28 回归数据引自 [`docs/benchmark.md`](../benchmark.md)。
 
 # 摘要
 
@@ -187,7 +185,7 @@ virtio_diskd 位于块设备访问层，负责设备协议及底层 I/O 操作�
 
 微内核化之后，用户态服务需要通过 Capability 访问其他服务的通信 Endpoint，并获得对应的系统调用/设备/IRQ 最小权限。因此，系统启动不仅需要创建服务进程，还需要在服务进入运行期前一次性完成安全装配。
 
-本项目由 `init`（PID 1）负责全部 9 个常驻服务的冷创建与权限配置。终版采用无握手、预启动原子装配流程：`init` 依据声明式 `svc_manifest` 调用 `proc_create()` 创建零用户页的 `CREATED` 服务任务，在用户态从内置只读 `services.cpio` 经 `proc_vm_alloc`/`proc_vm_write` 装载 ELF64 段与初始栈，随后在 `proc_resume()` 激活前一次性写入 `proc_set_tier()` 拓扑层级、`proc_set_priv()` 最小特权描述符（`syscall_mask` + `irq_mask` + `dev_mask`）以及 `ipc_cap_grant()` 具名能力槽（`CAP_NAME_*`）；激活后再以非阻塞 `SVC_PROBING` `PING` 确认服务就绪。进入运行期后，进程全部通过进程局部的命名 Capability 接口（`ipc_cap_find`）按名查找能力槽，彻底解耦业务代码与固定槽号绑定。
+本项目由 `init`（PID 1）负责全部 9 个常驻服务的冷创建与权限配置。系统采用无握手、预启动原子装配流程：`init` 依据声明式 `svc_manifest` 调用 `proc_create()` 创建零用户页的 `CREATED` 服务任务，在用户态从内置只读 `services.cpio` 经 `proc_vm_alloc`/`proc_vm_write` 装载 ELF64 段与初始栈，随后在 `proc_resume()` 激活前一次性写入 `proc_set_tier()` 拓扑层级、`proc_set_priv()` 最小特权描述符（`syscall_mask` + `irq_mask` + `dev_mask`）以及 `ipc_cap_grant()` 具名能力槽（`CAP_NAME_*`）；激活后再以非阻塞 `SVC_PROBING` `PING` 确认服务就绪。进入运行期后，进程全部通过进程局部的命名 Capability 接口（`ipc_cap_find`）按名查找能力槽，彻底解耦业务代码与固定槽号绑定。
 
 ![机制图 03 服务启动与初始 Capability 注入](figures/fig03_bootstrap_capability.png){ width=96% }
 
@@ -301,7 +299,7 @@ Memory Grant 与 Capability Grant 职责分离：前者用于在单次请求期�
 
 ### 2.3.5 请求状态机与资源管理
 
-终版内核将 Endpoint 池与异步请求槽位池升级为 **静态 `chunk 0` OOM 保底池 + 按需 4 KiB 页分块动态池（`kpool`）**，并在空闲动态页 `used_mask == 0` 时于锁外自动 `kfree` 回收，同时对每个进程设置严格的在途请求配额。异步请求在内部经过准备、排队、服务处理、完成和回收等阶段，主要状态包括：
+内核将 Endpoint 池与异步请求槽位池实现为 **静态 `chunk 0` OOM 保底池 + 按需 4 KiB 页分块动态池（`kpool`）**，并在空闲动态页 `used_mask == 0` 时于锁外自动 `kfree` 回收，同时对每个进程设置严格的在途请求配额。异步请求在内部经过准备、排队、服务处理、完成和回收等阶段，主要状态包括：
 
 | 状态 | 含义 |
 |---|---|
@@ -385,17 +383,13 @@ virtio_diskd 位于文件系统与底层块设备之间，负责处理 VirtIO �
 
 控制台输出具有设备速度相对较慢、写入长度不确定等特点。若采用多级同步请求-回复链路，vfsd 可能在等待串口输出过程中长期阻塞，影响其处理其他文件请求和服务事件。
 
-### 2.4.7 基于低水位通知的 Console TX 流控
+### 2.4.7 Console 异步解耦与低水位流控
 
-当前 uartd 使用固定大小的 TX 环形缓冲区管理待发送数据。当缓冲区可用空间不足时，uartd 返回 `UART_AGAIN`，表示当前不能继续接受相应的数据写入。
+为保持严格自顶向下的能力 DAG（`consoled` 零硬件特权且对 `vfsd` 零反向 `CAP_N` 能力持有），`vfsd` 预留独立的 1-RX（512 B 行缓冲）与 1-TX（1 KiB 写分块）非阻塞 `ipc_acall` 通道驱动 `consoled`，并通过 `VFS_DEFERRED` 释放主循环，确保慢串口永不阻塞其他文件或管道操作。
 
-当串口发送推进使缓冲区可用空间达到低水位条件时，uartd 通过 CAP_N 发送通知，提示 consoled 可以重新尝试推进待处理输出。consoled 在收到 uartd 的 `UART_AGAIN` 后，将该状态向上返回为 `CONSOLE_AGAIN`。vfsd 收到该状态后记录当前写入进度，将原始用户请求保存为等待项，并通过内部延迟处理状态释放当前服务执行流程。
+在底层 `consoled → uartd` 链路上，`uartd` 使用 4096 字节 TX 环形缓冲区（低水位阈值 2048 字节）与 1024 字节 RX 环形缓冲区管理串口收发。当 TX 缓冲区可用空间不足时，`uartd` 立即返回 `UART_AGAIN`（永不阻塞）；`consoled` 记录已写进度并挂起当前请求，待串口中断排空至低水位后，由 `uartd` 通过纯数据面 `CAP_N`（`CONSOLE_NOTIFY_UART_TX`）异步唤醒 `consoled` 继续发送，直至整块写出完毕再经 `ipc_reply` 唤醒 `vfsd`（`IPC_TAG_ASYNC`）。同时 `init` 对 `consoled` 与 `vfsd` 投递分层非复用的生命周期通知（`CONSOLE_NOTIFY_UART_*` / `VFS_NOTIFY_CONSOLE_*`），保证 `uartd` 重启不误杀挂起的 `read(0)`。
 
-随后，当 consoled 通过 CAP_N 通知 vfsd 串口缓冲区具备继续写入的条件时，vfsd 再次推进相应等待项，继续发送剩余数据，直至原始请求完成。当前实现中，uartd 的 TX 环形缓冲区大小为 4096 字节，低水位阈值为 2048 字节。通知采用位图形式，主要表达“可以继续推进”的状态，而不是对每个字节或每个请求提供独立完成确认。
-
-![机制图 09 Console TX：基于低水位通知的非阻塞背压](figures/fig09_console_tx.png){ width=96% }
-
-Console TX 与 AsyncCall 各司其职：前者通过 `UART_AGAIN`/`CONSOLE_AGAIN`、`CAP_N` 低水位通知和 vfsd 等待者解决慢速串口输出背压（数据仍走同步 IPC Grant），后者提供面向存储与文件 I/O 的通用异步请求槽位与完成收割机制。
+![机制图 09 Console 异步解耦：分层通知与低水位背压](figures/fig09_console_tx.png){ width=96% }
 
 ## 2.5 服务生命周期与故障恢复
 
@@ -614,7 +608,7 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 ### 3.5.1 基准测试条件与口径
 
-[`docs/benchmark.md`](../benchmark.md) 记录了重构前宏内核基线（`c4efc2f`）、7 服务同步微内核阶段（`7f7be24`，2026-12-22）与当前 9 服务异步微内核终版（`d1df3cb`，2026-12-27 实测）在相同宿主机上的端到端性能对比。
+[`docs/benchmark.md`](../benchmark.md) 记录了重构前宏内核基线（`c4efc2f`）与当前 9 服务纯机制微内核（`d1df3cb`，2026-12-27 实测）在相同宿主机上的端到端性能对比。
 
 测试环境为 Intel Core i7-13700HX（24 线程，Linux）、QEMU 11.1.4（基线为同宿主机 QEMU 11.1.3）与 `-smp 3`。RV64 使用 128 MiB 内存与 VirtIO-MMIO v2，LA64 使用 1 GiB 内存与 VirtIO-PCI Modern；每项测试均在独立临时磁盘镜像上顺序独占运行，冷启动与 `vfsbench` 取 3 轮采样中位数，`usertests -q`、`ipctest`、`svcrecovertest` 取 2 轮采样中位数。
 
@@ -622,55 +616,55 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 ### 3.5.2 文件读写与系统级性能对比
 
-在 xv6fs、ext2 与 FAT32 三种文件系统上，9 服务异步微内核终版（`d1df3cb`）较重构前宏内核基线（`c4efc2f`）实现 **2.7×–6.1×** 提速，并进一步优于 2026-12-22 阶段快照（`7f7be24`）：
+在 xv6fs、ext2 与 FAT32 三种文件系统上，微内核（`d1df3cb`）较重构前宏内核基线（`c4efc2f`）实现 **2.7×–6.1×** 提速：
 
 ![性能图 P01 vfsbench 双架构命令总耗时](figures/chart01_vfsbench.png){ width=96% }
 
-| 文件系统与工作负载 | 架构 | 宏内核基线 (`c4efc2f`) | 7 服务阶段 (`7f7be24`) | 9 服务终版 (`d1df3cb`) | 终版加速比 |
-|---|---|---:|---:|---:|---:|
-| xv6fs，3×128 KiB | RV64 | 7.04 s | 1.62 s | **1.49 s** (`9t / 2t`) | **4.7×** |
-| xv6fs，3×128 KiB | LA64 | 2.22 s | 0.95 s | **0.83 s** (`5t / 1t`) | **2.7×** |
-| ext2，3×256 KiB | RV64 | 10.11 s | 2.38 s | **2.06 s** (`11t / 5t`) | **4.9×** |
-| ext2，3×256 KiB | LA64 | 3.11 s | 1.37 s | **1.17 s** (`6t / 4t`) | **2.7×** |
-| FAT32，3×256 KiB | RV64 | 14.23 s | 2.61 s | **2.34 s** (`13t / 5t`) | **6.1×** |
-| FAT32，3×256 KiB | LA64 | 4.38 s | 1.56 s | **1.32 s** (`8t / 3t`) | **3.3×** |
+| 文件系统与工作负载 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 加速比 |
+|---|---|---:|---:|---:|
+| xv6fs，3×128 KiB | RV64 | 7.04 s | **1.49 s** (`9t / 2t`) | **4.7×** |
+| xv6fs，3×128 KiB | LA64 | 2.22 s | **0.83 s** (`5t / 1t`) | **2.7×** |
+| ext2，3×256 KiB | RV64 | 10.11 s | **2.06 s** (`11t / 5t`) | **4.9×** |
+| ext2，3×256 KiB | LA64 | 3.11 s | **1.17 s** (`6t / 4t`) | **2.7×** |
+| FAT32，3×256 KiB | RV64 | 14.23 s | **2.34 s** (`13t / 5t`) | **6.1×** |
+| FAT32，3×256 KiB | LA64 | 4.38 s | **1.32 s** (`8t / 3t`) | **3.3×** |
 
-在系统级综合回归 `usertests -q` 与冷启动至 shell 耗时上，双架构终版同样取得显著领先：
+在系统级综合回归 `usertests -q` 与冷启动至 shell 耗时上，双架构同样取得显著领先：
 
 ![性能图 P02 usertests -q 双架构总耗时](figures/chart02_usertests.png){ width=90% }
 
-| 测试项目 | 架构 | 宏内核基线 (`c4efc2f`) | 7 服务阶段 (`7f7be24`) | 9 服务终版 (`d1df3cb`) | 终版加速比 |
-|---|---|---:|---:|---:|---:|
-| usertests -q | RV64 | 55.22 s | 10.30 s | **8.83 s** | **6.3×** |
-| usertests -q | LA64 | 35.51 s | 9.12 s | **8.92 s** | **4.0×** |
-| 冷启动至 shell | RV64 | 0.36 s | 0.18 s | **0.13 s** (`0.127s`) | **2.8×** |
-| 冷启动至 shell | LA64 | 0.24 s | 0.16 s | **0.12 s** (`0.119s`) | **2.0×** |
+| 测试项目 | 架构 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 加速比 |
+|---|---|---:|---:|---:|
+| usertests -q | RV64 | 55.22 s | **8.83 s** | **6.3×** |
+| usertests -q | LA64 | 35.51 s | **8.92 s** | **4.0×** |
+| 冷启动至 shell | RV64 | 0.36 s | **0.13 s** (`0.127s`) | **2.8×** |
+| 冷启动至 shell | LA64 | 0.24 s | **0.12 s** (`0.119s`) | **2.0×** |
 
 ![性能图 P03 双架构冷启动至 Shell 耗时](figures/chart03_cold_boot.png){ width=90% }
 
-上述端到端提速反映了微内核拆分与双架构 COW、硬件 ASID、惰性 I-cache、L0 页表批处理、IPC 本地核直移交、O(1) 哈希 `bcache`、16 KiB 批量 I/O 及 `AsyncCall` 并发写流水线等系统级工程优化的综合效果。在微内核专项验证中，终版 `ipctest`（19 项）耗时 RV64 7.94 s / LA64 7.62 s，`svcrecovertest`（全 8 可重启服务 + 4 波次 6 服务雪崩）耗时 RV64 35.48 s / LA64 34.80 s，`fscktest` 耗时 RV64 2.20 s / LA64 1.49 s，`/ipcdemo` 5 项实机机制实验全通过（6 笔 `timerd` 慢请求串行 6 ticks → `AsyncCall` 并发 1 tick）。
+上述端到端提速反映了微内核拆分与双架构 COW、硬件 ASID、惰性 I-cache、L0 页表批处理、IPC 本地核直移交、O(1) 哈希 `bcache`、16 KiB 批量 I/O 及 `AsyncCall` 并发写流水线等系统级工程优化的综合效果。在微内核专项验证中，`ipctest`（19 项）耗时 RV64 7.94 s / LA64 7.62 s，`svcrecovertest`（全 8 可重启服务 + 4 波次 6 服务雪崩）耗时 RV64 35.48 s / LA64 34.80 s，`fscktest` 耗时 RV64 2.20 s / LA64 1.49 s，`/ipcdemo` 5 项实机机制实验全通过（6 笔 `timerd` 慢请求串行 6 ticks → `AsyncCall` 并发 1 tick）。
 
-### 3.5.3 内核静态规模演进与 TCB 纯洁度
+### 3.5.3 内核静态规模对比与 TCB 纯洁度
 
 随着进程管理、定时器、文件系统、VFS、块缓存与外设驱动整体迁出内核，核心代码由业务耦合彻底收敛为纯机制 TCB：
 
-![性能图 P04 内核 C/ASM 源码规模演进](figures/chart04_kernel_loc.png){ width=90% }
+![性能图 P04 内核 C/ASM 源码规模对比](figures/chart04_kernel_loc.png){ width=90% }
 
-| 指标 | 宏内核基线 (`c4efc2f`) | 7 服务阶段 (`7f7be24`) | 9 服务终版 (`d1df3cb`) | 终版 vs 基线 |
-|---|---:|---:|---:|---:|
-| Kernel C/ASM 文件数 | 45 | 37 | **37** | **减少 8 个** |
-| Kernel C/ASM LOC | 10,884 | 8,311 (−23.6%) | **10,090** | **−7.3%** |
-| RV64 Kernel `.text` | 52.0 KiB | 44.0 KiB (−15.4%) | **52.0 KiB** | **0.0%（持平）** |
-| LA64 Kernel `.text` | 80.0 KiB | 68.0 KiB (−15.0%) | **80.0 KiB** | **0.0%（持平）** |
-| 内核 ELF 禁用符号门禁 | 全部业务在内核 | 8/8 清零 | **9/9 清零（0 违规）** | **业务彻底迁出** |
+| 指标 | 宏内核基线 (`c4efc2f`) | 微内核 (`d1df3cb`) | 变化 |
+|---|---:|---:|---:|
+| Kernel C/ASM 文件数 | 45 | **37** | **减少 8 个** |
+| Kernel C/ASM LOC | 10,884 | **10,090** | **−7.3%** |
+| RV64 Kernel `.text` | 52.0 KiB | **52.0 KiB** | **0.0%（持平）** |
+| LA64 Kernel `.text` | 80.0 KiB | **80.0 KiB** | **0.0%（持平）** |
+| 内核 ELF 禁用符号门禁 | 全部业务在内核 | **9/9 清零（0 违规）** | **业务彻底迁出** |
 
-![性能图 P05 内核 .text 代码段大小演进](figures/chart05_kernel_text.png){ width=90% }
+![性能图 P05 内核 .text 代码段大小对比](figures/chart05_kernel_text.png){ width=90% }
 
-终版相对 7 服务同步阶段的内核代码增量全部用于 `AsyncCall`、动态 4 KiB 分块 `kpool`、每进程 `mm_lock`、硬件 ASID、`FROZEN` 预启动装配、64 位 `proc_priv`、逻辑 `dev_map`/`dev_ctl`/`la_pci_init` 与单目标 `timer_ctl` 等纯机制能力；与此同时，全部 9/9 类业务禁用符号在双架构内核 ELF 中彻底清零（RV64 341 定义符号 / LA64 347 定义符号均 0 违规）。
+微内核以更少的实现文件、−7.3% 的源码行数和与宏内核持平的 `.text` 体积承载了完整的纯 IPC、`AsyncCall`、动态 4 KiB 分块 `kpool`、每进程 `mm_lock`、硬件 ASID、`FROZEN` 预启动装配、64 位 `proc_priv`、逻辑 `dev_map`/`dev_ctl`/`la_pci_init` 与单目标 `timer_ctl` 机制；与此同时，全部 9/9 类业务禁用符号在双架构内核 ELF 中彻底清零（RV64 341 定义符号 / LA64 347 定义符号均 0 违规）。
 
 ### 3.5.4 测量口径说明
 
-- **终版多轮复测与综合归因**：终版数据于 2026-12-27 在主线提交 `d1df3cb` 上多轮顺序独占实测取中位数（`7f7be24` 保留作为 7 服务同步阶段演进对照），反映微内核重构叠加 COW、ASID、哈希 `bcache`、16 KiB 批量 I/O 与 `AsyncCall` 流水线优化的端到端整体表现。
+- **多轮实测与综合归因**：微内核数据于 2026-12-27 在主线提交 `d1df3cb` 上多轮顺序独占实测取中位数，反映微内核重构叠加 COW、ASID、哈希 `bcache`、16 KiB 批量 I/O 与 `AsyncCall` 流水线优化的端到端整体表现。
 - **跨架构差异**：RV64（128 MiB + VirtIO-MMIO）与 LA64（1 GiB + VirtIO-PCI）沿用各自默认平台配置，对比聚焦同架构下宏/微内核的演进收益。
 - **静态体量与计时粒度**：内核 LOC 与 `.text` 口径与 `web/server/kernel-metrics.ts` 保持严格一致（内核 `.rodata` 内嵌含 9 服务 `services.cpio` 的根进程 `init` 镜像）；guest `uptime()` tick 精度为 100 ms，精确耗时以宿主机 wall-clock 为准。
 
@@ -694,7 +688,7 @@ vfsd 自身重启测试（`vfsrecovertest`）与后端服务重启测试（`svcr
 
 ## 3.7 测试结果总结
 
-在终版主线提交 `d1df3cb`（2026-12-27，QEMU 11.1.4，`-smp 3`）上，项目已完整通过以下双架构端到端验收：
+在主线提交 `d1df3cb`（2026-12-27，QEMU 11.1.4，`-smp 3`）上，项目已完整通过以下双架构端到端验收：
 
 - **静态门禁（`python3 .github/scripts/check_repo.py`）**：Markdown 相对链接、共享 ABI 平台无关性、内核 IPC 纯洁性及双架构内核 ELF **9/9 类禁用符号**（RV64 341 / LA64 347 定义符号 0 违规）全部通过；
 - **全量并发功能与恢复回归（`make verify-all`）**：RISC-V 64 与 LoongArch64 共 **28/28 项套件全部 PASS**（总壁钟耗时 133.8 s，6 路并发加速 5.24×），完整覆盖 `usertests -q`、公共 VFS、ext2/FAT32/xv6fs、SMP 并发、挂载生命周期与风暴、`microkernel`（19 项 `ipctest` + 全 8 服务崩溃自愈与 4 波次 6 服务雪崩）、`fsck` 与 WAL `crash`；

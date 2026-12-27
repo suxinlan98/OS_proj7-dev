@@ -133,6 +133,6 @@
     </g>
 
     <!-- Subtle Footnote -->
-    <text x="28" y="372" font-size="12" fill="#64748B">注：条形按宏内核基线（c4efc2f）= 100% 归一化；微内核为 9 服务终版（d1df3cb）多轮中位数，xv6fs 3×128 KiB，ext2 / FAT32 3×256 KiB。</text>
+    <text x="28" y="372" font-size="12" fill="#64748B">注：条形按宏内核基线（c4efc2f）= 100% 归一化；微内核（d1df3cb）为多轮采样中位数，xv6fs 3×128 KiB，ext2 / FAT32 3×256 KiB。</text>
   </g>
 </svg>

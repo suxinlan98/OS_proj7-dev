@@ -58,11 +58,11 @@
 
 ## 性能对比
 
-基于 **2026-12-27 终版双架构实测（`d1df3cb`，多轮独立镜像中位数）**，在相同宿主机（i7-13700HX）与 QEMU 11.1（3 核）环境下对比重构前宏内核基线（`c4efc2f`）与 9 服务异步微内核终版：结合双架构原子 COW、硬件 ASID 与惰性 I-cache、L0 页表批处理、本地核 IPC 直移交、O(1) 哈希 `bcache`、`AsyncCall` 并发写流水线与 16 KiB 批量 I/O 等系统级协同优化，RISC-V 64 与 LoongArch64 上的三类文件系统顺序读写和 `usertests -q` 综合回归耗时较宏内核基线整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）；特权态内核源码减至 **37 文件 · 10,090 LOC**（`-7.3%`），并通过 **9/9 类内核 ELF 禁用符号强门禁（0 违规）**。
+基于 **2026-12-27 双架构实测（`d1df3cb`，多轮独立镜像中位数）**，在相同宿主机（i7-13700HX）与 QEMU 11.1（3 核）环境下对比重构前宏内核基线（`c4efc2f`）与当前 9 服务纯机制微内核：结合双架构原子 COW、硬件 ASID 与惰性 I-cache、L0 页表批处理、本地核 IPC 直移交、O(1) 哈希 `bcache`、`AsyncCall` 并发写流水线与 16 KiB 批量 I/O 等系统级协同优化，RISC-V 64 与 LoongArch64 上的三类文件系统顺序读写和 `usertests -q` 综合回归耗时较宏内核基线整体提速 **2.7×–6.3×**（冷启动提速 **2.0×–2.8×**）；特权态内核源码减至 **37 文件 · 10,090 LOC**（`-7.3%`），并通过 **9/9 类内核 ELF 禁用符号强门禁（0 违规）**。
 
 ![双架构量化性能对比](docs/assets/benchmark.svg)
 
-> 完整测试环境、多轮采样原始数据、三阶段静态体量演进（`c4efc2f → 7f7be24 → d1df3cb`）与复现命令，见 [双架构量化性能基准报告](docs/benchmark.md)。
+> 完整测试环境、多轮采样原始数据、静态体量对比与复现命令，见 [双架构量化性能基准报告](docs/benchmark.md)。
 
 ## 快速开始
 
@@ -145,11 +145,11 @@ make verify-all                                # 环境检查、双架构构建�
 
 | 文档 | 内容说明 |
 | :--- | :--- |
-| [系统设计方案](docs/design/design-proposal.md) | 完整的架构设计、IPC/Capability、异步机制、9 服务故障恢复与双架构适配方案（[Word 版](docs/design/design-proposal-v0.3.docx)） |
+| [系统设计方案](docs/design/design-proposal.md) | 完整的架构设计、IPC/Capability、异步机制、9 服务故障恢复与双架构适配方案（[Word 版](docs/design/design-proposal.docx)） |
 | [系统架构说明](docs/architecture/README.md) | 9 服务微内核分层拓扑、能力状态机、逻辑设备授权与 DMA 静默、服务监管自愈与演进方向 |
-| [项目开发日志](docs/development-log.md) | 全周期重构路线、关键技术难题排障、28/28 阶段与终版测试记录及团队协作 |
+| [项目开发日志](docs/development-log.md) | 全周期重构路线、关键技术难题排障、28/28 双架构回归测试记录及团队协作 |
 | [优势与创新点分析](docs/innovation-analysis.md) | 五项核心设计特点、三项工程贡献、源码锚点与架构取舍分析 |
-| [量化性能基准](docs/benchmark.md) | 2026-12-27 双架构宏内核 vs 9 服务微内核端到端性能对比、三阶段体量演进与复现步骤 |
+| [量化性能基准](docs/benchmark.md) | 2026-12-27 双架构宏内核 vs 9 服务微内核端到端性能对比、静态体量对比与复现步骤 |
 | [AI 辅助开发说明](docs/ai-assisted-development.md) | AI 协作模式、工具统计（47 份关键归档）、人工审查机制与典型案例（附 [Prompt 归档](docs/AI_prompts/README.md)） |
 | [Web 控制台方案](docs/web-console.md) | 双架构实机交互控制台、10 进程（`init` + 9 服务）故障自愈与熔断、IPC 实验及 8 步图文导览设计 |
 | [测试与验证指南](tests/README.md) | 28 项双架构测试套件说明、并发调度参数与 9/9 静态门禁 |

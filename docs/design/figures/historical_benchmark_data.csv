@@ -1,14 +1,14 @@
-﻿benchmark,architecture,workload,macro_baseline_c4efc2f,microkernel_7svc_7f7be24,microkernel_9svc_d1df3cb,speedup_vs_macro,unit,evidence_level,source
-vfsbench,RV64,xv6fs 3x128KiB,7.04,1.62,1.49,4.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,RV64,ext2 3x256KiB,10.11,2.38,2.06,4.9x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,RV64,FAT32 3x256KiB,14.23,2.61,2.34,6.1x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,xv6fs 3x128KiB,2.22,0.95,0.83,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,ext2 3x256KiB,3.11,1.37,1.17,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-vfsbench,LA64,FAT32 3x256KiB,4.38,1.56,1.32,3.3x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-usertests -q,RV64,full suite,55.22,10.30,8.83,6.3x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
-usertests -q,LA64,full suite,35.51,9.12,8.92,4.0x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
-cold boot,RV64,to shell,0.36,0.18,0.13,2.8x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-cold boot,LA64,to shell,0.24,0.16,0.12,2.0x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
-kernel_loc,DUAL,src/kernel C+ASM,10884,8311,10090,-7.3%,LOC,MEASURED_LIVE,docs/benchmark.md
-kernel_text,RV64,readelf .text,52.0,44.0,52.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
-kernel_text,LA64,readelf .text,80.0,68.0,80.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
+﻿benchmark,architecture,workload,macro_baseline_c4efc2f,microkernel_d1df3cb,speedup_or_delta,unit,evidence_level,source
+vfsbench,RV64,xv6fs 3x128KiB,7.04,1.49,4.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,RV64,ext2 3x256KiB,10.11,2.06,4.9x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,RV64,FAT32 3x256KiB,14.23,2.34,6.1x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,xv6fs 3x128KiB,2.22,0.83,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,ext2 3x256KiB,3.11,1.17,2.7x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+vfsbench,LA64,FAT32 3x256KiB,4.38,1.32,3.3x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+usertests -q,RV64,full suite,55.22,8.83,6.3x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+usertests -q,LA64,full suite,35.51,8.92,4.0x,seconds,MEASURED_2_MEDIAN,docs/benchmark.md
+cold boot,RV64,to shell,0.36,0.13,2.8x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+cold boot,LA64,to shell,0.24,0.12,2.0x,seconds,MEASURED_3_MEDIAN,docs/benchmark.md
+kernel_loc,DUAL,src/kernel C+ASM,10884,10090,-7.3%,LOC,MEASURED_LIVE,docs/benchmark.md
+kernel_text,RV64,readelf .text,52.0,52.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
+kernel_text,LA64,readelf .text,80.0,80.0,0.0%,KiB,MEASURED_LIVE,docs/benchmark.md
