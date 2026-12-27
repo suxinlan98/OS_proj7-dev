@@ -29,13 +29,14 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
 
   for (const arch of ['riscv', 'loongarch'] as Arch[]) {
     it(
-      `verifies ${arch}: boot PIDs, mount/write/copy/fsck, kill ext2d/virtio_diskd/vfsd/init, and crash-loop fuse`,
+      `verifies ${arch}: boot 10 core PIDs, mount/write/copy/fsck, kill all daemons + TCB protection (init/procd), and crash-loop fuse`,
       async () => {
         const metrics = readKernelMetrics(REPO_ROOT);
         expect(metrics.source.files).toBeGreaterThanOrEqual(30);
         expect(metrics.source.lines).toBeGreaterThan(5000);
         expect(metrics.elf[arch].available).toBe(true);
         expect(metrics.elf[arch].textBytes).toBeGreaterThan(0);
+        expect(metrics.elf[arch].symbolGate.rulesTotal).toBe(9);
         expect(metrics.elf[arch].symbolGate.passed).toBe(true);
         expect(metrics.elf[arch].symbolGate.violations).toEqual([]);
 
@@ -43,6 +44,8 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(snap.ready).toBe(true);
         expect(snap.arch).toBe(arch);
         expect(snap.services.init.pid).toBe(1);
+        expect(snap.services.procd.pid).toBeGreaterThan(1);
+        expect(snap.services.timerd.pid).toBeGreaterThan(1);
         expect(snap.services.vfsd.pid).toBeGreaterThan(1);
         expect(snap.services.ext2d.pid).toBeGreaterThan(1);
         expect(snap.services.virtio_diskd.pid).toBeGreaterThan(1);
@@ -119,17 +122,27 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(kBlk.outcome).toBe('restarted');
         expect((await fsBridge.readFile('/mnt/proof.txt')).content.trim()).toBe('hello-dual-arch');
 
-        // 4. Kill PID 1 -> protected
+        // 4. Kill PID 1 (init) & procd -> both protected user-space TCB
         const kInit = await session.killService('init');
         expect(kInit.outcome).toBe('protected');
         expect(session.getSnapshot().services.init.pid).toBe(1);
 
-        // 5. Kill sh, consoled, uartd, xv6fsd, then vfsd -> ensure shell & PIDs stay in sync
+        const procdPid = session.getSnapshot().services.procd.pid;
+        const kProcd = await session.killService('procd');
+        expect(kProcd.outcome).toBe('protected');
+        expect(session.getSnapshot().services.procd.pid).toBe(procdPid);
+        await expect(session.crashLoopService('procd')).rejects.toThrow(/procd/);
+
+        // 5. Kill sh, timerd (0-tick), consoled, uartd, xv6fsd, then vfsd -> ensure shell & PIDs stay in sync
         const shRestartsBefore = session.getSnapshot().shRestartCount;
         const kSh = await session.killShell();
         expect(kSh.outcome).toBe('restarted');
         expect(kSh.newPid).not.toBe(kSh.oldPid);
         expect(session.getSnapshot().shRestartCount).toBe(shRestartsBefore + 1);
+
+        const kTimer = await session.killService('timerd');
+        expect(kTimer.outcome).toBe('restarted');
+        expect(kTimer.newPid).not.toBe(kTimer.oldPid);
 
         const kCons = await session.killService('consoled');
         expect(kCons.outcome).toBe('restarted');
@@ -149,11 +162,14 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         const pingEcho = await session.execCommand('echo POST_VFSD_OK');
         expect(pingEcho.body).toContain('POST_VFSD_OK');
 
-        // 6. Run ipctest (17/17 incl. AsyncCall), fscktest + svcrecovertest (which print
-        // inline `init: restarted ...` across all 7 services), then immediately kill
+        // 6. Run ipctest (19/19), dvmmaptest+pmemtest, fscktest + svcrecovertest (which print
+        // inline `init: restarted ...` across all 8 restartable services), then immediately kill
         // fat32d and ext2d via killService to prove PIDs never desync or hang in `recovering`.
         const ipcRun = await session.execCommand('ipctest', { timeoutMs: 45000 });
         expect(parseInvariantOutput('ipctest', ipcRun.body).passed).toBe(true);
+
+        const devPermRun = await session.execCommand('dvmmaptest; pmemtest', { timeoutMs: 25000 });
+        expect(parseInvariantOutput('dvmmap_pmem', devPermRun.body).passed).toBe(true);
 
         const fsckRun = await session.execCommand('fscktest', {
           timeoutMs: 45000,
@@ -201,6 +217,7 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         }
         const topoCase = demoCases.find((c) => c.id === 'topo')!;
         expect(topoCase.checks.find((k) => k.id === 'up_call_topo')?.rc).toBe(-7);
+        expect(topoCase.checks.find((k) => k.id === 'tier_monotonic_deny')?.ok).toBe(true);
         const grantCase = demoCases.find((c) => c.id === 'grant')!;
         expect(grantCase.checks.find((k) => k.id === 'grant_write_ro_deny')?.rc).toBe(-4);
         expect(grantCase.checks.find((k) => k.id === 'grant_post_reply_revoke')?.rc).toBe(-2);
@@ -245,16 +262,17 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
         expect(s1.ready).toBe(true);
         expect(s2.ready).toBe(true);
 
-        // Full 7-service avalanche kill (2 back-to-back rounds): only kernel + PID 1 survive,
-        // init respawns all 7 daemons + fresh sh, and all 3 volumes remount with data intact.
+        // Full 8-daemon avalanche kill (2 back-to-back rounds): only kernel + PID 1 init + procd survive,
+        // init respawns all 8 restartable daemons + fresh sh, and all 3 volumes remount with data intact.
         await fsBridge.mountAll();
         await fsBridge.writeFile('/mnt/av_live.txt', 'survives-avalanche\n');
         await fsBridge.writeFile('/fat/av_live.txt', 'fat-survives\n');
+        const procdPidBeforeAv = session.getSnapshot().services.procd.pid;
 
         for (let round = 1; round <= 2; round++) {
           const av = await session.avalancheKillAll();
-          expect(av.killedCount).toBe(7);
-          expect(av.recoveredCount).toBe(7);
+          expect(av.killedCount).toBe(8);
+          expect(av.recoveredCount).toBe(8);
           expect(av.newShPid).not.toBe(av.oldShPid);
           for (const d of av.services) {
             expect(d.status).toBe('healthy');
@@ -262,6 +280,7 @@ describe.skipIf(!LIVE)('live dual-arch QEMU bridge', () => {
             expect(d.newPid).not.toBe(d.oldPid);
           }
           expect(session.getSnapshot().services.init.pid).toBe(1);
+          expect(session.getSnapshot().services.procd.pid).toBe(procdPidBeforeAv);
         }
 
         const remounted = await fsBridge.mountAll();

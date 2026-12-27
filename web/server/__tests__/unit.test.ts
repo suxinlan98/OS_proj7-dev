@@ -222,14 +222,41 @@ describe('telemetry-parser', () => {
       kind: 'notify',
     });
     expect(consolePulses[0].hops[6]).toMatchObject({
-      edge: 'consoled-vfsd',
+      edge: 'vfsd-consoled',
       direction: 'up',
-      reversePath: false,
-      kind: 'notify',
+      reversePath: true,
+      kind: 'sync',
+      fromNode: 'consoled',
+      toNode: 'vfsd',
+    });
+
+    // Verify new procd (Tier 105) and timerd (Tier 135) command relays
+    const psPulses = inferCommandPulses('ps');
+    expect(psPulses[0].hops[0]).toMatchObject({
+      edge: 'sh-procd',
+      fromNode: 'sh',
+      toNode: 'procd',
+    });
+    expect(psPulses[0].hops[1]).toMatchObject({
+      edge: 'procd-vfsd',
+      fromNode: 'procd',
+      toNode: 'vfsd',
+    });
+
+    const timerPulses = inferCommandPulses('sleep 1');
+    expect(timerPulses[0].hops[0]).toMatchObject({
+      edge: 'sh-timerd',
+      fromNode: 'sh',
+      toNode: 'timerd',
+    });
+    expect(timerPulses[0].hops[1]).toMatchObject({
+      edge: 'timerd-kernel',
+      fromNode: 'timerd',
+      toNode: 'kernel',
     });
 
     // Verify hop-to-hop topological continuity (every hop[i].toNode === hop[i+1].fromNode)
-    for (const cmd of ['ls /mnt', 'cat /fat/a.txt', 'ls /', 'echo hello']) {
+    for (const cmd of ['ls /mnt', 'cat /fat/a.txt', 'ls /', 'echo hello', 'ps', 'sleep 1']) {
       const hops = inferCommandPulses(cmd)[0].hops;
       for (let i = 0; i + 1 < hops.length; i++) {
         expect(hops[i].toNode, `${cmd} hop ${i}->${i + 1}`).toBe(hops[i + 1].fromNode);
@@ -331,6 +358,8 @@ describe('source-reader security whitelist', () => {
   it('resolves dynamic symbol anchors and verifies every catalog SourceLink against live src/', () => {
     const allNodeIds: SelectableNodeId[] = [
       'init',
+      'procd',
+      'timerd',
       'vfsd',
       'xv6fsd',
       'ext2d',
@@ -396,7 +425,7 @@ describe('source-reader security whitelist', () => {
       .filter((l) => l.line >= (shInitRes.highlightStart ?? 0) && l.line <= (shInitRes.highlightEnd ?? 0))
       .map((l) => l.text)
       .join('\n');
-    expect(shBlock).toContain('close_all_except_list');
+    expect(shBlock).toContain('proc_fork_cfg(FORK_CLEAN_CAPS');
     expect(shBlock).toContain('execve("/sh"');
 
     // Non-finite numeric options must gracefully fall back instead of returning NaN/empty
@@ -711,7 +740,6 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
         { name: 'ipc_call' },
         { name: 'early_putc' }, // allowed symbol
         { name: 'consputc' }, // allowed symbol
-        { name: 'procdump' }, // allowed symbol
         { name: 'uartputc_sync' }, // allowed symbol
         { name: '$x' }, // mapping symbol ignored
         { name: 'ipc.c', type: 4 }, // STT_FILE ignored
@@ -725,9 +753,9 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
     expect(clean.dataBytes).toBe(32);
     expect(clean.bssBytes).toBe(65536);
     expect(clean.symbolGate).toEqual({
-      rulesChecked: 8,
-      rulesTotal: 8,
-      definedSymbols: 7,
+      rulesChecked: 9,
+      rulesTotal: 9,
+      definedSymbols: 6,
       violations: [],
       passed: true,
     });
@@ -743,12 +771,13 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
         { name: 'commit' },
         { name: 'virtio_disk_rw' },
         { name: 'uartintr' },
+        { name: 'procdump' },
       ],
     });
     const polluted = parseKernelElfBuffer(pollutedElf);
     expect(polluted.symbolGate.passed).toBe(false);
-    expect(polluted.symbolGate.violations).toHaveLength(8);
-    expect(new Set(polluted.symbolGate.violations.map((v) => v.category)).size).toBe(8);
+    expect(polluted.symbolGate.violations).toHaveLength(9);
+    expect(new Set(polluted.symbolGate.violations.map((v) => v.category)).size).toBe(9);
 
     const strippedElf = buildSyntheticElf64({
       textSize: 40960,
@@ -784,7 +813,7 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
       fs.rmSync(emptyRoot, { recursive: true, force: true });
     }
 
-    // When compiled dual-arch ELFs exist in build/, verify live parsing matches 8/8 gate
+    // When compiled dual-arch ELFs exist in build/, verify live parsing matches 9/9 gate
     const live = readKernelMetrics(REPO_ROOT);
     for (const arch of ['riscv', 'loongarch'] as const) {
       const elfAbs = path.join(REPO_ROOT, 'build', arch, 'kernel', 'kernel');
@@ -792,6 +821,8 @@ describe('kernel-metrics live ELF64 parser & src/kernel LOC scanner', () => {
         expect(live.elf[arch].available).toBe(true);
         expect(live.elf[arch].textBytes).toBeGreaterThan(0);
         expect(live.elf[arch].textBytes! % 4096).toBe(0);
+        expect(live.elf[arch].symbolGate.rulesTotal).toBe(9);
+        expect(live.elf[arch].symbolGate.rulesChecked).toBe(9);
         expect(live.elf[arch].symbolGate.passed).toBe(true);
         expect(live.elf[arch].symbolGate.definedSymbols).toBeGreaterThan(200);
         expect(live.elf[arch].symbolGate.violations).toEqual([]);
