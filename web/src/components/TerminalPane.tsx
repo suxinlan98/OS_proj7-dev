@@ -54,13 +54,21 @@ const COMMAND_CATEGORIES: Array<{ id: CommandCategoryId; label: string }> = [
 const QUICK_COMMANDS: QuickCommandItem[] = [
   // 系统与进程
   {
-    id: 'sys_procdump',
+    id: 'sys_ps',
     category: 'system',
-    label: '内核实时进程表',
-    cmdPreview: 'Ctrl-P (procdump)',
-    desc: '触发内核 procdump() 打印全部进程 PID 与阻塞状态',
+    label: '全量进程与服务表',
+    cmdPreview: 'ps',
+    desc: '经 init (srvlist) 与 procd (proclist) 聚合打印全部常驻服务与用户进程',
     tone: 'accent',
     action: { kind: 'ctrl_p' },
+  },
+  {
+    id: 'sys_ps_svc',
+    category: 'system',
+    label: '只读服务目录 (9 服务)',
+    cmdPreview: 'ps -s',
+    desc: '直连 init CAP_NAME_SRVD 打印常驻服务 PID、Tier 与状态',
+    action: { kind: 'exec', command: 'ps -s' },
   },
   {
     id: 'sys_ls_root',
@@ -183,17 +191,17 @@ const QUICK_COMMANDS: QuickCommandItem[] = [
   {
     id: 'ipc_ipctest',
     category: 'ipc',
-    label: 'IPC 17 项核心回归',
+    label: 'IPC 19 项核心回归',
     cmdPreview: 'ipctest',
-    desc: '运行完整 17 项能力授权、命名表、Grant 与 AsyncCall 回归',
+    desc: '运行完整 19 项能力授权、FROZEN 装配、动态 kpool、timerd 与 AsyncCall 回归',
     action: { kind: 'invariant', test: 'ipctest' },
   },
   {
     id: 'ipc_dvmmap_pmem',
     category: 'ipc',
-    label: 'MMIO/DMA 越权验真',
+    label: 'dev_map/pmem 越权验真',
     cmdPreview: 'dvmmaptest; pmemtest',
-    desc: '验证普通用户进程越权访问外设 MMIO 与固定 DMA 页被拒',
+    desc: '验证普通用户进程越权调用 dev_map/dev_ctl/devinfo 与固定 DMA 页被拒',
     action: { kind: 'invariant', test: 'dvmmap_pmem' },
   },
 
@@ -203,7 +211,7 @@ const QUICK_COMMANDS: QuickCommandItem[] = [
     category: 'recovery',
     label: '强杀 ext2d (单卷自愈)',
     cmdPreview: 'kill <ext2d>',
-    desc: '强杀 ext2d，验证无关卷零中断与 /mnt 自动重挂脏位自愈',
+    desc: '强杀 ext2d，验证无关卷零中断与 /mnt 异步事务重挂脏位自愈',
     tone: 'danger',
     action: { kind: 'kill', target: 'ext2d' },
   },
@@ -217,19 +225,36 @@ const QUICK_COMMANDS: QuickCommandItem[] = [
     action: { kind: 'kill', target: 'virtio_diskd' },
   },
   {
+    id: 'rec_kill_timerd',
+    category: 'recovery',
+    label: '强杀 timerd (0-tick 自愈)',
+    cmdPreview: 'kill <timerd>',
+    desc: '强杀叶子定时器服务 timerd，验证 0-tick 瞬时重启与截止期重装',
+    tone: 'danger',
+    action: { kind: 'kill', target: 'timerd' },
+  },
+  {
     id: 'rec_kill_init',
     category: 'recovery',
     label: '试杀 PID 1 (内核防杀)',
     cmdPreview: 'kill 1',
-    desc: '验证内核 kkill() 显式拒绝终止监管进程 /boot/init',
+    desc: '验证内核 kkill() 显式拒绝终止监管根进程 init',
     action: { kind: 'kill', target: 'init' },
+  },
+  {
+    id: 'rec_kill_procd',
+    category: 'recovery',
+    label: '试杀 procd (TCB 防杀)',
+    cmdPreview: 'kill <procd>',
+    desc: '验证内核 kkill() 显式拒绝终止持有 SYSCALL_MASK_PM 的用户态 TCB procd',
+    action: { kind: 'kill', target: 'procd' },
   },
   {
     id: 'rec_avalanche',
     category: 'recovery',
-    label: '全 7 服务雪崩自愈',
-    cmdPreview: 'kill <all 7 services>',
-    desc: '一条命令同时终止全部 7 个守护服务，验证 init 全员按层拉起',
+    label: '全 8 服务雪崩自愈',
+    cmdPreview: 'kill <all 8 daemons>',
+    desc: '一条命令同时终止全部 8 个可重启守护服务，验证 init + procd 幸存并全员拉起',
     tone: 'danger',
     action: { kind: 'avalanche' },
   },
@@ -238,7 +263,7 @@ const QUICK_COMMANDS: QuickCommandItem[] = [
     category: 'recovery',
     label: '全服务自愈回归套件',
     cmdPreview: 'svcrecovertest',
-    desc: '运行全 7 服务崩溃恢复与并发故障完整回归（约 22s）',
+    desc: '运行全 8 可重启服务（含 timerd）崩溃自愈与多波次雪崩回归（约 24s）',
     action: { kind: 'invariant', test: 'svcrecovertest' },
   },
   {
@@ -322,7 +347,7 @@ function colorizeCompleteLine(line: string): string {
     return `\x1b[38;2;253;224;71m${line}\x1b[0m`;
   }
   if (
-    /^(init: starting sh|xv6 kernel is booting|hart \d starting|initramfs:)/.test(
+    /^(init: starting sh|xv6 kernel is booting|hart \d starting|PID\s+PPID\s+ROLE)/.test(
       line
     )
   ) {

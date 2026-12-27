@@ -29,22 +29,22 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
             </marker>
           </defs>
 
-          {/* 4 Tiers */}
+          {/* 4 Tiers covering 0 -> 105 -> 110 -> 120 -> 130/135 */}
           <rect x="14" y="10" width="150" height="24" rx="5" fill="#FFFFFF" stroke="#D4D2C9" />
-          <text x="24" y="25.5" fontSize="10" fontWeight="700" fill="#1A1A18">Tier 0</text>
-          <text x="68" y="25.5" fontSize="9.5" fill="#585751">sh / init (应用与监管)</text>
+          <text x="22" y="25.5" fontSize="9.5" fontWeight="700" fill="#1A1A18">Tier 0</text>
+          <text x="60" y="25.5" fontSize="9" fill="#585751">sh / init (9服务监管)</text>
 
           <rect x="14" y="44" width="150" height="24" rx="5" fill="#FFFFFF" stroke="#EA580C" strokeWidth="1.2" />
-          <text x="24" y="59.5" fontSize="10" fontWeight="700" fill="#EA580C">Tier 110</text>
-          <text x="76" y="59.5" fontSize="9.5" fill="#1A1A18">vfsd (统一 VFS)</text>
+          <text x="22" y="59.5" fontSize="9.5" fontWeight="700" fill="#EA580C">T105/110</text>
+          <text x="76" y="59.5" fontSize="9" fill="#1A1A18">procd → vfsd</text>
 
           <rect x="14" y="78" width="150" height="24" rx="5" fill="#FFFFFF" stroke="#D4D2C9" />
-          <text x="24" y="93.5" fontSize="10" fontWeight="700" fill="#1A1A18">Tier 120</text>
-          <text x="76" y="93.5" fontSize="9.5" fill="#585751">FS 后端 / consoled</text>
+          <text x="22" y="93.5" fontSize="9.5" fontWeight="700" fill="#1A1A18">Tier 120</text>
+          <text x="72" y="93.5" fontSize="9" fill="#585751">3×FS / consoled</text>
 
           <rect x="14" y="112" width="150" height="24" rx="5" fill="#FFFFFF" stroke="#D4D2C9" />
-          <text x="24" y="127.5" fontSize="10" fontWeight="700" fill="#1A1A18">Tier 130</text>
-          <text x="76" y="127.5" fontSize="9.5" fill="#585751">virtio_diskd / uartd</text>
+          <text x="22" y="127.5" fontSize="9.5" fontWeight="700" fill="#1A1A18">T130/135</text>
+          <text x="74" y="127.5" fontSize="9" fill="#585751">blk / uart / timerd</text>
 
           {/* Downward allowed sync IPC */}
           <path d="M 184 18 L 184 126" stroke="#EA580C" strokeWidth="2.2" markerEnd="url(#gd-arr-orange)" />
@@ -96,19 +96,19 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
           <path d="M 160 42 L 160 92" stroke="#EA580C" strokeWidth="1.6" markerEnd="url(#gd-arr-ink)" />
           <path d="M 262 42 L 262 92" stroke="#585751" strokeWidth="1.4" markerEnd="url(#gd-arr-ink)" />
 
-          <rect x="24" y="56" width="68" height="20" rx="10" fill="#1A1A18" />
-          <text x="58" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700" fill="#F5F4EF">Badge = 1</text>
+          <rect x="20" y="56" width="76" height="20" rx="10" fill="#1A1A18" />
+          <text x="58" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.2" fontWeight="700" fill="#F5F4EF">Slice: XV6</text>
 
-          <rect x="126" y="56" width="68" height="20" rx="10" fill="#EA580C" />
-          <text x="160" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700" fill="#FFFFFF">Badge = 2</text>
+          <rect x="122" y="56" width="76" height="20" rx="10" fill="#EA580C" />
+          <text x="160" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.2" fontWeight="700" fill="#FFFFFF">Slice: EXT2</text>
 
-          <rect x="228" y="56" width="68" height="20" rx="10" fill="#1A1A18" />
-          <text x="262" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.5" fontWeight="700" fill="#F5F4EF">Badge = 3</text>
+          <rect x="224" y="56" width="76" height="20" rx="10" fill="#1A1A18" />
+          <text x="262" y="69" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.2" fontWeight="700" fill="#F5F4EF">Slice: FAT32</text>
 
           {/* Shared block driver with hard partition slices */}
           <rect x="14" y="96" width="292" height="48" rx="7" fill="#F2F1EC" stroke="#B8B5AC" />
-          <text x="160" y="111" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="9.5" fontWeight="700" fill="#1A1A18">
-            virtio_diskd · 依内核盖戳 Badge 硬裁剪扇区
+          <text x="160" y="111" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="9.2" fontWeight="700" fill="#1A1A18">
+            virtio_diskd · 64b BLK_SLICE_BADGE 硬切片裁剪
           </text>
           <rect x="24" y="118" width="84" height="19" rx="4" fill="#FFFFFF" stroke="#D4D2C9" />
           <text x="66" y="130.5" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.5" fill="#4C4B45">分区 1 (xv6)</text>
@@ -216,11 +216,11 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
           <text x="96" y="42.2" textAnchor="middle" fontSize="9" fontWeight="700" fill="#DC2626">✕</text>
 
           <rect x="110" y="21" width="190" height="36" rx="5" fill="#F4F3EE" stroke="#B8B5AC" />
-          <text x="205" y="36" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.8" fontWeight="700" fill="#1A1A18">
-            kkill(): p == initproc → -1
+          <text x="205" y="36" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.2" fontWeight="700" fill="#1A1A18">
+            kkill(): initproc | PM → -1
           </text>
-          <text x="205" y="49.5" textAnchor="middle" fontSize="8.5" fill="#15803D" fontWeight="700">
-            PID 1 (/boot/init) 纹丝不动，守住监管根 ✓
+          <text x="205" y="49.5" textAnchor="middle" fontSize="8.2" fill="#15803D" fontWeight="700">
+            init (PID 1) + procd 双 TCB 防杀 ✓
           </text>
 
           {/* Bottom half: vfsd Epoch Bump */}
@@ -305,7 +305,7 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
           <rect x="12" y="92" width="142" height="52" rx="7" fill="#1A1A18" />
           <text x="22" y="109" fontFamily="var(--font-mono)" fontSize="9" fontWeight="700" fill="#4ADE80">实读 ELF64 .text</text>
           <text x="22" y="124" fontSize="8.5" fill="#E7E5DF">直接解析 build/*/kernel</text>
-          <text x="22" y="137" fontSize="8" fill="#A7A59D">8/8 禁用符号门禁 0 残留</text>
+          <text x="22" y="137" fontSize="8" fill="#A7A59D">9/9 禁用符号门禁 0 残留</text>
 
           <rect x="166" y="92" width="142" height="52" rx="7" fill="#F4F3EE" stroke="#D4D2C9" />
           <text x="176" y="109" fontFamily="var(--font-mono)" fontSize="9" fontWeight="700" fill="#1A1A18">4 大加速秘诀</text>
@@ -316,19 +316,19 @@ export function GuideDiagram({ id, arch }: GuideDiagramProps) {
 
     case 'avalanche_fuse':
       return (
-        <svg viewBox="0 0 320 154" className="guide-svg" role="img" aria-label="全 7 服务雪崩按层重建与 5 秒窗熔断保护示意图">
+        <svg viewBox="0 0 320 154" className="guide-svg" role="img" aria-label="全 8 可重启服务雪崩按层重建与 5 秒窗熔断保护示意图">
           {/* Left: Survivors */}
           <rect x="12" y="12" width="102" height="62" rx="7" fill="#1A1A18" />
-          <text x="63" y="30" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#4ADE80">雪崩幸存基石</text>
-          <text x="63" y="46" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="9" fill="#F5F4EF">Kernel TCB</text>
-          <text x="63" y="61" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="9" fill="#FDBA74">+ PID 1 (init)</text>
+          <text x="63" y="29" textAnchor="middle" fontSize="9.2" fontWeight="700" fill="#4ADE80">雪崩幸存基石</text>
+          <text x="63" y="44" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.6" fill="#F5F4EF">Kernel TCB</text>
+          <text x="63" y="59" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8.6" fill="#FDBA74">init + procd</text>
 
           <text x="126" y="46" textAnchor="middle" fontSize="13" fontWeight="700" fill="#EA580C">→</text>
 
           {/* Right: Bottom-up topological respawn */}
           <rect x="132" y="12" width="176" height="62" rx="7" fill="#ECFDF3" stroke="#86EFAC" />
-          <text x="140" y="28" fontSize="9" fontWeight="700" fill="#15803D">init 按依赖层自底向上全员拉起</text>
-          <text x="140" y="43" fontFamily="var(--font-mono)" fontSize="8.2" fill="#166534">1. T130: uartd + virtio_diskd</text>
+          <text x="140" y="28" fontSize="9" fontWeight="700" fill="#15803D">init 异步探活按层拉起 8 服务</text>
+          <text x="140" y="43" fontFamily="var(--font-mono)" fontSize="8.2" fill="#166534">1. T135/130: timerd + blk/uart</text>
           <text x="140" y="55" fontFamily="var(--font-mono)" fontSize="8.2" fill="#166534">2. T120: 3×FS + consoled</text>
           <text x="140" y="67" fontFamily="var(--font-mono)" fontSize="8.2" fill="#166534">3. T110: vfsd → 重启 sh ✓</text>
 

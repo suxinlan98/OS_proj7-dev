@@ -92,29 +92,29 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_01_dag',
     index: 1,
-    shortTitle: '四层 DAG 与防死锁',
-    title: '四层用户态 DAG 隔离与 EIPC_TOPO 单向截断',
+    shortTitle: '9 服务 DAG 与防死锁',
+    title: '9 服务用户态 DAG 隔离与 EIPC_TOPO 单向截断',
     badge: '架构边界',
     view: 'topology',
-    focusNode: 'vfsd',
+    focusNode: 'procd',
     spotlightTarget: 'topo-dag',
-    spotlightLabel: '4 层用户态地址空间与 EIPC_TOPO 约束',
+    spotlightLabel: '10 核心用户态进程 (init + 9 服务) 与 EIPC_TOPO 约束',
     diagramId: 'dag_topo',
-    diagramCaption: '同步调用严格单向下行，同层/逆向调用在内核态即时截断；硬件事件经 CAP_N 异步上行',
+    diagramCaption: '同步调用严格单向下行 (0→105→110→120→130→135)，同层/逆向在内核态即时截断；事件经 CAP_N 非阻塞上行',
     summary:
-      '全部文件系统与外设驱动已迁出内核，作为 8 个独立用户态进程分布在 4 层 DAG 中；内核仅保留调度、COW 虚存、纯 IPC 传输与默认拒绝设备/中断授权。',
+      '文件系统、外设驱动、进程管理（procd）、定时器（timerd）与 CPIO 引导装载均已迁出内核，形成 init + 9 服务严格无环 DAG；内核仅保留调度、COW、纯 IPC/kpool 与 proc_priv 特权门控。',
     keyPoints: [
       {
-        label: '内核态无环约束',
-        text: '服务 Tier 由 init 在启动冻结窗一次性锁定，内核强制校验 caller_tier >= recv_tier → EIPC_TOPO (-7)，从机制上根除跨服务循环等待死锁。',
+        label: 'FROZEN 预启动锁定',
+        text: 'init 在 proc_create() 冻结窗内一次性锁定服务 Tier（procd 105 → vfsd 110 → FS/consoled 120 → drv 130 → timerd 135），内核强制校验 caller_tier >= recv_tier → EIPC_TOPO (-7)。',
       },
       {
-        label: '异步事件解耦',
-        text: 'UART 中断与终端行就绪通过非阻塞 CAP_N 向上合并唤醒，不构成同步逆向依赖；可执行下方命令观察分层逐跳 IPC 路径。',
+        label: '用户态权威目录与零反链',
+        text: 'consoled 对 vfsd 零反向能力，procd 仅凭 CAP_N 退出门铃通知 init；点击下方执行用户态 ps，通过 init(srvd) 与 procd(proclist) 实时列出全部 10 核心进程。',
       },
     ],
-    actionLabel: '实机执行命令并观察逐跳 IPC 路径',
-    actionHint: '执行 echo 并沿 Tier 0 → 110 → 120 → 130 → TCB 逐跳示意',
+    actionLabel: '实机执行 ps 并观察分层逐跳 IPC 路径',
+    actionHint: '执行 ps 聚合 init/procd 服务目录并触发分层逐跳 IPC 示意',
     requiresCleanServices: true,
     sourceTitle: () => 'EIPC_TOPO 单向拓扑截断核心源码',
     sources: () => [TOPO_SOURCE_LINK],
@@ -122,21 +122,21 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_02_volumes',
     index: 2,
-    shortTitle: '三卷 Badge 隔离',
-    title: '多文件系统共盘与内核盖戳 Badge 分区隔离',
+    shortTitle: '64b 切片 Badge 隔离',
+    title: '多文件系统共盘与 64 位 BLK_SLICE_BADGE 切片隔离',
     badge: '存储隔离',
     view: 'topology',
     focusNode: 'ext2d',
     spotlightTarget: 'topo-fs-tier',
-    spotlightLabel: '三卷独立后端与内核不可伪造 Badge',
+    spotlightLabel: '三卷独立后端与 64 位逻辑磁盘切片 Badge',
     diagramId: 'badge_volumes',
-    diagramCaption: '每次 blk_abi 请求到达块驱动时，由内核附带不可伪造分区 Badge，扇区范围硬裁剪隔离',
+    diagramCaption: '每次 blk_abi 请求附带内核不可伪造 64 位 (base, count) 切片 Badge，块驱动零文件系统耦合',
     summary:
-      'xv6fs（/）、ext2（/mnt）与 FAT32（/fat，含 LFN）分别运行在独立地址空间并维护 128 块私有 LRU bcache，统一通过单一无缓存块驱动 virtio_diskd 访问底层磁盘。',
+      'xv6fs（/）、ext2（/mnt）与 FAT32（/fat，含 LFN）分别运行在独立地址空间并维护 128 块私有 LRU bcache，统一通过完全解耦 fs_param.h 的无缓存块驱动 virtio_diskd 访问底层磁盘。',
     keyPoints: [
       {
-        label: '不可伪造分区身份',
-        text: 'init 为各 FS 后端注入携带固定 Badge（BLK_VOL_XV6 / EXT2 / FAT32）的 CAP_W；Badge 由内核在 IPC 转发阶段盖戳，客户端无法越权读写其他分区。',
+        label: '64 位逻辑切片身份',
+        text: 'init 为各 FS 后端注入携带 BLK_SLICE_BADGE(base, count) 的 CAP_W；Badge 由内核在 IPC 转发阶段强制盖戳，virtio_diskd 直接按 (base, count) 硬裁剪扇区区间。',
       },
       {
         label: '跨卷联动验证',
@@ -146,7 +146,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     actionLabel: '挂载三卷、写入校验文件并跨卷复制',
     actionHint: 'mount /mnt & /fat → 写 /mnt/proof.txt → 跨卷复制至 /fat/copy.txt',
     requiresCleanServices: true,
-    sourceTitle: () => 'virtio_diskd 三卷 Badge 分区隔离源码',
+    sourceTitle: () => 'virtio_diskd 64 位逻辑切片隔离源码',
     sources: (arch) => SERVICE_CATALOG.virtio_diskd.sources(arch).slice(1),
   },
   {
@@ -212,31 +212,31 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: 'step_05_boundary',
     index: 5,
-    shortTitle: '信任根与跨代重建',
-    title: 'PID 1 监管根防杀边界与 vfsd 单调 Epoch 重建',
+    shortTitle: 'TCB 防杀与跨代重建',
+    title: 'init + procd 防杀 TCB 边界与 vfsd 单调 Epoch 重建',
     badge: '恢复边界',
     view: 'topology',
     focusNode: 'vfsd',
     spotlightTarget: 'topo-init-vfsd',
-    spotlightLabel: 'PID 1 硬保护与 vfsd 代次 Epoch 递增',
+    spotlightLabel: 'init + procd 防杀用户态 TCB 与 vfsd 代次 Epoch 递增',
     diagramId: 'init_vfsd_boundary',
-    diagramCaption: '内核 kkill() 显式拒绝终止 initproc；vfsd 崩溃时递增 vfs_client_epoch 隔离旧会话并重启 sh',
+    diagramCaption: '内核 kkill() 显式拒绝终止 init 与 procd；vfsd 崩溃时递增 vfs_client_epoch 隔离旧会话并重启 sh',
     summary:
-      '清晰区分无状态可透明恢复服务与有状态核心中枢：PID 1 受内核硬保护不可终止，而维护全局 FD 表的 vfsd 采用“代次递增 + 会话重建 + 孤儿回收”的诚实恢复契约。',
+      '清晰区分不可杀控制面 TCB 与可重建业务中枢：PID 1 (init) 与持有 SYSCALL_MASK_PM 的 procd 受内核硬保护不可终止，而维护全局 FD 表的 vfsd 采用“Epoch 递增 + 孤儿回收 + 会话重建”的诚实恢复契约。',
     keyPoints: [
       {
-        label: 'PID 1 硬保护',
-        text: '执行 kill 1 时，内核 kkill() 判定 p == initproc 直接返回 -1，确保监管根进程常驻不丢失。',
+        label: '双进程用户态 TCB 硬保护',
+        text: '执行 kill 1 或 kill <procd> 时，内核 kkill() 判定 initproc 或 SYSCALL_MASK_PM 直接返回 -1，守住监管根与易失进程树。',
       },
       {
         label: '单调 Epoch 隔离旧状态',
-        text: '强杀 vfsd 后内核解绑 exec_bind 与 proc_hook，旧 sh 退出；init 递增 vfs_client_epoch 重启 vfsd，各 FS 后端据此回收旧会话孤儿块并拉起新 sh。',
+        text: '强杀 vfsd 后旧 sh 退出并触发 procd 退出门铃通知 init；init 递增 vfs_client_epoch 冷装配新 vfsd，各 FS 后端回收旧孤儿块后拉起新 sh。',
       },
     ],
-    actionLabel: '实机验证 kill 1 防杀保护，再强杀 vfsd 观察重建',
-    actionHint: 'kill 1 (拒绝) → kill vfsd → Epoch+1 重启 → 拉起新 sh',
+    actionLabel: '实机验证 init/procd 防杀，再强杀 vfsd 观察重建',
+    actionHint: 'kill 1 & kill procd (拒绝) → kill vfsd → Epoch+1 重启 → 拉起新 sh',
     requiresCleanServices: true,
-    sourceTitle: () => 'PID 1 防杀边界与 launch_vfsd 代次递增源码',
+    sourceTitle: () => 'init/procd 防杀边界与 spawn_service_process 代次递增源码',
     sources: (arch) => [SERVICE_CATALOG.init.sources(arch)[1], SERVICE_CATALOG.vfsd.sources(arch)[3]],
   },
   {
@@ -282,11 +282,11 @@ export const GUIDE_STEPS: GuideStep[] = [
     diagramId: 'benchmark_tcb',
     diagramCaption: '零静态伪造数据：直接解析 build/*/kernel/kernel ELF64 与 src/kernel，并实测 vfsbench 叠加对比',
     summary:
-      '顶部体量卡实时扫描当前仓库 src/kernel 源码行数并解析双架构内核 ELF64 .text 与 8 类禁用符号门禁；结合 COW、本地核 IPC 直移交与独立 128b bcache，端到端吞吐领先宏内核基线 2.3×–5.5×。',
+      '顶部体量卡实时扫描当前仓库 src/kernel 源码行数并解析双架构内核 ELF64 .text 与 9 类禁用符号门禁（含 procd/CPIO/ipc_kcall）；结合 COW、本地核 IPC 直移交与独立 128b bcache，端到端吞吐领先宏内核基线 2.3×–5.5×。',
     keyPoints: [
       {
         label: '零过时静态数字',
-        text: '服务端直接解析 ELF64 节表与 .symtab/.strtab，与 check_repo.py 8 项规则 1:1 对齐；重编内核后点「↻ 实读 ELF/LOC」立即同步。',
+        text: '服务端直接解析 ELF64 节表与 .symtab/.strtab，与 check_repo.py 9 项规则 1:1 对齐；重编内核后点「↻ 实读 ELF/LOC」立即同步。',
       },
       {
         label: '实机 vfsbench 叠加对照',
@@ -303,28 +303,28 @@ export const GUIDE_STEPS: GuideStep[] = [
     id: 'step_08_avalanche',
     index: 8,
     shortTitle: '全员雪崩与熔断',
-    title: '7 服务全员雪崩按层重建与 5 秒窗崩溃熔断',
+    title: '8 服务全员雪崩按层重建与 5 秒窗崩溃熔断',
     badge: '极限压测',
     view: 'topology',
     focusNode: 'init',
     spotlightTarget: 'topo-avalanche-zone',
-    spotlightLabel: '7 个用户态守护服务（仅留内核与 PID 1 幸存）',
+    spotlightLabel: '8 个可重启守护服务（仅留内核、init 与 procd 幸存）',
     diagramId: 'avalanche_fuse',
-    diagramCaption: '一条 kill 同时终止全部 7 个守护服务，init 依依赖拓扑由底向上全员拉起；连崩超限则单点熔断隔离',
+    diagramCaption: '一条 kill 同时终止全部 8 个可重启服务，init 依依赖拓扑由底向上异步探活拉起；连崩超限则单点熔断隔离',
     summary:
-      '验证最极端故障场景：一条命令同时强杀全部 7 个用户态常驻服务，仅保留内核 TCB 与 PID 1；同时支持单服务 5 秒窗连崩超 5 次自动熔断关闭端点，避免死循环拖垮系统。',
+      '验证最极端故障场景：一条命令同时强杀全部 8 个可重启常驻服务（含 timerd），仅保留内核 TCB、PID 1 init 与 procd；同时支持单服务 5 秒窗连崩超 5 次自动熔断关闭端点。',
     keyPoints: [
       {
-        label: '按依赖层自底向上全栈重建',
-        text: 'init 依次恢复 Tier 130（uartd / virtio_diskd）→ Tier 120（三卷 FS / consoled）→ Tier 110（vfsd），随后重建交互 Shell，期间仅消耗数百毫秒。',
+        label: '按依赖层异步探活全栈重建',
+        text: 'init 经 timerd 0-tick 自愈后，按依赖拓扑依次恢复 Tier 130（uartd / virtio_diskd）→ Tier 120（3×FS / consoled）→ Tier 110（vfsd）并重建新 sh，全程不误累崩溃连击计数。',
       },
       {
         label: '自由验证入口',
-        text: '完成导览后可点击任意拓扑节点进行单点 kill、5 秒连杀熔断实验、核对「能力与权限契约」与源码，或在右侧实时终端自由键入命令。',
+        text: '完成导览后可点击任意 12 个节点进行单点 kill、5 秒连杀熔断实验、核对「能力与权限契约」与源码，或在右侧实时终端自由键入命令。',
       },
     ],
-    actionLabel: '实机触发全服务雪崩自愈（一条命令杀全 7 服务）',
-    actionHint: '同时 kill 全部 7 个守护服务 → 观察 init 全员换新 PID 重建',
+    actionLabel: '实机触发全服务雪崩自愈（一条命令杀全 8 可重启服务）',
+    actionHint: '同时 kill 全部 8 个可重启服务 → 观察 init 全员换新 PID 重建',
     requiresCleanServices: true,
     sourceTitle: () => 'init.c 监管重建与崩溃熔断主循环源码',
     sources: (arch) => SERVICE_CATALOG.init.sources(arch),
@@ -343,15 +343,15 @@ export async function executeGuideStepAction(
   switch (stepId) {
     case 'step_01_dag': {
       host.setActiveTab('topology');
-      host.setSelectedNode('vfsd');
-      phase('发送实机命令并播放分层 IPC 路径…');
-      const { result, snapshot } = await consoleApi.execCommand('echo HN-XV6_MICROKERNEL_READY');
+      host.setSelectedNode('procd');
+      phase('执行用户态 ps 聚合 init/procd 服务目录并播放分层 IPC 路径…');
+      const { result, snapshot } = await consoleApi.execCommand('ps');
       const alive = Object.values(snapshot.services).filter(
         (s) => s.status === 'healthy' || s.status === 'protected'
       ).length;
       return {
         ok: true,
-        summary: `实机响应完成 (${result.wallMs} ms) · ${ARCH_PROFILES[arch].shortLabel} 当前 ${alive}/8 核心服务在线 · 已触发分层逐跳 IPC 路径`,
+        summary: `ps 实机响应完成 (${result.wallMs} ms) · ${ARCH_PROFILES[arch].shortLabel} 当前 ${alive}/10 核心进程在线 (init + 9 服务) · 已触发分层逐跳 IPC 路径`,
         at: Date.now(),
       };
     }
@@ -449,25 +449,33 @@ export async function executeGuideStepAction(
     case 'step_05_boundary': {
       host.setActiveTab('topology');
       host.setSelectedNode('init');
-      phase('[1/3] 尝试 kill 1 验证内核 kkill() 硬保护…');
+      phase('[1/4] 尝试 kill 1 验证内核 kkill() 硬保护…');
       const { result: initRes } = await consoleApi.killService('init');
       await pauseIfSlow(isSlow);
 
+      host.setSelectedNode('procd');
+      phase('[2/4] 尝试 kill procd 验证用户态 TCB 防杀保护…');
+      const { result: procdRes } = await consoleApi.killService('procd');
+      await pauseIfSlow(isSlow);
+
       host.setSelectedNode('vfsd');
-      phase('[2/3] 强杀 vfsd 触发单调 Epoch 递增与新 sh 重建…');
+      phase('[3/4] 强杀 vfsd 触发单调 Epoch 递增与新 sh 重建…');
       const { result: vfsRes, snapshot } = await consoleApi.killService('vfsd');
       if (vfsRes.outcome !== 'restarted') {
         throw new Error(vfsRes.message);
       }
       await pauseIfSlow(isSlow);
 
-      phase('[3/3] 在新 Shell 会话执行校验命令…');
+      phase('[4/4] 在新 Shell 会话执行校验命令…');
       await consoleApi.execCommand('echo NEW_SH_SESSION_READY');
       return {
-        ok: initRes.outcome === 'protected' && vfsRes.outcome === 'restarted',
-        summary: `kill 1 被内核 kkill() 拒绝保护 · vfsd PID ${vfsRes.oldPid ?? '?'} → ${
-          vfsRes.newPid ?? '?'
-        } (Gen ${(snapshot.services.vfsd.restartCount ?? 0) + 1}) · 新 Shell PID ${
+        ok:
+          initRes.outcome === 'protected' &&
+          procdRes.outcome === 'protected' &&
+          vfsRes.outcome === 'restarted',
+        summary: `kill 1 与 kill procd(#${procdRes.oldPid ?? '?'}) 均被内核拒绝保护 · vfsd PID ${
+          vfsRes.oldPid ?? '?'
+        } → ${vfsRes.newPid ?? '?'} (Gen ${(snapshot.services.vfsd.restartCount ?? 0) + 1}) · 新 Shell PID ${
           snapshot.shPid ?? '?'
         } 已就绪`,
         at: Date.now(),
@@ -517,11 +525,11 @@ export async function executeGuideStepAction(
     case 'step_08_avalanche': {
       host.setActiveTab('topology');
       host.setSelectedNode('init');
-      phase('一条 kill 同时终止全部 7 个守护服务，等待 init 全员重建…');
+      phase('一条 kill 同时终止全部 8 个可重启服务，等待 init 全员重建…');
       const { result } = await consoleApi.avalancheKillAll();
       return {
         ok: result.recoveredCount === result.killedCount,
-        summary: `全服务雪崩自愈完成：${result.recoveredCount}/${result.killedCount} 个守护服务全部换新 PID 重建（${result.elapsedMs} ms）· sh PID ${
+        summary: `全服务雪崩自愈完成：${result.recoveredCount}/${result.killedCount} 个可重启服务全部换新 PID 重建（${result.elapsedMs} ms，init + procd 全程幸存）· sh PID ${
           result.oldShPid ?? '?'
         } → ${result.newShPid ?? '?'}`,
         at: Date.now(),
