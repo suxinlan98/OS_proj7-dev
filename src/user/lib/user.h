@@ -133,6 +133,21 @@ io_fence(void)
 }
 #endif
 
+// Zero-trap user-mode hardware wall-clock counter read (RV64 rdtime / LA64 rdtime.d).
+static inline uint64
+rdtime(void)
+{
+#ifdef ARCH_LOONGARCH
+  uint64 x;
+  asm volatile("rdtime.d %0, $zero" : "=r"(x));
+  return x;
+#else
+  uint64 x;
+  asm volatile("rdtime %0" : "=r"(x));
+  return x;
+#endif
+}
+
 // user-space device MMIO mapping, hardware control, pinned physical memory & privileged task/PM control
 #ifndef MAP_FAILED
 #define MAP_FAILED ((uint64)-1)

@@ -2930,6 +2930,142 @@ unlinkcwd(char *s)
   exit(0);
 }
 
+// Verify zero-trap U-mode rdtime() monotonicity across sequential loops,
+// pause(1) sleep ticks, and concurrent multi-hart child processes, plus
+// RISC-V scounteren TM-only least privilege (rdcycle/rdinstret trap-killed).
+void
+rdtimetest(char *s)
+{
+  // 1. Back-to-back sequential monotonicity.
+  uint64 prev = rdtime();
+  for(int i = 0; i < 4096; i++){
+    uint64 cur = rdtime();
+    if(cur < prev){
+      printf("%s: sequential rdtime went backwards (%lu < %lu)\n", s, cur, prev);
+      exit(1);
+    }
+    prev = cur;
+  }
+
+  // 2. Significant advancement across pause(1) (~100 ms tick after aligning).
+  if(pause(1) < 0){
+    printf("%s: initial pause(1) error\n", s);
+    exit(1);
+  }
+  uint64 t_before = rdtime();
+  if(pause(1) < 0){
+    printf("%s: pause(1) error\n", s);
+    exit(1);
+  }
+  uint64 t_after = rdtime();
+  if(t_after <= t_before || (t_after - t_before) < 10000ULL){
+    printf("%s: rdtime did not advance significantly across pause(1) (%lu -> %lu)\n",
+           s, t_before, t_after);
+    exit(1);
+  }
+
+  // 3. Multi-child concurrent monotonicity across harts.
+  enum { NCHILD = 4, NITERS = 8192 };
+  int fds[2];
+  if(pipe(fds) != 0){
+    printf("%s: pipe() error\n", s);
+    exit(1);
+  }
+  uint64 t_fork = rdtime();
+  for(int c = 0; c < NCHILD; c++){
+    int pid = fork();
+    if(pid < 0){
+      printf("%s: fork error\n", s);
+      exit(1);
+    }
+    if(pid == 0){
+      close(fds[0]);
+      uint64 cprev = rdtime();
+      if(cprev < t_fork){
+        printf("%s: child initial rdtime < parent pre-fork (%lu < %lu)\n",
+               s, cprev, t_fork);
+        exit(1);
+      }
+      for(int i = 0; i < NITERS; i++){
+        uint64 ccur = rdtime();
+        if(ccur < cprev){
+          printf("%s: child rdtime went backwards (%lu < %lu)\n",
+                 s, ccur, cprev);
+          exit(1);
+        }
+        cprev = ccur;
+      }
+      if(write(fds[1], &cprev, sizeof(cprev)) != sizeof(cprev))
+        exit(1);
+      close(fds[1]);
+      exit(0);
+    }
+  }
+  close(fds[1]);
+
+  uint64 child_end[NCHILD];
+  for(int c = 0; c < NCHILD; c++){
+    uint64 val = 0;
+    int got = 0;
+    while(got < (int)sizeof(val)){
+      int n = read(fds[0], ((char *)&val) + got, sizeof(val) - got);
+      if(n <= 0){
+        printf("%s: short pipe read from child\n", s);
+        exit(1);
+      }
+      got += n;
+    }
+    child_end[c] = val;
+  }
+  close(fds[0]);
+
+  for(int c = 0; c < NCHILD; c++){
+    int st = 0;
+    if(wait(&st) < 0 || st != 0){
+      printf("%s: concurrent child exited with status %d\n", s, st);
+      exit(1);
+    }
+  }
+  uint64 t_join = rdtime();
+  for(int c = 0; c < NCHILD; c++){
+    if(t_join < child_end[c]){
+      printf("%s: parent post-wait rdtime < child final (%lu < %lu)\n",
+             s, t_join, child_end[c]);
+      exit(1);
+    }
+  }
+
+#ifndef ARCH_LOONGARCH
+  // 4. RISC-V SCOUNTEREN_TM least privilege: rdcycle and rdinstret must trap
+  // in U-mode as illegal instructions and kill the probe child (st == -1).
+  for(int which = 0; which < 2; which++){
+    int pid = fork();
+    if(pid < 0){
+      printf("%s: probe fork error\n", s);
+      exit(1);
+    }
+    if(pid == 0){
+      uint64 v = 0;
+      if(which == 0)
+        asm volatile("rdcycle %0" : "=r"(v));
+      else
+        asm volatile("rdinstret %0" : "=r"(v));
+      printf("%s: %s unexpectedly succeeded in U-mode (%lu)\n",
+             s, which == 0 ? "rdcycle" : "rdinstret", v);
+      exit(0);
+    }
+    int st = 0;
+    if(wait(&st) != pid || st != -1){
+      printf("%s: %s probe not killed by illegal-insn trap (st=%d)\n",
+             s, which == 0 ? "rdcycle" : "rdinstret", st);
+      exit(1);
+    }
+  }
+#endif
+
+  exit(0);
+}
+
 struct test {
   void (*f)(char *);
   char *s;
@@ -3001,6 +3137,7 @@ struct test {
   {lazy_copyinstr, "lazy_copyinstr"},
   {lazy_sbrk, "lazy_sbrk"},
   {unlinkcwd, "unlinkcwd"},
+  {rdtimetest, "rdtimetest"},
   { 0, 0},
 };
 

@@ -70,6 +70,9 @@ timerinit()
   
   // allow supervisor to use stimecmp and time.
   w_mcounteren(r_mcounteren() | 2);
+
+  // expose ONLY rdtime (TM, bit 1) to U-mode; mask CY, IR, and HPM3..31.
+  w_scounteren(SCOUNTEREN_TM);
   
   // ask for the very first timer interrupt.
   w_stimecmp(r_time() + 1000000);
