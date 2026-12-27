@@ -1,176 +1,173 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 960" width="900" height="960">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1144" width="900" height="1144">
   <defs>
     <marker id="dmBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3B82F6"/>
     </marker>
-    <marker id="dmGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10B981"/>
-    </marker>
-    <marker id="dmAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97706"/>
-    </marker>
     <marker id="dmPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7C3AED"/>
     </marker>
-    <marker id="dmGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
-    </marker>
   </defs>
 
-  <rect x="0" y="0" width="900" height="960" rx="14" fill="#FFFFFF"/>
-  <rect x="0.75" y="0.75" width="898.5" height="958.5" rx="13.25" fill="none" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="900" height="1144" rx="14" fill="#FFFFFF"/>
+  <rect x="0.75" y="0.75" width="898.5" height="1142.5" rx="13.25" fill="none" stroke="#E2E8F0" stroke-width="1.5"/>
 
   <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
-    <text x="28" y="36" font-size="19" font-weight="700" fill="#0F172A">逻辑设备授权与 DMA 生命周期</text>
-    <text x="28" y="58" font-size="12.5" fill="#64748B">零物理地址暴露的 dev_map/dev_ctl、纯固定 pmem 与退出硬件 DMA 静默熔断</text>
+    <text x="28" y="36" font-size="19" font-weight="700" fill="#0F172A">设备资源、DMA 生命周期与 fail-stop 边界</text>
+    <text x="28" y="58" font-size="12.5" fill="#64748B">逻辑设备区域映射 · PCI BAR 启动分配 · 先 DMA quiesce 再释放页；无 IOMMU 不承诺失败后的内存隔离</text>
 
-    <g transform="translate(430, 24)" font-size="11.5" fill="#475569">
-      <line x1="0" y1="7" x2="22" y2="7" stroke="#D97706" stroke-width="2" marker-end="url(#dmAmber)"/>
-      <text x="29" y="11">硬件授权 / 风险</text>
-      <line x1="128" y1="7" x2="150" y2="7" stroke="#3B82F6" stroke-width="2" marker-end="url(#dmBlue)"/>
-      <text x="157" y="11">服务访问</text>
-      <line x1="230" y1="7" x2="252" y2="7" stroke="#7C3AED" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#dmPurple)"/>
-      <text x="259" y="11">生命周期</text>
+    <g transform="translate(536, 24)" font-size="11" fill="#475569">
+      <rect x="0" y="0" width="14" height="14" rx="3" fill="#EDE9FE" stroke="#8B5CF6"/>
+      <text x="20" y="11">授权 / 生命周期</text>
+      <rect x="112" y="0" width="14" height="14" rx="3" fill="#DBEAFE" stroke="#60A5FA"/>
+      <text x="132" y="11">服务访问</text>
+      <rect x="204" y="0" width="14" height="14" rx="3" fill="#FEF3C7" stroke="#F59E0B"/>
+      <text x="224" y="11">区域 / 风险</text>
     </g>
 
-    <!-- init authorization -->
-    <rect x="24" y="92" width="236" height="174" rx="10" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.5"/>
-    <text x="40" y="114" font-size="13.2" font-weight="700" fill="#5B21B6">init：预启动 proc_set_priv</text>
-    <text x="40" y="136" font-family="'JetBrains Mono', monospace" font-size="10.2" fill="#4C1D95">uartd: DEV_ID_UART0 + IRQ</text>
-    <text x="40" y="156" font-family="'JetBrains Mono', monospace" font-size="10.2" fill="#4C1D95">blk: DEV_ID_BLK0 + IRQ + PMEM</text>
-    <text x="40" y="178" font-size="10.5" fill="#6D28D9">64 位 syscall_mask + dev/irq_mask</text>
-    <text x="40" y="198" font-size="10.5" fill="#6D28D9">全局独占位图 claimed_devs / irqs</text>
-    <text x="40" y="218" font-size="10.5" fill="#6D28D9">64b BLK_SLICE_BADGE 随 CAP_W 注入</text>
-    <text x="40" y="238" font-size="10.5" fill="#6D28D9">CREATED 阶段一次性委派，不跨 fork</text>
+    <!-- Row 1: init / driver / hardware -->
+    <rect x="24" y="96" width="268" height="204" rx="11" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.3"/>
+    <text x="38" y="122" font-size="13.6" font-weight="700" fill="#3B0764">init：独立授权与 FROZEN 装配</text>
+    <text x="38" y="143" font-size="9.7" fill="#4C1D95">• manifest：dev_id / irq / 私有权掩码</text>
+    <text x="38" y="162" font-size="9.7" fill="#4C1D95">• proc_set_priv() 独立写入：</text>
+    <text x="46" y="179" font-size="9.4" fill="#4C1D95">dev_mask · irq_mask · PMEM 权限</text>
+    <text x="38" y="200" font-size="9.5" fill="#4C1D95">• uartd：UART0 + IRQ</text>
+    <text x="38" y="218" font-size="9.5" fill="#4C1D95">• virtio_diskd：BLK0 + IRQ + PMEM</text>
+    <text x="38" y="236" font-size="9.5" fill="#4C1D95">• consoled：无直接设备 / IRQ</text>
+    <text x="38" y="257" font-size="9.4" fill="#4C1D95">• FROZEN 预启动装配；失败 proc_abort()</text>
+    <text x="38" y="278" font-size="9.4" fill="#6D28D9">IPC Capability 与设备权限互相独立</text>
 
-    <line x1="260" y1="179" x2="276" y2="179" stroke="#D97706" stroke-width="2.2" marker-end="url(#dmAmber)"/>
+    <rect x="306" y="96" width="272" height="204" rx="11" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3"/>
+    <text x="320" y="122" font-size="13.6" font-weight="700" fill="#1E3A8A">驱动侧：查询、映射与 dev_ctl</text>
+    <text x="320" y="143" font-size="9.6" fill="#1E40AF">• devinfo()：irq / bus / region_mask，无 PA</text>
+    <text x="320" y="161" font-size="9.6" fill="#1E40AF">• dev_map() → 专用高地址 VA + size</text>
+    <text x="320" y="179" font-size="9.6" fill="#1E40AF">• dev_unmap() 解除；退出由内核清理</text>
+    <text x="320" y="201" font-size="9.6" font-weight="700" fill="#1E3A8A">PCI 启动顺序：</text>
+    <text x="328" y="219" font-size="9.0" fill="#1E40AF">dev_ctl(BUS_MASTER,0) → map BAR/ECAM</text>
+    <text x="328" y="235" font-size="9.0" fill="#1E40AF">→ pmem → dev_ctl(BUS_MASTER,1)</text>
+    <text x="320" y="255" font-size="9.4" fill="#1E40AF">• virtio_diskd：按页取 PA，SG 可非连续</text>
+    <text x="320" y="273" font-size="9.4" fill="#1E40AF">• uartd：dev_map(MMIO0) + irq_bind</text>
+    <text x="320" y="290" font-size="9.2" fill="#1E40AF">• dev_ctl 仅所有者；仅 SET_BUS_MASTER 0/1</text>
 
-    <!-- service resources -->
-    <rect x="280" y="92" width="300" height="174" rx="10" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.5"/>
-    <text x="296" y="114" font-size="13.8" font-weight="700" fill="#1E3A8A">用户态驱动：零物理地址逻辑接口</text>
-    <text x="296" y="136" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#1E40AF">uartd</text>
-    <text x="348" y="136" font-size="10.4" fill="#334155">dev_map(UART0, MMIO0) + irq_bind</text>
-    <text x="296" y="156" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#1E40AF">virtio_diskd</text>
-    <text x="386" y="156" font-size="10.4" fill="#334155">devinfo(BLK0) 动态识别总线</text>
-    <text x="296" y="175" font-size="10.2" fill="#334155">dev_map(BLK0, BAR / RO PCI_CFG)</text>
-    <text x="296" y="194" font-size="10.2" fill="#334155">dev_ctl(BLK0, SET_BUS_MASTER, 1)</text>
-    <text x="296" y="213" font-size="10.2" fill="#334155">pmem_alloc() 固定 DMA 页（纯总线 PA）</text>
-    <text x="296" y="233" font-size="10.2" fill="#334155">consoled / *fsd / 普通进程：入口直接拒绝</text>
-    <text x="296" y="252" font-size="9.8" fill="#64748B">校验：dvmmaptest / pmemtest 权限拒绝验证</text>
+    <rect x="592" y="96" width="284" height="204" rx="11" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.3"/>
+    <text x="606" y="122" font-size="13.6" font-weight="700" fill="#78350F">逻辑区域与硬件边界</text>
+    <text x="606" y="143" font-size="9.6" fill="#78350F">• devinfo 不暴露物理地址</text>
+    <text x="606" y="161" font-size="9.6" fill="#78350F">• RISC-V：UART0 / BLK0 固定 MMIO</text>
+    <text x="606" y="179" font-size="9.6" fill="#78350F">• LoongArch：PCI BAR0..5 启动分配</text>
+    <text x="606" y="197" font-size="9.6" fill="#78350F">  + PCI_CFG (ECAM) 只读映射</text>
+    <text x="606" y="215" font-size="9.6" fill="#78350F">• BAR 自 PCI_MMIO_BASE 起非重叠分配</text>
+    <text x="606" y="233" font-size="9.6" fill="#78350F">• PCI Command 先使能 IO/MEM，</text>
+    <text x="606" y="249" font-size="9.4" fill="#78350F">  Bus Master 保持 0 直到 dev_ctl</text>
+    <text x="606" y="269" font-size="9.6" fill="#78350F">• HAL 描述区域 / IRQ 与 quiesce 原语</text>
+    <text x="606" y="288" font-size="9.4" font-weight="700" fill="#92400E">无 IOMMU；pmem 页物理上可不连续</text>
 
-    <line x1="580" y1="179" x2="596" y2="179" stroke="#3B82F6" stroke-width="2.2" marker-end="url(#dmBlue)"/>
+    <!-- Logical region strip -->
+    <rect x="24" y="316" width="852" height="136" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="38" y="341" font-size="13.4" font-weight="700" fill="#0F172A">逻辑设备区域映射：驱动只见 (dev_id, region) → 专用高地址 VA 窗口</text>
+    <rect x="38" y="354" width="188" height="82" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="48" y="374" font-size="10.7" font-weight="700" fill="#334155">MMIO0</text>
+    <text x="48" y="392" font-size="9.2" fill="#475569">UART0 固定 MMIO</text>
+    <text x="48" y="407" font-size="9.2" fill="#475569">RISC-V BLK0 固定 MMIO</text>
+    <text x="48" y="422" font-size="9.2" fill="#475569">PGSIZE 窗口 · 可写</text>
 
-    <!-- hardware -->
-    <rect x="600" y="92" width="276" height="174" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="616" y="114" font-size="13.8" font-weight="700" fill="#92400E">设备与 DMA 硬件状态</text>
-    <text x="616" y="138" font-size="10.8" fill="#78350F">UART0 逻辑窗口 ↔ uartd</text>
-    <text x="616" y="158" font-size="10.8" fill="#78350F">BLK0 页对齐 BAR / 只读单页 ECAM</text>
-    <text x="616" y="178" font-size="10.8" fill="#78350F">IRQ 线路与 receiver_epoch 路由</text>
-    <text x="616" y="198" font-size="10.8" fill="#78350F">pmem 窗口 [DEV_DMA_BASE, TOP)</text>
-    <text x="616" y="218" font-size="10.8" fill="#78350F">逐页返回 bus PA，按页构造 SG 链</text>
-    <rect x="616" y="230" width="120" height="24" rx="5" fill="#FEE2E2" stroke="#EF4444"/>
-    <text x="676" y="246" text-anchor="middle" font-size="11" font-weight="700" fill="#991B1B">无 IOMMU 平台</text>
+    <rect x="240" y="354" width="188" height="82" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="250" y="374" font-size="10.7" font-weight="700" fill="#334155">BAR0 .. BAR5</text>
+    <text x="250" y="392" font-size="9.2" fill="#475569">LoongArch PCI 启动分配</text>
+    <text x="250" y="407" font-size="9.2" fill="#475569">≥ PGSIZE 对齐、非重叠</text>
+    <text x="250" y="422" font-size="9.2" fill="#475569">HAL 分配 PA → dev_map 映射 VA</text>
 
-    <!-- SG strip -->
-    <rect x="24" y="280" width="852" height="72" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
-    <text x="40" y="301" font-size="12.5" font-weight="700" fill="#334155">virtio_diskd：固定 DMA 页（bus PA）与 Scatter-Gather 描述符链</text>
-    <rect x="40" y="312" width="94" height="27" rx="5" fill="#FFFBEB" stroke="#F59E0B"/>
-    <text x="87" y="330" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#92400E">PA0</text>
-    <rect x="144" y="312" width="94" height="27" rx="5" fill="#FFFBEB" stroke="#F59E0B"/>
-    <text x="191" y="330" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#92400E">PA1</text>
-    <rect x="248" y="312" width="94" height="27" rx="5" fill="#FFFBEB" stroke="#F59E0B"/>
-    <text x="295" y="330" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#92400E">PA2</text>
-    <text x="360" y="330" font-size="13" fill="#94A3B8">…</text>
-    <rect x="386" y="312" width="94" height="27" rx="5" fill="#FFFBEB" stroke="#F59E0B"/>
-    <text x="433" y="330" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#92400E">PAn</text>
-    <line x1="490" y1="326" x2="548" y2="326" stroke="#D97706" stroke-width="1.8" marker-end="url(#dmAmber)"/>
-    <rect x="552" y="307" width="308" height="36" rx="6" fill="#FEF3C7" stroke="#F59E0B"/>
-    <text x="706" y="329" text-anchor="middle" font-size="11.2" fill="#78350F">SG 描述符数组：多页不要求物理连续</text>
+    <rect x="442" y="354" width="188" height="82" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="452" y="374" font-size="10.7" font-weight="700" fill="#334155">PCI_CFG（region 6）</text>
+    <text x="452" y="392" font-size="9.2" fill="#475569">4 KiB ECAM 页</text>
+    <text x="452" y="407" font-size="9.2" fill="#475569">只读映射 writable = 0</text>
+    <text x="452" y="422" font-size="9.2" fill="#475569">PCI 配置空间访问边界</text>
 
-    <!-- cleanup order -->
-    <text x="24" y="378" font-size="12.5" font-weight="700" fill="#334155">kexit() 确定性退出资源清理顺序（严格先静默硬件、再释内存、最后释权）</text>
-    <rect x="24" y="388" width="96" height="42" rx="6" fill="#F1F5F9" stroke="#94A3B8"/>
-    <text x="72" y="413" text-anchor="middle" font-size="9.8" fill="#334155">clear_image</text>
-    <line x1="120" y1="409" x2="128" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="130" y="388" width="88" height="42" rx="6" fill="#F1F5F9" stroke="#94A3B8"/>
-    <text x="174" y="413" text-anchor="middle" font-size="9.8" fill="#334155">close_caps</text>
-    <line x1="218" y1="409" x2="226" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="228" y="388" width="94" height="42" rx="6" fill="#F1F5F9" stroke="#94A3B8"/>
-    <text x="275" y="413" text-anchor="middle" font-size="9.8" fill="#334155">irq_proc_exit</text>
-    <line x1="322" y1="409" x2="330" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="332" y="388" width="124" height="42" rx="6" fill="#FEF3C7" stroke="#F59E0B"/>
-    <text x="394" y="406" text-anchor="middle" font-size="9.6" font-weight="700" fill="#92400E">devmap_exit_cleanup</text>
-    <text x="394" y="421" text-anchor="middle" font-size="9" fill="#78350F">quiesce_dma(dev_id)</text>
-    <line x1="456" y1="409" x2="464" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="466" y="388" width="122" height="42" rx="6" fill="#F1F5F9" stroke="#94A3B8"/>
-    <text x="527" y="406" text-anchor="middle" font-size="9.5" fill="#334155">devmap + pmem</text>
-    <text x="527" y="421" text-anchor="middle" font-size="9" fill="#475569">cleanup (mm_lock)</text>
-    <line x1="588" y1="409" x2="596" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="598" y="388" width="104" height="42" rx="6" fill="#F1F5F9" stroke="#94A3B8"/>
-    <text x="650" y="413" text-anchor="middle" font-size="9.6" fill="#334155">releaseproc_mem</text>
-    <line x1="702" y1="409" x2="710" y2="409" stroke="#64748B" stroke-width="1.5" marker-end="url(#dmGray)"/>
-    <rect x="712" y="388" width="164" height="42" rx="6" fill="#EDE9FE" stroke="#8B5CF6"/>
-    <text x="794" y="406" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5B21B6">priv_release_locked</text>
-    <text x="794" y="421" text-anchor="middle" font-size="8.8" fill="#6D28D9">→ dead_queue PM_NOTIFY</text>
+    <rect x="644" y="354" width="218" height="82" rx="7" fill="#EFF6FF" stroke="#93C5FD"/>
+    <text x="654" y="374" font-size="10.7" font-weight="700" fill="#1E3A8A">驱动 VA 窗口</text>
+    <text x="654" y="392" font-size="9.2" fill="#1E40AF">dev_map 返回 VA + size，不返回 PA</text>
+    <text x="654" y="407" font-size="9.2" fill="#1E40AF">每映射带 guard page</text>
+    <text x="654" y="422" font-size="9.2" fill="#1E40AF">退出 devmap_cleanup 解除映射</text>
 
-    <!-- Two parallel boxes: devmap_exit_cleanup + pure pmem -->
-    <rect x="24" y="454" width="420" height="260" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-    <text x="40" y="478" font-size="12" font-weight="700" fill="#5B21B6">① 按设备 DMA 静默与故障熔断（devmap.c）</text>
-    <rect x="40" y="492" width="388" height="44" rx="7" fill="#FFFFFF" stroke="#A78BFA"/>
-    <text x="234" y="510" text-anchor="middle" font-size="10.2" fill="#334155">遍历 p-&gt;priv.dev_mask 持有的全部 dev_id</text>
-    <text x="234" y="526" text-anchor="middle" font-size="9.8" fill="#475569">对每个 dev_id 调用 hal_dev_quiesce_dma(dev_id)</text>
-    <line x1="234" y1="536" x2="234" y2="548" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#dmPurple)"/>
+    <!-- Lifecycle -->
+    <rect x="24" y="468" width="852" height="398" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="38" y="493" font-size="13.8" font-weight="700" fill="#0F172A">退出生命周期：先 DMA quiesce，再释放页；quiesce 失败进入 fail-stop</text>
+    <text x="38" y="511" font-size="10.2" fill="#64748B">步骤顺序对应内核 kexit 路径；所有权在 quiesce 期间仍有效</text>
 
-    <path d="M 234 550 H 132 V 568" fill="none" stroke="#10B981" stroke-width="1.8" marker-end="url(#dmGreen)"/>
-    <path d="M 234 550 H 336 V 568" fill="none" stroke="#D97706" stroke-width="1.8" marker-end="url(#dmAmber)"/>
+    <rect x="38" y="523" width="258" height="100" rx="8" fill="#EDE9FE" stroke="#A78BFA"/>
+    <text x="50" y="543" font-size="10.6" font-weight="700" fill="#5B21B6">1 断开 IPC 与能力</text>
+    <text x="50" y="561" font-size="9.2" fill="#4C1D95">• ipc_proc_clear_image()</text>
+    <text x="50" y="577" font-size="9.2" fill="#4C1D95">• ipc_proc_close_caps()</text>
+    <text x="50" y="594" font-size="9.2" fill="#4C1D95">• 不再接收新请求 / 调用</text>
+    <line x1="296" y1="573" x2="318" y2="573" stroke="#7C3AED" stroke-width="2" marker-end="url(#dmPurple)"/>
 
-    <rect x="40" y="572" width="184" height="124" rx="7" fill="#DCFCE7" stroke="#10B981"/>
-    <text x="132" y="594" text-anchor="middle" font-size="10.5" font-weight="700" fill="#065F46">静默确认成功 (== 0)</text>
-    <text x="132" y="616" text-anchor="middle" font-size="10" fill="#166534">devmap_cleanup(do_free=0)</text>
-    <text x="132" y="636" text-anchor="middle" font-size="10" fill="#166534">pmem_cleanup(do_free=1)</text>
-    <text x="132" y="656" text-anchor="middle" font-size="10" fill="#166534">priv_release 归还独占位</text>
-    <text x="132" y="676" text-anchor="middle" font-size="10" fill="#065F46">init 可安全重启新驱动</text>
+    <rect x="322" y="523" width="258" height="100" rx="8" fill="#EDE9FE" stroke="#A78BFA"/>
+    <text x="334" y="543" font-size="10.6" font-weight="700" fill="#5B21B6">2 释放 IRQ 绑定</text>
+    <text x="334" y="561" font-size="9.2" fill="#4C1D95">• irq_proc_exit()</text>
+    <text x="334" y="577" font-size="9.2" fill="#4C1D95">• 退出中断投递与等待</text>
+    <text x="334" y="594" font-size="9.2" fill="#4C1D95">• 与设备所有权分开管理</text>
+    <line x1="580" y1="573" x2="602" y2="573" stroke="#7C3AED" stroke-width="2" marker-end="url(#dmPurple)"/>
 
-    <rect x="236" y="572" width="192" height="124" rx="7" fill="#FEE2E2" stroke="#EF4444"/>
-    <text x="332" y="594" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991B1B">静默确认失败 (&lt; 0)</text>
-    <text x="332" y="616" text-anchor="middle" font-size="10" fill="#7F1D1D">记录 failed_devs |= (1U&lt;&lt;id)</text>
-    <text x="332" y="636" text-anchor="middle" font-size="10" fill="#7F1D1D">priv_release 永久保留该位</text>
-    <text x="332" y="656" text-anchor="middle" font-size="10" fill="#7F1D1D">于全局 claimed_devs 中</text>
-    <text x="332" y="676" text-anchor="middle" font-size="10" font-weight="700" fill="#991B1B">硬件授权层熔断故障设备</text>
+    <rect x="606" y="523" width="256" height="100" rx="8" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.3"/>
+    <text x="618" y="543" font-size="10.4" font-weight="700" fill="#92400E">3 DMA quiesce（仍持所有权）</text>
+    <text x="618" y="561" font-size="9.1" fill="#78350F">• devmap_exit_cleanup(dev_id)</text>
+    <text x="618" y="577" font-size="9.1" fill="#78350F">• hal_dev_quiesce_dma()</text>
+    <text x="618" y="593" font-size="9.1" fill="#78350F">• 返回设备位图；失败位留在 claimed</text>
 
-    <rect x="460" y="454" width="416" height="260" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-    <text x="476" y="478" font-size="12" font-weight="700" fill="#5B21B6">② 纯固定物理内存解耦（pmem.c）</text>
-    <rect x="476" y="492" width="384" height="54" rx="7" fill="#FFFFFF" stroke="#60A5FA"/>
-    <text x="668" y="512" text-anchor="middle" font-size="10.4" font-weight="700" fill="#1E3A8A">独立权限门控：SYSCALL_MASK_PMEM</text>
-    <text x="668" y="531" text-anchor="middle" font-size="9.8" fill="#334155">与 DEV_ID_BLK0 解耦 · 零设备耦合 · 零延迟隔离池</text>
+    <path d="M 734 623 L 734 640 L 167 640 L 167 652" fill="none" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#dmPurple)"/>
 
-    <rect x="476" y="558" width="384" height="62" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
-    <text x="488" y="578" font-size="10.4" font-weight="700" fill="#0F172A">sys_pmem_alloc() / sys_pmem_free()</text>
-    <text x="488" y="596" font-size="9.8" fill="#475569">• 映射至 [DEV_DMA_BASE, DEV_DMA_TOP)，带未映射保护页</text>
-    <text x="488" y="612" font-size="9.8" fill="#475569">• 与 fork/COW/sbrk 堆完全隔离；释放直接 uvmunmap(do_free=1)</text>
+    <rect x="38" y="656" width="258" height="102" rx="8" fill="#DBEAFE" stroke="#60A5FA"/>
+    <text x="50" y="676" font-size="10.6" font-weight="700" fill="#1E3A8A">4 释放映射与页（mm_lock 内）</text>
+    <text x="50" y="694" font-size="9.2" fill="#1E40AF">• devmap_cleanup() 解除 MMIO 映射</text>
+    <text x="50" y="711" font-size="9.2" fill="#1E40AF">• pmem_cleanup() 立即 unmap / kfree</text>
+    <text x="50" y="728" font-size="9.2" fill="#1E40AF">• 释放页表、trapframe / sz</text>
+    <text x="50" y="745" font-size="8.9" fill="#1E40AF">• 固定页无延迟释放或额外保留分支</text>
+    <line x1="296" y1="707" x2="318" y2="707" stroke="#3B82F6" stroke-width="2" marker-end="url(#dmBlue)"/>
 
-    <rect x="476" y="632" width="384" height="64" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
-    <text x="488" y="652" font-size="10.4" font-weight="700" fill="#0F172A">镜像重置保护（proc_vm_reset）</text>
-    <text x="488" y="670" font-size="9.8" fill="#475569">• 显式拒绝持有 dev_mask != 0 的硬件驱动进程原地 exec</text>
-    <text x="488" y="686" font-size="9.8" fill="#475569">• 防止运行中的硬件驱动绕过退出静默路径直接切换镜像</text>
+    <rect x="322" y="656" width="258" height="102" rx="8" fill="#EDE9FE" stroke="#A78BFA"/>
+    <text x="334" y="676" font-size="10.6" font-weight="700" fill="#5B21B6">5 释放设备所有权</text>
+    <text x="334" y="694" font-size="9.2" fill="#4C1D95">• priv_release_locked(failed_devs)</text>
+    <text x="334" y="711" font-size="9.2" fill="#4C1D95">• 成功位：claimed_devs 清除</text>
+    <text x="334" y="728" font-size="9.2" fill="#4C1D95">• 失败位：永久保留</text>
+    <text x="334" y="745" font-size="8.9" fill="#4C1D95">• 失败设备不再分配给后续进程</text>
+    <line x1="580" y1="707" x2="602" y2="707" stroke="#7C3AED" stroke-width="2" marker-end="url(#dmPurple)"/>
 
-    <!-- Platform implementations -->
-    <rect x="24" y="732" width="416" height="72" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
-    <text x="40" y="754" font-size="12" font-weight="700" fill="#92400E">RISC-V64 · VirtIO-MMIO v2</text>
-    <text x="40" y="774" font-size="11" fill="#78350F">校验 VirtIO magic → 写 status=0 → 内存屏障</text>
-    <text x="40" y="792" font-size="11" fill="#78350F">→ 回读确认复位（arch/riscv/hal.c:154）</text>
+    <rect x="606" y="656" width="256" height="102" rx="8" fill="#EDE9FE" stroke="#A78BFA"/>
+    <text x="618" y="676" font-size="10.6" font-weight="700" fill="#5B21B6">6 通知监管者并终止</text>
+    <text x="618" y="694" font-size="9.2" fill="#4C1D95">• dead_queue / supervisor 通知</text>
+    <text x="618" y="711" font-size="9.2" fill="#4C1D95">• 置 ZOMBIE，调度让出</text>
+    <text x="618" y="728" font-size="9.2" fill="#4C1D95">• 由 init 走服务重启路径</text>
+    <text x="618" y="745" font-size="8.9" fill="#4C1D95">• 新进程需重新装配资源</text>
 
-    <rect x="456" y="732" width="420" height="72" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
-    <text x="472" y="754" font-size="12" font-weight="700" fill="#92400E">LoongArch64 · VirtIO-PCI Modern</text>
-    <text x="472" y="774" font-size="11" fill="#78350F">启动期 la_pci_init() 分配页对齐 BAR 并缓存 Function</text>
-    <text x="472" y="792" font-size="11" fill="#78350F">O(1) 清 PCI_COMMAND_MASTER 并回读（arch/loongarch/hal.c:455）</text>
+    <rect x="38" y="774" width="404" height="76" rx="8" fill="#DCFCE7" stroke="#34D399"/>
+    <text x="50" y="794" font-size="10.7" font-weight="700" fill="#065F46">quiesce 成功：正常回收</text>
+    <text x="50" y="812" font-size="9.4" fill="#166534">DMA 已停；映射与页释放；设备所有权归还可用池；</text>
+    <text x="50" y="829" font-size="9.4" fill="#166534">后续进程可经新授权重新申请该设备。</text>
 
-    <!-- Bottom summary -->
-    <rect x="24" y="820" width="852" height="120" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.3"/>
-    <text x="40" y="843" font-size="12.5" font-weight="700" fill="#92400E">无 IOMMU 下的安全边界与验证闭环</text>
-    <text x="40" y="864" font-size="11.5" fill="#78350F">• 彻底隐藏原始物理地址：devinfo (16 B) + 逻辑 (dev_id, region) dev_map + 只读单 Function ECAM 页 + dev_ctl 门控总线主控。</text>
-    <text x="40" y="884" font-size="11.5" fill="#78350F">• 退出路径先停 IRQ、再按设备确认硬件 DMA 停机、最后释页与归还权限；若硬件拒绝停机，则永久保留 claimed_devs 熔断。</text>
-    <text x="40" y="904" font-size="11.5" fill="#78350F">• 配套验证：svcrecovertest 覆盖驱动崩溃重启与静默清理，dvmmaptest / pmemtest 覆盖普通进程权限拒绝与固定页边界。</text>
-    <text x="40" y="924" font-size="11.5" fill="#78350F">• 磁盘数据落盘与元数据一致性由上层 xv6fs WAL 与 ext2/FAT32 脏位 fsck 分别保障。</text>
+    <rect x="458" y="774" width="404" height="76" rx="8" fill="#FEE2E2" stroke="#F87171" stroke-width="1.3"/>
+    <text x="470" y="794" font-size="10.7" font-weight="700" fill="#991B1B">quiesce 失败：设备 fail-stop（仅设备所有权）</text>
+    <text x="470" y="812" font-size="9.3" fill="#7F1D1D">失败设备永久保留在 claimed_devs；但步骤 4 的页仍会释放。</text>
+    <text x="470" y="829" font-size="9.3" fill="#7F1D1D">无 IOMMU：不承诺失败设备停止访问已释放内存。</text>
+
+    <!-- HAL platforms -->
+    <rect x="24" y="882" width="404" height="114" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="38" y="906" font-size="12.4" font-weight="700" fill="#0F172A">RISC-V HAL</text>
+    <text x="38" y="926" font-size="9.5" fill="#475569">• UART0：固定 MMIO；非 DMA，quiesce 返回成功</text>
+    <text x="38" y="944" font-size="9.5" fill="#475569">• BLK0：校验 VirtIO magic 0x74726976</text>
+    <text x="38" y="961" font-size="9.5" fill="#475569">• 写 status = 0 → fence → 回读 status == 0</text>
+    <text x="38" y="978" font-size="9.5" fill="#475569">• 不匹配 magic 视为无在途驱动（返回成功）</text>
+
+    <rect x="458" y="882" width="418" height="114" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="472" y="906" font-size="12.4" font-weight="700" fill="#0F172A">LoongArch HAL</text>
+    <text x="472" y="926" font-size="9.4" fill="#475569">• la_pci_init：ECAM 枚举；清 Command；跳过 I/O BAR</text>
+    <text x="472" y="943" font-size="9.4" fill="#475569">• BAR 由 PCI_MMIO_BASE 非重叠分配；使能 IO/MEM</text>
+    <text x="472" y="960" font-size="9.4" fill="#475569">• Bus Master 保持 0；dev_ctl 置位并回读校验</text>
+    <text x="472" y="977" font-size="9.4" fill="#475569">• quiesce：清 Master → fence → 回读 Master == 0</text>
+
+    <!-- Warning / footer -->
+    <rect x="24" y="1012" width="852" height="116" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.2"/>
+    <text x="38" y="1034" font-size="12.8" font-weight="700" fill="#92400E">边界与限制</text>
+    <text x="38" y="1055" font-size="10.5" fill="#78350F">源码依据：devdrv.h / devmap.c / pmem.c / proc.c / hal.c / virtio_diskd.c / init.c。</text>
+    <text x="38" y="1074" font-size="10.5" fill="#78350F">顺序：quiesce 在释放页之前执行；失败时未停下的设备仍可能访问已释放页，fail-stop 不提供该隔离。</text>
+    <text x="38" y="1093" font-size="10.5" fill="#78350F">机制分离：设备所有权、IRQ 归属、pmem 固定页、IPC Capability 分别由独立内核表管理，互不替代。</text>
+    <text x="38" y="1112" font-size="10.5" fill="#78350F">测试覆盖范围：设备权限 / dev_ctl / quiesce / 退出清理路径。</text>
   </g>
 </svg>

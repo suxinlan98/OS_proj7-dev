@@ -48,7 +48,7 @@
 
 ![微内核分层与服务拓扑](docs/assets/architecture.svg)
 
-> 详细的服务职责、IPC 与 Capability 状态机、流式 ELF64 装载与双架构 HAL 设计，见 [系统架构说明](docs/architecture/README.md)；架构取舍与设计边界见 [优势与创新点分析](docs/innovation-analysis.md#5-架构取舍与设计边界)。
+> 详细的服务职责、IPC 与 Capability 状态机、流式 ELF64 装载与双架构 HAL 设计，见 [系统架构说明](docs/architecture/README.md)；架构取舍与设计边界见 [优势与创新点分析](docs/innovation-analysis.md#5-架构取舍与跨模块边界)。
 
 ## 故障隔离与自愈
 

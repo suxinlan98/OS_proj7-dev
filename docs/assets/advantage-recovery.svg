@@ -1,210 +1,182 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1120" width="900" height="1120">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1332" width="900" height="1332">
   <defs>
     <marker id="rcBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3B82F6"/>
     </marker>
     <marker id="rcGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10B981"/>
-    </marker>
-    <marker id="rcPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7C3AED"/>
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
     </marker>
     <marker id="rcAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97706"/>
     </marker>
-    <marker id="rcGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
-    </marker>
   </defs>
 
-  <rect x="0" y="0" width="900" height="1120" rx="14" fill="#FFFFFF"/>
-  <rect x="0.75" y="0.75" width="898.5" height="1118.5" rx="13.25" fill="none" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="0" y="0" width="900" height="1332" rx="14" fill="#FFFFFF"/>
+  <rect x="0.75" y="0.75" width="898.5" height="1330.5" rx="13.25" fill="none" stroke="#E2E8F0" stroke-width="1.5"/>
 
   <g font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
-    <text x="28" y="36" font-size="19" font-weight="700" fill="#0F172A">跨服务故障恢复边界（9 服务分级自愈）</text>
-    <text x="28" y="58" font-size="12.5" fill="#64748B">init/procd 防杀 TCB · 后端统一异步事务重挂 · vfsd 重建根卷 · 驱动/timerd 透明恢复</text>
-
-    <g transform="translate(470, 24)" font-size="11.5" fill="#475569">
-      <line x1="0" y1="7" x2="22" y2="7" stroke="#3B82F6" stroke-width="2" marker-end="url(#rcBlue)"/>
-      <text x="29" y="11">异步重建</text>
-      <line x1="104" y1="7" x2="126" y2="7" stroke="#7C3AED" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#rcPurple)"/>
-      <text x="133" y="11">事件监管</text>
-      <line x1="214" y1="7" x2="236" y2="7" stroke="#D97706" stroke-width="2" marker-end="url(#rcAmber)"/>
-      <text x="243" y="11">诚实失效</text>
-      <line x1="320" y1="7" x2="342" y2="7" stroke="#10B981" stroke-width="2" marker-end="url(#rcGreen)"/>
-      <text x="349" y="11">保留/可用</text>
-    </g>
+    <text x="28" y="36" font-size="19" font-weight="700" fill="#0F172A">跨服务恢复边界：进程重启 ≠ 上层状态恢复</text>
+    <text x="28" y="58" font-size="12.5" fill="#64748B">init 监管八个可重启服务；后端文件系统由 vfsd 事务式重挂；vfsd 自身重启后旧会话状态失效</text>
 
     <!-- Panel A -->
-    <rect x="24" y="92" width="852" height="390" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="40" y="118" font-size="14.5" font-weight="700" fill="#0F172A">A · 文件系统后端崩溃，vfsd 存活（统一异步事务恢复）</text>
-    <text x="40" y="137" font-size="11.5" fill="#64748B">init 批量收割退出 → 投递 DOWN → timerd 退避冷装配 → 异步 PING 就绪 → 投递 RESTART 触发恢复</text>
+    <rect x="24" y="92" width="852" height="202" rx="11" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.3"/>
+    <text x="38" y="118" font-size="14" font-weight="700" fill="#3B0764">A · init 监管：两个 TCB 不重启，八个服务可重启</text>
+    <text x="38" y="137" font-size="10" fill="#6D28D9">init / procd 退出即 panic，不可 kill、不可重启；procd 持 PM 权限并跳过监管重启路径。</text>
 
-    <!-- Left notification chain -->
-    <rect x="40" y="150" width="220" height="38" rx="7" fill="#FEE2E2" stroke="#F87171"/>
-    <text x="150" y="165" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991B1B">1 xv6fsd / ext2d / fat32d 退出</text>
-    <text x="150" y="180" text-anchor="middle" font-size="9.5" fill="#991B1B">内核经 init 独立 dead_queue 通知</text>
-    <line x1="150" y1="188" x2="150" y2="196" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="38" y="148" width="262" height="134" rx="8" fill="#FFFFFF" stroke="#A78BFA"/>
+    <text x="48" y="168" font-size="11.2" font-weight="700" fill="#5B21B6">不可 kill / 不可重启 TCB</text>
+    <text x="48" y="186" font-size="9.5" fill="#4C1D95">• init (PID 1)：装载、cap 授予、监管</text>
+    <text x="48" y="203" font-size="9.5" fill="#4C1D95">• procd：PM 权限、用户态进程表、</text>
+    <text x="56" y="219" font-size="9.3" fill="#4C1D95">fork / wait / kill、FROZEN 装配</text>
+    <line x1="48" y1="229" x2="290" y2="229" stroke="#E2E8F0"/>
+    <text x="48" y="246" font-size="10.2" font-weight="700" fill="#065F46">可重启八服务：</text>
+    <text x="48" y="263" font-size="8.9" fill="#166534">vfsd · xv6fsd · ext2d · fat32d</text>
+    <text x="48" y="277" font-size="8.9" fill="#166534">consoled · virtio_diskd · uartd · timerd</text>
 
-    <rect x="40" y="198" width="220" height="54" rx="7" fill="#F5F3FF" stroke="#A78BFA"/>
-    <text x="150" y="214" text-anchor="middle" font-size="10.4" font-weight="700" fill="#5B21B6">2 init reap_service_exits()</text>
-    <text x="150" y="230" text-anchor="middle" font-size="9.6" fill="#5B21B6">批量收割同波次退出 · 探测期雪崩不误计</text>
-    <text x="150" y="245" text-anchor="middle" font-size="9.6" fill="#5B21B6">按 manifest 投递 VFS_NOTIFY_*_DOWN</text>
-    <line x1="150" y1="252" x2="150" y2="260" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="314" y="148" width="270" height="62" rx="8" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="324" y="166" font-size="10.3" font-weight="700" fill="#5B21B6">① 批量收割退出事件</text>
+    <text x="324" y="182" font-size="8.9" fill="#4C1D95">reap_service_exits() 经 proc_reap() 批量回收，</text>
+    <text x="324" y="196" font-size="8.9" fill="#4C1D95">统一置 DOWN、记 was_ready 后再发 down_notify。</text>
 
-    <rect x="40" y="262" width="220" height="40" rx="7" fill="#FEF3C7" stroke="#F59E0B"/>
-    <text x="150" y="278" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400E">3 vfsd 收到 DOWN</text>
-    <text x="150" y="294" text-anchor="middle" font-size="9.6" fill="#78350F">vfs_notify_fs_down() 置挂载为 dead</text>
-    <line x1="150" y1="302" x2="150" y2="310" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="598" y="148" width="264" height="62" rx="8" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="608" y="166" font-size="10.3" font-weight="700" fill="#5B21B6">② 探测期与快速崩溃保护</text>
+    <text x="608" y="182" font-size="8.9" fill="#4C1D95">50 tick 窗口内连续崩溃累计 streak；依赖未就绪</text>
+    <text x="608" y="196" font-size="8.9" fill="#4C1D95">时探测崩溃不累计，避免级联误触发熔断。</text>
 
-    <rect x="40" y="312" width="220" height="42" rx="7" fill="#F5F3FF" stroke="#A78BFA"/>
-    <text x="150" y="328" text-anchor="middle" font-size="10.4" font-weight="700" fill="#5B21B6">4 timerd 退避 + 冷装配重启</text>
-    <text x="150" y="344" text-anchor="middle" font-size="9.6" fill="#6D28D9">spawn_service_process() 读内置 CPIO</text>
-    <line x1="150" y1="354" x2="150" y2="362" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="314" y="218" width="270" height="64" rx="8" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="324" y="236" font-size="10.3" font-weight="700" fill="#5B21B6">③ 线性退避与熔断</text>
+    <text x="324" y="252" font-size="8.9" fill="#4C1D95">streak 2..5：延迟 (streak-1)×2 tick 后重试；</text>
+    <text x="324" y="267" font-size="8.9" fill="#4C1D95">streak &gt; 5 关闭端点并熔断；timerd 退避豁免。</text>
 
-    <rect x="40" y="364" width="220" height="40" rx="7" fill="#F5F3FF" stroke="#A78BFA"/>
-    <text x="150" y="380" text-anchor="middle" font-size="10.4" font-weight="700" fill="#5B21B6">5 异步 SVC_PROBING PING 就绪</text>
-    <text x="150" y="396" text-anchor="middle" font-size="9.5" fill="#6D28D9">非阻塞 ipc_acall 握手，成功置 READY</text>
-    <line x1="150" y1="404" x2="150" y2="412" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
-
-    <rect x="40" y="414" width="220" height="48" rx="7" fill="#F5F3FF" stroke="#A78BFA"/>
-    <text x="150" y="431" text-anchor="middle" font-size="10.4" font-weight="700" fill="#5B21B6">6 init 投递对应 RESTART</text>
-    <text x="150" y="447" text-anchor="middle" font-size="9.4" fill="#6D28D9">ROOT / EXT2 / FAT32_RESTART → vfsd</text>
-
-    <!-- Branch -->
-    <line x1="260" y1="438" x2="280" y2="438" stroke="#3B82F6" stroke-width="1.8"/>
-    <line x1="280" y1="438" x2="280" y2="200" stroke="#3B82F6" stroke-width="1.8"/>
-    <line x1="280" y1="200" x2="286" y2="200" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-    <line x1="280" y1="316" x2="286" y2="316" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-    <text x="271" y="325" transform="rotate(-90 271 325)" text-anchor="middle" font-size="9.5" fill="#2563EB">异步事务重挂</text>
-
-    <!-- Root card -->
-    <rect x="286" y="150" width="574" height="96" rx="9" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.4"/>
-    <text x="298" y="170" font-size="12.2" font-weight="700" fill="#1E3A8A">6a 根卷 xv6fsd：统一异步重挂 + WAL 恢复</text>
-    <text x="846" y="170" text-anchor="end" font-size="9.8" fill="#64748B">验证：svcrecovertest [6/9]</text>
-
-    <rect x="298" y="180" width="152" height="46" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
-    <text x="374" y="199" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1E3A8A">异步 FS_OP_MOUNT</text>
-    <text x="374" y="216" text-anchor="middle" font-size="9.6" fill="#334155">WAL 重放 + 孤儿回收</text>
-    <line x1="450" y1="203" x2="458" y2="203" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-
-    <rect x="460" y="180" width="144" height="46" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
-    <text x="532" y="199" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1E3A8A">skeleton plan → commit</text>
-    <text x="532" y="216" text-anchor="middle" font-size="9.6" fill="#334155">gen++ · 旧根 FD 失效</text>
-    <line x1="604" y1="203" x2="612" y2="203" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-
-    <rect x="614" y="180" width="234" height="46" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
-    <text x="731" y="199" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1E3A8A">迁移 root cwd 与活动子挂载点</text>
-    <text x="731" y="216" text-anchor="middle" font-size="9.6" fill="#334155">其余卷与管道零阻塞持续服务</text>
-
-    <!-- Non-root card -->
-    <rect x="286" y="258" width="574" height="106" rx="9" fill="#F0FDFA" stroke="#2DD4BF" stroke-width="1.4"/>
-    <text x="298" y="278" font-size="12" font-weight="700" fill="#115E59">6b 非根 ext2d / fat32d：仅对 MOUNTED + dead 卷异步事务重挂</text>
-    <text x="846" y="278" text-anchor="end" font-size="9.4" fill="#64748B">验证：[1/9][2/9] · fscktest</text>
-
-    <rect x="298" y="288" width="150" height="56" rx="6" fill="#FFFFFF" stroke="#5EEAD4"/>
-    <text x="373" y="307" text-anchor="middle" font-size="10" font-weight="700" fill="#115E59">vfs_recover_finish()</text>
-    <text x="373" y="324" text-anchor="middle" font-size="9.5" fill="#334155">仅选 MOUNTED + dead</text>
-    <line x1="448" y1="315" x2="456" y2="315" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-
-    <rect x="458" y="288" width="166" height="56" rx="6" fill="#FFFFFF" stroke="#5EEAD4"/>
-    <text x="541" y="307" text-anchor="middle" font-size="10" font-weight="700" fill="#115E59">FS_OP_MOUNT 脏位 fsck</text>
-    <text x="541" y="324" text-anchor="middle" font-size="9.4" fill="#334155">ext2 s_state · FAT32 clean</text>
-    <line x1="624" y1="315" x2="632" y2="315" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#rcBlue)"/>
-
-    <rect x="634" y="288" width="214" height="56" rx="6" fill="#FFFFFF" stroke="#5EEAD4"/>
-    <text x="741" y="306" text-anchor="middle" font-size="10" font-weight="700" fill="#115E59">plan build → commit</text>
-    <text x="741" y="321" text-anchor="middle" font-size="9.3" fill="#334155">gen++ / 旧 FD 失效 / 迁子挂载 cwd</text>
-    <text x="741" y="335" text-anchor="middle" font-size="9.3" fill="#334155">显式 umount 后延迟 RESTART 不重建</text>
-
-    <!-- Failure rollback -->
-    <rect x="286" y="376" width="574" height="54" rx="8" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.3"/>
-    <text x="298" y="396" font-size="11.5" font-weight="700" fill="#92400E">失败回滚与多波次雪崩（根与非根统一）</text>
-    <text x="298" y="414" font-size="10" fill="#78350F">MOUNT / fsck / plan build 失败 → 释放新根保持 dead 可重试（[7/9][7b]）；支持 4 波次 6 服务雪崩（[8c]）。</text>
-    <text x="40" y="472" font-size="10.2" fill="#64748B">控制台分层通知：CONSOLE_NOTIFY_UART_* 仅送 consoled，VFS_NOTIFY_CONSOLE_* 仅送 vfsd，与 FS 后端事件零复用。</text>
+    <rect x="598" y="218" width="264" height="64" rx="8" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="608" y="236" font-size="10.3" font-weight="700" fill="#5B21B6">④ 异步探测与就绪</text>
+    <text x="608" y="252" font-size="8.9" fill="#4C1D95">manifest ping_op 经 ipc_acall + ipc_areap；</text>
+    <text x="608" y="267" font-size="8.9" fill="#4C1D95">50 tick 超时击杀；成功置 READY 并发 RESTART。</text>
 
     <!-- Panel B -->
-    <rect x="24" y="496" width="852" height="304" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="40" y="522" font-size="14.5" font-weight="700" fill="#0F172A">B · vfsd 自身崩溃：旧内存态诚实失效，新实例凭递增 Badge 重建根卷</text>
-    <text x="40" y="541" font-size="11.5" fill="#64748B">init + procd TCB 全程幸存；旧 FD / 管道 / cwd / 非根挂载不伪造恢复，根卷自动挂载并拉起新 sh</text>
+    <rect x="24" y="306" width="852" height="394" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="38" y="332" font-size="14" font-weight="700" fill="#0F172A">B · 文件系统后端崩溃（vfsd 存活）：进程重启 → vfsd 事务式重挂</text>
+    <text x="38" y="351" font-size="10" fill="#64748B">服务进程由 init 重启；挂载表与根 / 子挂载恢复由 vfsd 管理，两者是不同层次。</text>
 
-    <!-- left failure chain -->
-    <rect x="40" y="554" width="240" height="38" rx="7" fill="#FEE2E2" stroke="#F87171"/>
-    <text x="160" y="578" text-anchor="middle" font-size="12" font-weight="700" fill="#991B1B">旧 vfsd 死亡</text>
-    <line x1="160" y1="592" x2="160" y2="600" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="38" y="362" width="278" height="322" rx="9" fill="#EDE9FE" stroke="#C4B5FD"/>
+    <text x="50" y="383" font-size="11.4" font-weight="700" fill="#5B21B6">init 侧：后端重启与依赖门控</text>
 
-    <rect x="40" y="602" width="240" height="54" rx="7" fill="#FEF3C7" stroke="#F59E0B"/>
-    <text x="160" y="620" text-anchor="middle" font-size="10.2" font-weight="700" fill="#92400E">旧 FD · 管道 · cwd · 非根挂载失效</text>
-    <text x="160" y="638" text-anchor="middle" font-size="9.8" fill="#78350F">在途同步/异步请求即时返回 EIPC_DEAD</text>
-    <line x1="160" y1="656" x2="160" y2="664" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="50" y="394" width="254" height="48" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="60" y="411" font-size="9.6" font-weight="700" fill="#4C1D95">1 FS 后端退出</text>
+    <text x="60" y="426" font-size="8.7" fill="#4C1D95">xv6fsd / ext2d / fat32d 退出 → 批量收割</text>
+    <line x1="177" y1="442" x2="177" y2="451" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
-    <rect x="40" y="666" width="240" height="48" rx="7" fill="#F5F3FF" stroke="#A78BFA"/>
-    <text x="160" y="685" text-anchor="middle" font-size="11.2" font-weight="700" fill="#5B21B6">init 冷装配新 vfsd</text>
-    <text x="160" y="702" text-anchor="middle" font-size="9.8" fill="#6D28D9">派生单调递增的 VFS 会话 Badge</text>
-    <line x1="160" y1="714" x2="160" y2="722" stroke="#64748B" stroke-width="1.8" marker-end="url(#rcGray)"/>
+    <rect x="50" y="454" width="254" height="46" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="60" y="471" font-size="9.6" font-weight="700" fill="#4C1D95">2 FROZEN manifest 重新装配</text>
+    <text x="60" y="486" font-size="8.7" fill="#4C1D95">init_load_service + proc_create + cap 授予</text>
+    <line x1="177" y1="500" x2="177" y2="509" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
-    <rect x="40" y="724" width="240" height="48" rx="7" fill="#EFF6FF" stroke="#60A5FA"/>
-    <text x="160" y="743" text-anchor="middle" font-size="11" font-weight="700" fill="#1E3A8A">vfs_mount_root() + 重建 stdio</text>
-    <text x="160" y="759" text-anchor="middle" font-size="9.8" fill="#334155">init 重建自身 stdio 并拉起新 sh</text>
+    <rect x="50" y="512" width="254" height="46" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="60" y="529" font-size="9.6" font-weight="700" fill="#4C1D95">3 异步 PING 探测就绪</text>
+    <text x="60" y="544" font-size="8.7" fill="#4C1D95">50 tick 超时击杀；READY 才发 RESTART</text>
+    <line x1="177" y1="558" x2="177" y2="567" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
-    <line x1="280" y1="748" x2="306" y2="748" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcPurple)"/>
+    <rect x="50" y="570" width="254" height="46" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="60" y="587" font-size="9.6" font-weight="700" fill="#4C1D95">4 通知 vfsd 与依赖服务</text>
+    <text x="60" y="602" font-size="8.7" fill="#4C1D95">按 manifest 发 DOWN / RESTART 通知</text>
+    <line x1="177" y1="616" x2="177" y2="625" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rcBlue)"/>
 
-    <!-- right cards -->
-    <rect x="310" y="554" width="550" height="78" rx="8" fill="#DCFCE7" stroke="#10B981" stroke-width="1.3"/>
-    <text x="324" y="576" font-size="12" font-weight="700" fill="#065F46">根卷自动重新挂载（启动路径）</text>
-    <text x="846" y="576" text-anchor="end" font-size="10" fill="#64748B">验证：vfsrecovertest</text>
-    <text x="324" y="596" font-size="10.4" fill="#166534">新 vfsd 启动即凭更大会话 Badge 挂载 xv6fsd，触发旧会话拆除、WAL 重放与孤儿回收。</text>
-    <text x="324" y="614" font-size="10.4" fill="#166534">旧根 FD / 管道 / cwd 按设计不复活，杜绝句柄跨代串台。</text>
+    <rect x="50" y="628" width="254" height="44" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="60" y="645" font-size="9.4" font-weight="700" fill="#4C1D95">5 块设备就绪扇出</text>
+    <text x="60" y="660" font-size="8.6" fill="#4C1D95">virtio_diskd READY → 通知依赖 BLK 的 FS</text>
 
-    <rect x="310" y="644" width="550" height="78" rx="8" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.3"/>
-    <text x="324" y="666" font-size="12" font-weight="700" fill="#92400E">非根 ext2 / FAT32：按需显式重新 mount()</text>
-    <text x="324" y="686" font-size="10.4" fill="#78350F">新实例不猜测重建非根挂载表；重新 mount() 时后端凭更高 Badge 自动回收旧孤儿。</text>
-    <text x="324" y="704" font-size="10.4" fill="#78350F">在途阻塞管道读写即时报错唤醒（vfsinflighttest · vfsfullwritetest）。</text>
+    <rect x="328" y="362" width="534" height="210" rx="9" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.2"/>
+    <text x="342" y="383" font-size="11.6" font-weight="700" fill="#1E3A8A">vfsd 统一事务式恢复（vfs_recover_finish：根与子挂载同一路径）</text>
+    <text x="342" y="402" font-size="9.2" fill="#334155">• 触发：RESTART 通知或访问 dead 挂载触发 vfs_async_recover_mount；经 ipc_acall(FS_OP_MOUNT) 请求挂载。</text>
+    <text x="342" y="420" font-size="9.2" fill="#334155">• 准备：挂载代次 ++mount_gen_seq；fs_attach 返回新 root；旧 root 引用与旧 FD 不自动复活。</text>
+    <text x="342" y="438" font-size="9.2" fill="#334155">• vfs_skel_plan_build：暂存活跃子挂载点的祖先闭包；非根严格、根允许收缩。</text>
+    <text x="342" y="456" font-size="9.2" fill="#334155">• commit：重挂骨架、更新 dentry gen / flags；cwd == 旧 root 的进程迁移到新 root，清理失效非根 cwd。</text>
+    <text x="342" y="474" font-size="9.2" fill="#334155">• 成功后：丢弃旧 root；mnt→root / gen 更新，dead / recover_pending 清除，挂载回到 MOUNTED。</text>
+    <text x="342" y="492" font-size="9.2" fill="#991B1B">• 失败：丢弃新 root、fs_unmount_volume，保持 dead 可重试；BUSY 且旧 root gen 未变可清 dead 保留旧 root。</text>
+    <text x="342" y="511" font-size="8.5" fill="#64748B">注：skeleton plan / commit 是内存挂载骨架切换，不是磁盘事务；xv6 WAL / ext2 dirty fsck / FAT32 clean 由各 FS 自愈。</text>
+    <line x1="342" y1="524" x2="848" y2="524" stroke="#E2E8F0"/>
+    <text x="342" y="543" font-size="9.2" fill="#1E40AF">• 恢复前若挂载仍 dead，查找会延迟或触发重挂；只有活跃且在 mount 表中的子挂载参与骨架。</text>
+    <text x="342" y="560" font-size="9.2" fill="#1E40AF">• 上层旧句柄 / 旧引用受代次与路径校验约束，不得假定文件状态自动保持。</text>
 
-    <rect x="310" y="734" width="550" height="50" rx="8" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.2"/>
-    <text x="324" y="754" font-size="11.2" font-weight="700" fill="#312E81">用户态控制面 TCB 防杀保护（init + procd）</text>
-    <text x="324" y="772" font-size="10" fill="#3730A3">内核 kkill() 与 procd 显式拒绝杀死 PID 1 init 与持有 SYSCALL_MASK_PM 的 procd，守住进程树与监管根。</text>
+    <rect x="328" y="584" width="534" height="100" rx="9" fill="#F0FDF4" stroke="#34D399" stroke-width="1.2"/>
+    <text x="342" y="605" font-size="11.2" font-weight="700" fill="#065F46">异步自动重挂：仅 vfsd 存活期间的有效挂载</text>
+    <text x="342" y="623" font-size="9.1" fill="#166534">• vfsd 泵循环扫描 MOUNTED + recover_pending 挂载，经异步 FS_OP_MOUNT 请求后端；EIPC_BUSY 时保留 pending。</text>
+    <text x="342" y="640" font-size="9.1" fill="#166534">• 完成事件调用 vfs_recover_finish；RESTART 通知调用 vfs_async_recover_fstype 按文件系统类型扫描重挂。</text>
+    <text x="342" y="657" font-size="9.1" fill="#166534">• 只重建仍存在的已挂载挂载点；之前已卸载的挂载不重建；控制台异步读完成不是 FS DOWN。</text>
+    <text x="342" y="674" font-size="9.1" fill="#166534">• 磁盘层面自愈由对应 FS 后端完成（xv6 WAL / ext2 fsck / FAT32 clean），不是 VFS 骨架的一部分。</text>
 
     <!-- Panel C -->
-    <rect x="24" y="814" width="852" height="236" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="40" y="839" font-size="13.5" font-weight="700" fill="#0F172A">C · 驱动、终端与定时器服务重启：原位透明自愈，VFS 挂载代次保持不变</text>
-    <text x="40" y="857" font-size="11" fill="#64748B">四类服务在既有监管端点上冷装配重建，不触发 VFS 挂载恢复；在途未决操作诚实报错</text>
+    <rect x="24" y="712" width="852" height="300" rx="11" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.3"/>
+    <text x="38" y="738" font-size="14" font-weight="700" fill="#78350F">C · vfsd 自身崩溃：服务进程重启 ≠ VFS 会话状态恢复</text>
+    <text x="38" y="757" font-size="10" fill="#92400E">vfsd 可被 init 重启，但旧进程内存中的 FD / pipe / cwd / 非根挂载随进程销毁而失效。</text>
 
-    <rect x="40" y="870" width="198" height="114" rx="8" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.2"/>
-    <text x="50" y="891" font-size="11.2" font-weight="700" fill="#1E3A8A">virtio_diskd [5/9]</text>
-    <text x="50" y="911" font-size="9.8" fill="#334155">退出前硬件 DMA 静默</text>
-    <text x="50" y="928" font-size="9.8" fill="#334155">重授 BLK0/IRQ/PMEM</text>
-    <text x="50" y="945" font-size="9.8" fill="#334155">静默失败则永久熔断设备</text>
-    <text x="50" y="962" font-size="9.8" fill="#334155">VFS 挂载保持不变</text>
+    <rect x="38" y="768" width="266" height="230" rx="9" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+    <text x="50" y="789" font-size="11.2" font-weight="700" fill="#92400E">旧 vfsd 退出 → 新进程启动</text>
+    <text x="50" y="808" font-size="9.2" fill="#78350F">• 旧 FD、pipe、cwd、非根挂载表随旧进程</text>
+    <text x="58" y="824" font-size="9.2" fill="#78350F">内存一并失效。</text>
+    <text x="50" y="842" font-size="9.2" fill="#78350F">• 在途阻塞 I/O / pipe 不保证重放。</text>
+    <text x="50" y="860" font-size="9.2" fill="#78350F">• init 按 FROZEN manifest 重启 vfsd，</text>
+    <text x="58" y="876" font-size="9.2" fill="#78350F">授予新 VFS 会话 badge。</text>
+    <text x="50" y="894" font-size="9.2" fill="#78350F">• 新 vfsd 启动只调用 vfs_mount_root()</text>
+    <text x="58" y="910" font-size="9.2" fill="#78350F">挂载根文件系统，不扫描旧挂载表。</text>
+    <text x="50" y="928" font-size="9.2" fill="#78350F">• 旧进程持有的旧会话能力句柄失效。</text>
+    <line x1="176" y1="944" x2="176" y2="955" stroke="#D97706" stroke-width="1.8" marker-end="url(#rcAmber)"/>
 
-    <rect x="248" y="870" width="198" height="114" rx="8" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.2"/>
-    <text x="258" y="891" font-size="11.2" font-weight="700" fill="#5B21B6">uartd [4/9]</text>
-    <text x="258" y="911" font-size="9.8" fill="#5B21B6">回收并重授 UART0/IRQ</text>
-    <text x="258" y="928" font-size="9.8" fill="#5B21B6">重建 irq_bind 与 epoch</text>
-    <text x="258" y="945" font-size="9.8" fill="#5B21B6">挂起 read(0) 不被误杀</text>
-    <text x="258" y="962" font-size="9.8" fill="#5B21B6">分层通知仅达 consoled</text>
+    <rect x="318" y="768" width="272" height="230" rx="9" fill="#F0FDF4" stroke="#34D399" stroke-width="1.2"/>
+    <text x="330" y="789" font-size="11.2" font-weight="700" fill="#065F46">根挂载：启动时自动重建</text>
+    <text x="330" y="808" font-size="9.1" fill="#166534">• vfs_mount_root()：fs_mount_rpc(FS_OP_MOUNT,</text>
+    <text x="338" y="824" font-size="9.1" fill="#166534">ROOTDEV) → fs_attach 新 root。</text>
+    <text x="330" y="842" font-size="9.1" fill="#166534">• 设置新 mount gen；PID1 的 cwd 重置为 /。</text>
+    <text x="330" y="860" font-size="9.1" fill="#166534">• 旧 root FD、旧 pipe、旧 cwd 不复活。</text>
+    <text x="330" y="878" font-size="9.1" fill="#166534">• 后端触发 WAL / orphan 回收等磁盘自愈。</text>
+    <text x="330" y="899" font-size="9.0" fill="#065F46" font-weight="700">重新打开路径 ≠ 旧会话句柄恢复</text>
+    <text x="330" y="917" font-size="8.9" fill="#166534">旧 FD 句柄不因 vfsd 重启重新绑定到新挂载。</text>
+    <text x="330" y="936" font-size="8.9" fill="#166534">根挂载恢复是重新建立 VFS 会话，不是旧会话</text>
+    <text x="330" y="952" font-size="8.9" fill="#166534">状态回放。</text>
 
-    <rect x="456" y="870" width="198" height="114" rx="8" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.2"/>
-    <text x="466" y="891" font-size="11.2" font-weight="700" fill="#5B21B6">consoled [3/9]</text>
-    <text x="466" y="911" font-size="9.8" fill="#5B21B6">零硬件特权 · 零反链</text>
-    <text x="466" y="928" font-size="9.8" fill="#5B21B6">重授 CAP_R 与 uartd W</text>
-    <text x="466" y="945" font-size="9.8" fill="#5B21B6">恢复行规程与背压</text>
-    <text x="466" y="962" font-size="9.8" fill="#5B21B6">VFS 挂载与串口零影响</text>
+    <rect x="604" y="768" width="258" height="230" rx="9" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2"/>
+    <text x="616" y="789" font-size="11.2" font-weight="700" fill="#92400E">非根挂载：不自动重建</text>
+    <text x="616" y="808" font-size="9.2" fill="#78350F">• 旧非根挂载表随旧 vfsd 进程消失。</text>
+    <text x="616" y="826" font-size="9.2" fill="#78350F">• 需要上层重新显式 mount()。</text>
+    <text x="616" y="844" font-size="9.2" fill="#78350F">• vfsd 存活期间的异步自动重挂机制，</text>
+    <text x="624" y="860" font-size="9.2" fill="#78350F">不适用于 vfsd 自身重启。</text>
+    <line x1="616" y1="875" x2="850" y2="875" stroke="#FDE68A"/>
+    <text x="616" y="895" font-size="9.2" font-weight="700" fill="#991B1B">区分：</text>
+    <text x="616" y="912" font-size="9.0" fill="#7F1D1D">init 只负责重启 vfsd 进程并重新授予能力；</text>
+    <text x="616" y="929" font-size="9.0" fill="#7F1D1D">FD / pipe / cwd / 非根挂载属于上层状态，</text>
+    <text x="616" y="946" font-size="9.0" fill="#7F1D1D">不会随 vfsd 进程重启而恢复。</text>
 
-    <rect x="664" y="870" width="196" height="114" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.2"/>
-    <text x="674" y="891" font-size="11.2" font-weight="700" fill="#065F46">timerd [6b]</text>
-    <text x="674" y="911" font-size="9.8" fill="#047857">退出自动释放 timer_ctl</text>
-    <text x="674" y="928" font-size="9.8" fill="#047857">唤醒全部在途睡眠者</text>
-    <text x="674" y="945" font-size="9.8" fill="#047857">init 0-tick 立即重建</text>
-    <text x="674" y="962" font-size="9.8" fill="#047857">自动重装监管退避定时</text>
+    <!-- Panel D -->
+    <rect x="24" y="1024" width="852" height="180" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="38" y="1050" font-size="14" font-weight="700" fill="#0F172A">D · 驱动 / 控制台重启的分层边界</text>
 
-    <rect x="40" y="996" width="820" height="42" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
-    <text x="52" y="1014" font-size="9.8" fill="#475569">崩溃循环熔断：50 tick 窗口内连崩超过 5 次（不含依赖未就绪的探测期退出），init 线性退避后主动关闭监管端点防止无限自旋。</text>
-    <text x="52" y="1030" font-size="9.8" fill="#475569">全链路回归：svcrecovertest（8 服务 + 4 波次 6 服务雪崩）· vfsrecovertest · vfsinflighttest · vfsfullwritetest · fscktest。</text>
+    <rect x="38" y="1060" width="264" height="96" rx="8" fill="#FFFFFF" stroke="#93C5FD"/>
+    <text x="50" y="1080" font-size="10.8" font-weight="700" fill="#1E3A8A">virtio_diskd 重启</text>
+    <text x="50" y="1098" font-size="8.9" fill="#1E40AF">• 重新装配设备 / IRQ / PMEM 权限</text>
+    <text x="50" y="1115" font-size="8.9" fill="#1E40AF">• 就绪后向依赖 FS 发 RESTART，可推动</text>
+    <text x="58" y="1131" font-size="8.9" fill="#1E40AF">vfsd 重挂后端挂载</text>
+    <text x="50" y="1148" font-size="8.9" fill="#1E40AF">• 驱动自身不重建 VFS 挂载表</text>
 
-    <!-- Footnote -->
-    <rect x="24" y="1062" width="852" height="44" rx="9" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-    <text x="40" y="1080" font-size="9.7" fill="#475569">核心源码：init.c / vfs_mount.c / fs_server.c / xv6fs_log.c / timerd.c；skeleton plan/commit 维护内存挂载树原子切换。</text>
-    <text x="40" y="1096" font-size="9.7" fill="#475569">2026-12-27 提交 d1df3cb 已通过双架构 28/28 并发全量回归（make verify-all ALL GREEN）。</text>
+    <rect x="318" y="1060" width="264" height="96" rx="8" fill="#FFFFFF" stroke="#93C5FD"/>
+    <text x="330" y="1080" font-size="10.8" font-weight="700" fill="#1E3A8A">uartd 重启</text>
+    <text x="330" y="1098" font-size="8.9" fill="#1E40AF">• 重建 dev_map / irq_bind 与 UART RX 通知</text>
+    <text x="330" y="1115" font-size="8.9" fill="#1E40AF">• 向 consoled 发 RX 通知，向 init 报生命周期</text>
+    <text x="330" y="1132" font-size="8.9" fill="#1E40AF">• 不产生 FS DOWN；不改变 VFS 挂载 / gen</text>
+
+    <rect x="598" y="1060" width="264" height="96" rx="8" fill="#FFFFFF" stroke="#93C5FD"/>
+    <text x="610" y="1080" font-size="10.8" font-weight="700" fill="#1E3A8A">consoled 重启</text>
+    <text x="610" y="1098" font-size="8.9" fill="#1E40AF">• 重建 CAP_R 与 uartd 的 CAP_W；无 UART IRQ</text>
+    <text x="610" y="1115" font-size="8.9" fill="#1E40AF">• init 向 vfsd 发 CONSOLE_DOWN / RESTART</text>
+    <text x="610" y="1132" font-size="8.9" fill="#1E40AF">• 控制台读经 vfsd 异步调用，非 FS 后端</text>
+
+    <rect x="38" y="1168" width="824" height="24" rx="6" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="50" y="1184" font-size="9.2" fill="#78350F">共同边界：进程重启由 init 负责；挂载状态由 vfsd 代次与内存骨架管理；两者不等价，在途请求不保证重放。</text>
+
+    <!-- Footer -->
+    <rect x="24" y="1216" width="852" height="100" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="38" y="1238" font-size="12.5" font-weight="700" fill="#334155">图注与限制</text>
+    <text x="38" y="1258" font-size="10.2" fill="#475569">源码依据：init.c / init_loader.c / vfs_mount.c / vfs_async.c / vfsd.c / proc.c。</text>
+    <text x="38" y="1277" font-size="10.2" fill="#475569">“事务式恢复”指 vfsd 内存挂载骨架的构建 / 提交切换，不改变磁盘内容，也不自动恢复上层 FD 等会话状态。</text>
+    <text x="38" y="1296" font-size="10.2" fill="#475569">测试覆盖范围：svcrecovertest / vfsrecovertest / vfsinflighttest / vfsfullwritetest / fscktest 等。</text>
   </g>
 </svg>
