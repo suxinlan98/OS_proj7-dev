@@ -40,23 +40,24 @@ const HOP_DURATION_SLOW_MS = 900;
 
 const EDGE_PATHS: Record<string, string> = {
   // Tier 0: sh -> init (read-only CAP_NAME_SRVD) & Tier 0 -> Tier 105 / 110 / 135
-  'sh-init': 'M 560 47 L 635 47',
+  'sh-init': 'M 560 47 L 631 47',
   'sh-vfsd': 'M 290 76 L 290 123',
-  'sh-procd': 'M 518 76 L 518 100 L 664 100 L 664 123',
-  'sh-timerd': 'M 788 294 L 788 351',
-  'init-procd': 'M 726 76 L 726 123',
-  'procd-init': 'M 828 123 L 828 77',
-  'init-vfsd': 'M 870 47 L 878 47 L 878 153 L 870 153',
-  'init-xv6fsd': 'M 870 47 L 878 47 L 878 267 L 872 267',
-  'init-ext2d': 'M 870 47 L 878 47 L 878 267 L 872 267',
-  'init-fat32d': 'M 870 47 L 878 47 L 878 267 L 872 267',
-  'init-consoled': 'M 870 47 L 878 47 L 878 267 L 872 267',
-  'init-virtio_diskd': 'M 870 47 L 878 47 L 878 385 L 870 385',
-  'init-uartd': 'M 870 47 L 878 47 L 878 385 L 870 385',
-  'init-timerd': 'M 870 47 L 878 47 L 878 385 L 870 385',
+  'sh-procd': 'M 518 76 L 518 100 L 656 100 L 656 123',
+  'sh-timerd': 'M 776 294 L 776 351',
+  'init-procd': 'M 718 76 L 718 123',
+  'procd-init': 'M 816 123 L 816 77',
+  // Dedicated unobstructed init supervision corridor (x=873) between lanes (x=860) and EIPC_TOPO rail (x=886)
+  'init-vfsd': 'M 852 47 L 873 47 L 873 153 L 861 153',
+  'init-xv6fsd': 'M 852 47 L 873 47 L 873 267 L 861 267',
+  'init-ext2d': 'M 852 47 L 873 47 L 873 267 L 861 267',
+  'init-fat32d': 'M 852 47 L 873 47 L 873 267 L 861 267',
+  'init-consoled': 'M 852 47 L 873 47 L 873 267 L 861 267',
+  'init-virtio_diskd': 'M 852 47 L 873 47 L 873 385 L 861 385',
+  'init-uartd': 'M 852 47 L 873 47 L 873 385 L 861 385',
+  'init-timerd': 'M 852 47 L 873 47 L 873 385 L 861 385',
 
   // Tier 105 -> Tier 110 (strictly downward in topo_tier: 105 -> 110)
-  'procd-vfsd': 'M 636 158 L 561 158',
+  'procd-vfsd': 'M 632 158 L 561 158',
 
   // Tier 110 -> Tier 120
   'vfsd-xv6fsd': 'M 317 182 L 317 208 L 187 208 L 187 233',
@@ -65,19 +66,19 @@ const EDGE_PATHS: Record<string, string> = {
   'vfsd-consoled': 'M 540 182 L 540 233',
 
   // Portal (init / sh / Tier 0..130) -> Tier 135 leaf timerd (procd does not call timerd)
-  'upper-timerd': 'M 788 294 L 788 351',
+  'upper-timerd': 'M 776 294 L 776 351',
 
   // Tier 120 -> Tier 130 (plus uartd -> consoled CAP_N upward)
   'xv6fsd-virtio': 'M 187 300 L 187 351',
   'ext2d-virtio': 'M 317 300 L 317 351',
   'fat32d-virtio': 'M 447 300 L 447 351',
-  'consoled-uartd': 'M 574 300 L 574 351',
-  'uartd-consoled': 'M 646 351 L 646 301',
+  'consoled-uartd': 'M 572 300 L 572 351',
+  'uartd-consoled': 'M 642 351 L 642 301',
 
   // Privilege boundary crossings -> Kernel TCB
   'virtio-kernel': 'M 206 418 L 206 473',
-  'uartd-kernel': 'M 606 418 L 606 473',
-  'timerd-kernel': 'M 788 418 L 788 473',
+  'uartd-kernel': 'M 604 418 L 604 473',
+  'timerd-kernel': 'M 776 418 L 776 473',
 };
 
 interface PolylineGeom {
@@ -707,9 +708,9 @@ export function TopologyGraph({
             </text>
           </g>
 
-          {/* ====== 4 Alternating Horizontal Lanes ====== */}
+          {/* ====== 4 Alternating Horizontal Lanes (right edge x=860 leaves clean corridor x=860..886 for init supervision bus) ====== */}
           {/* Tier 0 */}
-          <rect x={44} y={10} width={836} height={74} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
+          <rect x={44} y={10} width={816} height={74} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
           <text x={54} y={43} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             应用与监管
           </text>
@@ -718,7 +719,7 @@ export function TopologyGraph({
           </text>
 
           {/* Tier 105 / 110 */}
-          <rect x={44} y={116} width={836} height={74} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
+          <rect x={44} y={116} width={816} height={74} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
           <text x={54} y={148} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             进程与 VFS
           </text>
@@ -727,7 +728,7 @@ export function TopologyGraph({
           </text>
 
           {/* Tier 120 */}
-          <rect x={44} y={226} width={836} height={82} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
+          <rect x={44} y={226} width={816} height={82} rx={9} fill="#F2F1EC" stroke="#E0DED6" />
           <text x={54} y={258} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             文件系统
           </text>
@@ -739,7 +740,7 @@ export function TopologyGraph({
           </text>
 
           {/* Tier 130 / 135 */}
-          <rect x={44} y={344} width={836} height={80} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
+          <rect x={44} y={344} width={816} height={80} rx={9} fill="#ECEBE5" stroke="#DFDDD5" />
           <text x={54} y={375} fontSize={11.5} fontWeight={600} fill="#3F3E39">
             硬件驱动
           </text>
@@ -791,14 +792,34 @@ export function TopologyGraph({
             markerEnd="url(#arrow-green)"
           />
 
-          {/* Right-side init direct 9-service supervision bus (proc_reap + CPIO respawn) */}
-          <path
-            d="M 870 47 L 878 47 L 878 385 L 870 385 M 878 153 L 870 153"
-            fill="none"
-            stroke={selectedNode === 'init' ? '#EA580C' : '#B5B3AA'}
-            strokeWidth={selectedNode === 'init' ? 1.5 : 1.1}
-            strokeDasharray="2.5 3"
-          />
+          {/* Dedicated unobstructed right-side init supervision bus (x=873, clear of all cards & spotlight rings) */}
+          <g>
+            <title>init 直接监管重启总线：经自身 dead_queue (proc_reap) 与内嵌 CPIO 按依赖层级重启全部 8 个可重启服务</title>
+            <circle
+              cx={852}
+              cy={47}
+              r={2.5}
+              fill={selectedNode === 'init' ? '#EA580C' : '#7B7971'}
+            />
+            <path
+              d="M 852 47 L 873 47 L 873 385"
+              fill="none"
+              stroke={selectedNode === 'init' ? '#EA580C' : '#7B7971'}
+              strokeWidth={selectedNode === 'init' ? 1.65 : 1.3}
+              strokeDasharray="3 3"
+            />
+            {[153, 267, 385].map((y) => (
+              <path
+                key={y}
+                d={`M 873 ${y} L 861 ${y}`}
+                fill="none"
+                stroke={selectedNode === 'init' ? '#EA580C' : '#7B7971'}
+                strokeWidth={selectedNode === 'init' ? 1.65 : 1.3}
+                strokeDasharray="2.5 2"
+                markerEnd={selectedNode === 'init' ? 'url(#arrow-orange)' : 'url(#arrow-ink)'}
+              />
+            ))}
+          </g>
 
           {/* Tier 105 procd -> Tier 110 vfsd (strictly downward in topo_tier: 105 -> 110) */}
           <path
@@ -841,9 +862,9 @@ export function TopologyGraph({
 
           {/* Right-side timer call portal: init / sh (callable from Tier 0..130) -> Tier 135 leaf timerd */}
           <rect
-            x={710}
+            x={700}
             y={242}
-            width={156}
+            width={152}
             height={52}
             rx={7}
             fill="#FAF9F5"
@@ -858,7 +879,7 @@ export function TopologyGraph({
             strokeDasharray="4 3"
           />
           <text
-            x={788}
+            x={776}
             y={260}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
@@ -869,7 +890,7 @@ export function TopologyGraph({
             init / sh (0..130 可调)
           </text>
           <text
-            x={788}
+            x={776}
             y={275}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
@@ -879,7 +900,7 @@ export function TopologyGraph({
             CAP_TIMERD → T135 叶子
           </text>
           <text
-            x={788}
+            x={776}
             y={287}
             textAnchor="middle"
             fontFamily="var(--font-mono)"
@@ -1052,7 +1073,7 @@ export function TopologyGraph({
 
           {/* ====== Protocol & Isolation Pills (verified zero-collision coordinates) ====== */}
           {/* Tier 0 horizontal corridor: sh -> init */}
-          {pillBadge(598, 35, 62, 'srvd 只读', pillToneFor(['sh-init']), 16)}
+          {pillBadge(596, 35, 60, 'srvd 只读', pillToneFor(['sh-init']), 16)}
 
           {/* Gap 1->2 (y=100): zero overlap across all 4 pills & lines */}
           {pillBadge(
@@ -1070,22 +1091,22 @@ export function TopologyGraph({
             pillToneFor(['sh-procd'])
           )}
           {pillBadge(
-            726,
+            718,
             100,
-            96,
+            94,
             'pm_abi · sh/wait',
             pillToneFor(['init-procd'])
           )}
           {pillBadge(
-            828,
+            816,
             100,
-            84,
+            82,
             'CAP_N 门铃 ↑',
             pillToneFor(['procd-init'], 'emerald')
           )}
 
           {/* Tier 105 -> Tier 110 corridor badge above arrow */}
-          {pillBadge(598, 143, 62, 'T105→110', pillToneFor(['procd-vfsd']), 16)}
+          {pillBadge(596, 143, 60, 'T105→110', pillToneFor(['procd-vfsd']), 16)}
 
           {/* Gap 2->3 (y=208) */}
           {pillBadge(
@@ -1107,8 +1128,8 @@ export function TopologyGraph({
           {pillBadge(187, 325, 76, 'Slice: XV6', pillToneFor(['xv6fsd-virtio']))}
           {pillBadge(317, 325, 80, 'Slice: EXT2', pillToneFor(['ext2d-virtio']))}
           {pillBadge(447, 325, 86, 'Slice: FAT32', pillToneFor(['fat32d-virtio']))}
-          {pillBadge(646, 325, 96, 'CAP_N RX/TX ↑', pillToneFor(['uartd-consoled'], 'emerald'))}
-          {pillBadge(788, 325, 102, 'timer_abi · 叶子', pillToneFor(['upper-timerd', 'sh-timerd']))}
+          {pillBadge(642, 325, 94, 'CAP_N RX/TX ↑', pillToneFor(['uartd-consoled'], 'emerald'))}
+          {pillBadge(776, 325, 102, 'timer_abi · 叶子', pillToneFor(['upper-timerd', 'sh-timerd']))}
 
           {/* Row A (y=437): Privilege-crossing pills cleanly below Lane 4 (y=424) */}
           {pillBadge(
@@ -1119,14 +1140,14 @@ export function TopologyGraph({
             pillToneFor(['virtio-kernel'])
           )}
           {pillBadge(
-            606,
+            604,
             437,
             118,
             'dev_map · UART0_IRQ',
             pillToneFor(['uartd-kernel'])
           )}
           {pillBadge(
-            788,
+            776,
             437,
             104,
             'SYS_timer_ctl',
@@ -1225,18 +1246,18 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={636}
+              x={632}
               y={18}
-              width={234}
+              width={220}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={652} cy={38} r={4} fill="#1A1A18" />
+            <circle cx={646} cy={38} r={4} fill="#1A1A18" />
             <text
-              x={664}
+              x={658}
               y={42}
               fontFamily="var(--font-mono)"
               fontSize={12.8}
@@ -1246,7 +1267,7 @@ export function TopologyGraph({
               init
             </text>
             <text
-              x={858}
+              x={842}
               y={41}
               textAnchor="end"
               fontFamily="var(--font-mono)"
@@ -1256,8 +1277,8 @@ export function TopologyGraph({
             >
               {svc('init')?.verified ? 'PID 1 · 防杀 ✓' : 'PID 1 · 防杀'}
             </text>
-            <text x={664} y={62} fontSize={10} fill="#6B6962">
-              9 服务 CPIO · proc_reap 监管 · srvd
+            <text x={658} y={62} fontSize={9.6} fill="#6B6962">
+              9 服务 CPIO · proc_reap · srvd
             </text>
           </g>
 
@@ -1345,18 +1366,18 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={636}
+              x={632}
               y={124}
-              width={234}
+              width={220}
               height={58}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={652} cy={144} r={4} fill={ledColor(svc('procd')?.status)} />
+            <circle cx={646} cy={144} r={4} fill={ledColor(svc('procd')?.status)} />
             <text
-              x={664}
+              x={658}
               y={148}
               fontFamily="var(--font-mono)"
               fontSize={12.8}
@@ -1366,7 +1387,7 @@ export function TopologyGraph({
               procd
             </text>
             <text
-              x={858}
+              x={842}
               y={147}
               textAnchor="end"
               fontFamily="var(--font-mono)"
@@ -1378,7 +1399,7 @@ export function TopologyGraph({
                 ? `#${svc('procd')?.pid ?? '?'} · 防杀 ✓`
                 : `#${svc('procd')?.pid ?? '…'} · T105 TCB`}
             </text>
-            <text x={664} y={168} fontSize={9.8} fill="#585751">
+            <text x={658} y={168} fontSize={9.6} fill="#585751">
               进程树 · FROZEN 装配 · 流式 ELF64
             </text>
           </g>
@@ -1617,7 +1638,7 @@ export function TopologyGraph({
               className="topo-card-bg"
               x={520}
               y={234}
-              width={172}
+              width={168}
               height={66}
               rx={8}
               fill="#FFFFFF"
@@ -1636,7 +1657,7 @@ export function TopologyGraph({
               consoled
             </text>
             <text
-              x={682}
+              x={678}
               y={256}
               textAnchor="end"
               fontFamily="var(--font-mono)"
@@ -1750,7 +1771,7 @@ export function TopologyGraph({
               className="topo-card-bg"
               x={520}
               y={352}
-              width={172}
+              width={168}
               height={66}
               rx={8}
               fill="#FFFFFF"
@@ -1769,7 +1790,7 @@ export function TopologyGraph({
               uartd
             </text>
             <text
-              x={682}
+              x={678}
               y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
@@ -1794,28 +1815,28 @@ export function TopologyGraph({
           >
             <rect
               className="topo-card-bg"
-              x={706}
+              x={698}
               y={352}
-              width={164}
+              width={154}
               height={66}
               rx={8}
               fill="#FFFFFF"
               stroke="#D4D2C9"
               strokeWidth={1.2}
             />
-            <circle cx={720} cy={373} r={3.6} fill={ledColor(svc('timerd')?.status)} />
+            <circle cx={712} cy={373} r={3.6} fill={ledColor(svc('timerd')?.status)} />
             <text
-              x={730}
+              x={722}
               y={377}
               fontFamily="var(--font-mono)"
-              fontSize={12}
+              fontSize={11.8}
               fontWeight={700}
               fill="#1A1A18"
             >
               timerd
             </text>
             <text
-              x={860}
+              x={842}
               y={376}
               textAnchor="end"
               fontFamily="var(--font-mono)"
@@ -1825,10 +1846,10 @@ export function TopologyGraph({
             >
               {pidLabel('timerd')}
             </text>
-            <text x={720} y={393} fontSize={10} fill="#585751">
+            <text x={712} y={393} fontSize={10} fill="#585751">
               叶子定时器 (T135)
             </text>
-            <text x={720} y={408} fontFamily="var(--font-mono)" fontSize={9.6} fill="#7D7B73">
+            <text x={712} y={408} fontFamily="var(--font-mono)" fontSize={9.4} fill="#7D7B73">
               最小堆 · 0-tick 自愈
             </text>
           </g>
@@ -1942,18 +1963,19 @@ export function TopologyGraph({
           </g>
 
           {/* Step 8 exact stair-step spotlight: strictly encloses the 8 restartable services
-              while cleanly excluding surviving TCB nodes (init + procd) and avoiding all pills */}
+              while cleanly excluding surviving TCB nodes (init + procd) and keeping the right
+              init supervision bus (x=873) completely unobstructed */}
           {activeGuideSpotlight === 'topo-avalanche-zone' && (
             <g pointerEvents="none">
               <path
-                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 689 188 Q 699 188 699 198 L 699 336 Q 699 346 709 346 L 865 346 Q 875 346 875 356 L 875 413 Q 875 423 865 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
+                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 683 188 Q 693 188 693 198 L 693 336 Q 693 346 703 346 L 847 346 Q 857 346 857 356 L 857 413 Q 857 423 847 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
                 fill="rgba(234, 88, 12, 0.035)"
                 stroke="rgba(234, 88, 12, 0.24)"
                 strokeWidth={5.5}
                 strokeLinejoin="round"
               />
               <path
-                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 689 188 Q 699 188 699 198 L 699 336 Q 699 346 709 346 L 865 346 Q 875 346 875 356 L 875 413 Q 875 423 865 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
+                d="M 130 119 L 554 119 Q 564 119 564 129 L 564 178 Q 564 188 574 188 L 683 188 Q 693 188 693 198 L 693 336 Q 693 346 703 346 L 847 346 Q 857 346 857 356 L 857 413 Q 857 423 847 423 L 130 423 Q 120 423 120 413 L 120 129 Q 120 119 130 119 Z"
                 fill="none"
                 stroke="#EA580C"
                 strokeWidth={1.85}
@@ -1962,21 +1984,21 @@ export function TopologyGraph({
               {/* Beacon parked in open bay between procd (y=182) and consoled/timerd portal (y=234/242) */}
               <g>
                 <rect
-                  x={618}
+                  x={614}
                   y={201}
-                  width={256}
+                  width={244}
                   height={21}
                   rx={10.5}
                   fill="#1A1A18"
                   stroke="rgba(255, 255, 255, 0.9)"
                   strokeWidth={1}
                 />
-                <circle cx={630} cy={211.5} r={3.2} fill="#EA580C" />
+                <circle cx={625} cy={211.5} r={3.1} fill="#EA580C" />
                 <text
-                  x={639}
+                  x={633}
                   y={215}
                   fontFamily="var(--font-mono)"
-                  fontSize={9.4}
+                  fontSize={9.1}
                   fontWeight={700}
                   fill="#FFFFFF"
                 >
@@ -1992,8 +2014,8 @@ export function TopologyGraph({
             <rect data-guide-target="topo-fs-tier" x={122} y={230} width={390} height={106} fill="transparent" />
             <rect data-guide-target="topo-ext2d" x={254} y={232} width={126} height={70} fill="transparent" />
             <rect data-guide-target="topo-dma-zone" x={122} y={348} width={390} height={100} fill="transparent" />
-            <rect data-guide-target="topo-init-vfsd" x={122} y={13} width={752} height={173} fill="transparent" />
-            <rect data-guide-target="topo-avalanche-zone" x={120} y={119} width={755} height={304} fill="transparent" />
+            <rect data-guide-target="topo-init-vfsd" x={122} y={13} width={734} height={173} fill="transparent" />
+            <rect data-guide-target="topo-avalanche-zone" x={120} y={119} width={737} height={304} fill="transparent" />
           </g>
         </svg>
       </div>
