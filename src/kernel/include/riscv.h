@@ -468,6 +468,7 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define VM_USER_PERM(xperm)     (PTE_R | PTE_U | (xperm))
 #define VM_LAZY_PERM            (PTE_R | PTE_W | PTE_U)
 #define VM_DEV_PERM             (PTE_R | PTE_W | PTE_U)
+#define VM_DEV_RO_PERM          (PTE_R | PTE_U)
 #define VM_DMA_PERM             (PTE_R | PTE_W | PTE_U)
 #define VM_DMA_PA_VALID(pa)     (1)
 #define hal_tlb_flush_all()             sfence_vma()

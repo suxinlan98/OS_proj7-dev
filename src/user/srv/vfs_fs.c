@@ -166,11 +166,14 @@ vfs_mount_busy_ex(struct mount *mnt, int ignore_aborted)
       return 1;
   }
 
-  for(int i = 0; i < NFILE; i++){
-    if(vfiles[i].refcnt > 0 && vfiles[i].type == VF_INODE &&
-       vfiles[i].vp != 0 && vfiles[i].vp->mnt == mnt &&
-       vfiles[i].mnt_gen == mnt->gen){
-      if(!ignore_aborted || vfiles[i].refcnt > vfs_async_aborted_vf_refs(i))
+  int cur = 0;
+  struct vfs_file *vf;
+  while((vf = (struct vfs_file *)upool_next_used(&vfile_pool, &cur)) != 0){
+    int vf_idx = cur - 1;
+    if(vf->refcnt > 0 && vf->type == VF_INODE &&
+       vf->vp != 0 && vf->vp->mnt == mnt &&
+       vf->mnt_gen == mnt->gen){
+      if(!ignore_aborted || vf->refcnt > vfs_async_aborted_vf_refs(vf_idx))
         return 1;
     }
   }
@@ -457,9 +460,9 @@ fs_mount_rpc(struct mount *mnt, struct ipc_reply_msg *rep)
 }
 
 int
-fs_unmount_volume(struct mount *mnt)
+fs_unmount_fstype(enum fs_type fstype)
 {
-  int cap = fs_cap_for(mnt->fstype);
+  int cap = fs_cap_for(fstype);
   if(cap < 0)
     return -1;
 
@@ -474,4 +477,10 @@ fs_unmount_volume(struct mount *mnt)
   if(rc != EIPC_OK)
     return -1;
   return (rep.status == 0 || rep.status == FS_ERR_UNMOUNTED) ? 0 : -1;
+}
+
+int
+fs_unmount_volume(struct mount *mnt)
+{
+  return (mnt != 0) ? fs_unmount_fstype(mnt->fstype) : -1;
 }

@@ -6,7 +6,7 @@
 //   - Single-threaded IPC server implementing kernel/fs_abi.h (FS_OP_*).
 //   - Owns its private statically-allocated LRU block cache (bcache.c).
 //   - Talks strictly downward to virtio_diskd via blk_cap stamped with
-//     BLK_VOL_FAT32 (partition-isolated from xv6fs and ext2).
+//     BLK_SLICE_BADGE(FAT32START, 0) (slice-isolated from xv6fs and ext2).
 //   - Preserves LFN read/lookup/unlink, 8.3 creation, mount/unmount cache
 //     invalidation, and unlink-while-open safety (clearing dirent_off on
 //     unlink and assigning non-colliding generational file inums if a freed
@@ -14,7 +14,6 @@
 //
 
 #include "kernel/include/types.h"
-#include "kernel/include/param.h"
 #include "include/fs_param.h"
 #include "include/stat.h"
 #include "kernel/include/ipc.h"

@@ -83,15 +83,16 @@ handle_open(const struct ipc_request_msg *req)
 
   int fd = alloc_fd(vp, vf_idx);
   if(fd < 0){
-    vfiles[vf_idx].refcnt = 0;
+    vfile_close(vf_idx);
     return -1;
   }
 
   struct vnode *vn = 0;
+  int defer = 0;
   if(omode & O_CREATE){
-    vn = vfs_create_path(pid, path, T_FILE, 0, 0, 1);
+    vn = vfs_create_path(pid, path, T_FILE, 0, 0, 1, &defer);
   } else {
-    vn = vfs_namei(pid, path);
+    vn = vfs_namei(pid, path, &defer);
     if(vn != 0 && vn->type == T_DIR && omode != O_RDONLY){
       vput(vn);
       vn = 0;
@@ -100,7 +101,9 @@ handle_open(const struct ipc_request_msg *req)
 
   if(vn == 0){
     vp->ofile[fd] = -1;
-    vfiles[vf_idx].refcnt = 0;
+    vfile_close(vf_idx);
+    if(defer)
+      return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     return -1;
   }
 
@@ -108,7 +111,16 @@ handle_open(const struct ipc_request_msg *req)
      (vn->major < 0 || vn->major >= NDEV || vn->major != CONSOLE)){
     vput(vn);
     vp->ofile[fd] = -1;
-    vfiles[vf_idx].refcnt = 0;
+    vfile_close(vf_idx);
+    return -1;
+  }
+
+  if(vn->type == T_FILE &&
+     ((omode & O_WRONLY) || (omode & O_RDWR) || (omode & O_TRUNC)) &&
+     vn->exec_refs > 0){
+    vput(vn);
+    vp->ofile[fd] = -1;
+    vfile_close(vf_idx);
     return -1;
   }
 
@@ -116,18 +128,23 @@ handle_open(const struct ipc_request_msg *req)
     if(vn->io_inflight > 0){
       vput(vn);
       vp->ofile[fd] = -1;
-      vfiles[vf_idx].refcnt = 0;
+      vfile_close(vf_idx);
       return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     }
     if(fs_trunc(vn) < 0){
       vput(vn);
       vp->ofile[fd] = -1;
-      vfiles[vf_idx].refcnt = 0;
+      vfile_close(vf_idx);
       return -1;
     }
   }
 
-  struct vfs_file *vf = &vfiles[vf_idx];
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0){
+    vput(vn);
+    vp->ofile[fd] = -1;
+    return -1;
+  }
   vf->off = 0;
   vf->readable = !(omode & O_WRONLY);
   vf->writable = (omode & O_WRONLY) || (omode & O_RDWR);
@@ -142,6 +159,8 @@ handle_open(const struct ipc_request_msg *req)
     vf->type = VF_INODE;
     vf->vp = vn;
     vf->mnt_gen = vn->mnt_gen;
+    if(vn->type == T_FILE && vf->writable)
+      vn->write_vfiles++;
   }
 
   return fd;
@@ -160,8 +179,8 @@ handle_getdents(const struct ipc_request_msg *req)
     return -1;
 
   int vf_idx = vp->ofile[fd];
-  struct vfs_file *vf = &vfiles[vf_idx];
-  if(!vf->readable || vf->type != VF_INODE || vf->vp == 0 || vf->vp->type != T_DIR)
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0 || !vf->readable || vf->type != VF_INODE || vf->vp == 0 || vf->vp->type != T_DIR)
     return -1;
   if(!vfile_inode_ok(vf))
     return -1;
@@ -185,8 +204,8 @@ handle_read(const struct ipc_request_msg *req)
   if(vp == 0 || vp->ofile[fd] < 0)
     return -1;
 
-  struct vfs_file *vf = &vfiles[vp->ofile[fd]];
-  if(!vf->readable)
+  struct vfs_file *vf = vfile_get(vp->ofile[fd]);
+  if(vf == 0 || !vf->readable)
     return -1;
   if(n == 0)
     return 0;
@@ -194,7 +213,9 @@ handle_read(const struct ipc_request_msg *req)
     return -1;
 
   if(vf->type == VF_PIPE){
-    struct vfs_pipe *pi = &pipes[vf->pipe_id];
+    struct vfs_pipe *pi = pipe_get(vf->pipe_id);
+    if(pi == 0)
+      return -1;
     if(oldest_waiter(WAIT_PIPE_READ, vf->pipe_id) == 0 &&
        pipe_step_read(pi, req->rcvid, (uint32)n)){
       pump_pipe(vf->pipe_id);
@@ -208,11 +229,17 @@ handle_read(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
+    int probe = ipc_grant_write(req->rcvid, 0, 0, vfs_stage, 0);
+    if(probe == EIPC_DEAD)
+      return VFS_DEFERRED;
+    if(probe != EIPC_OK)
+      return -1;
     if(!has_console_waiters() && console_step_read(req->rcvid, (uint32)n))
       return VFS_DEFERRED;
     if(park_waiter(WAIT_CONSOLE_READ, req->sender_pid, -1,
                    req->rcvid, (uint32)n, 0) < 0)
       return -1;
+    pump_console_waiters();
     return VFS_DEFERRED;
   }
 
@@ -237,8 +264,8 @@ handle_write(const struct ipc_request_msg *req)
   if(vp == 0 || vp->ofile[fd] < 0)
     return -1;
 
-  struct vfs_file *vf = &vfiles[vp->ofile[fd]];
-  if(!vf->writable)
+  struct vfs_file *vf = vfile_get(vp->ofile[fd]);
+  if(vf == 0 || !vf->writable)
     return -1;
   if(n == 0)
     return 0;
@@ -247,7 +274,9 @@ handle_write(const struct ipc_request_msg *req)
 
   if(vf->type == VF_PIPE){
     int pid_slot = vf->pipe_id;
-    struct vfs_pipe *pi = &pipes[pid_slot];
+    struct vfs_pipe *pi = pipe_get(pid_slot);
+    if(pi == 0)
+      return -1;
     uint32 off = 0;
     if(oldest_waiter(WAIT_PIPE_WRITE, pid_slot) == 0){
       for(;;){
@@ -271,13 +300,10 @@ handle_write(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
-    uint32 off = 0;
-    if(oldest_waiter(WAIT_CONSOLE_WRITE, -1) == 0 &&
-       console_step_write(req->rcvid, (uint32)n, &off))
-      return VFS_DEFERRED;
     if(park_waiter(WAIT_CONSOLE_WRITE, req->sender_pid, -1,
-                   req->rcvid, (uint32)n, off) < 0)
-      return (off > 0) ? (int)off : -1;
+                   req->rcvid, (uint32)n, 0) < 0)
+      return -1;
+    pump_console_write_waiters();
     return VFS_DEFERRED;
   }
 
@@ -319,11 +345,14 @@ handle_dup(const struct ipc_request_msg *req)
     return -1;
 
   int vf_idx = vp->ofile[fd];
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0)
+    return -1;
   int new_fd = alloc_fd(vp, vf_idx);
   if(new_fd < 0)
     return -1;
 
-  vfiles[vf_idx].refcnt++;
+  vf->refcnt++;
   return new_fd;
 }
 
@@ -338,9 +367,10 @@ handle_stat(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
 
-  struct vnode *vn = vfs_namei(req->sender_pid, path);
+  int defer = 0;
+  struct vnode *vn = vfs_namei(req->sender_pid, path, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   if(vn->write_busy > 0){
     vput(vn);
     return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
@@ -372,7 +402,9 @@ handle_fstat(const struct ipc_request_msg *req)
     return -1;
 
   int vf_idx = vp->ofile[fd];
-  struct vfs_file *vf = &vfiles[vf_idx];
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0)
+    return -1;
   struct stat st;
   if(vf->type == VF_CONSOLE){
     memset(&st, 0, sizeof(st));
@@ -411,20 +443,23 @@ handle_pipe(const struct ipc_request_msg *req)
   int rf_idx = alloc_vfile();
   int wf_idx = (rf_idx >= 0) ? alloc_vfile() : -1;
   if(rf_idx < 0 || wf_idx < 0){
-    if(rf_idx >= 0) vfiles[rf_idx].refcnt = 0;
-    pipes[pid_slot].used = 0;
+    if(rf_idx >= 0)
+      vfile_close(rf_idx);
+    pipe_free_slot(pid_slot);
     return -1;
   }
 
-  vfiles[rf_idx].type = VF_PIPE;
-  vfiles[rf_idx].readable = 1;
-  vfiles[rf_idx].writable = 0;
-  vfiles[rf_idx].pipe_id = (short)pid_slot;
+  struct vfs_file *rf = vfile_get(rf_idx);
+  struct vfs_file *wf = vfile_get(wf_idx);
+  rf->type = VF_PIPE;
+  rf->readable = 1;
+  rf->writable = 0;
+  rf->pipe_id = (short)pid_slot;
 
-  vfiles[wf_idx].type = VF_PIPE;
-  vfiles[wf_idx].readable = 0;
-  vfiles[wf_idx].writable = 1;
-  vfiles[wf_idx].pipe_id = (short)pid_slot;
+  wf->type = VF_PIPE;
+  wf->readable = 0;
+  wf->writable = 1;
+  wf->pipe_id = (short)pid_slot;
 
   int fd0 = alloc_fd(vp, rf_idx);
   int fd1 = (fd0 >= 0) ? alloc_fd(vp, wf_idx) : -1;
@@ -458,9 +493,10 @@ handle_chdir(const struct ipc_request_msg *req)
   if(pr == 0)
     return -1;
 
-  struct dentry *dd = vfs_namei_dentry(req->sender_pid, path);
+  int defer = 0;
+  struct dentry *dd = vfs_namei_dentry(req->sender_pid, path, &defer);
   if(dd == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   if(dd->d_vnode == 0 || dd->d_vnode->type != T_DIR){
     dput(dd);
     return -1;
@@ -479,9 +515,10 @@ handle_mkdir(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
 
-  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DIR, 0, 0, 0);
+  int defer = 0;
+  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DIR, 0, 0, 0, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   vput(vn);
   return 0;
 }
@@ -495,9 +532,10 @@ handle_mknod(const struct ipc_request_msg *req)
 
   short major = (short)req->data[0];
   short minor = (short)req->data[1];
-  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DEVICE, major, minor, 0);
+  int defer = 0;
+  struct vnode *vn = vfs_create_path(req->sender_pid, path, T_DEVICE, major, minor, 0, &defer);
   if(vn == 0)
-    return -1;
+    return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
   vput(vn);
   return 0;
 }
@@ -508,7 +546,10 @@ handle_unlink(const struct ipc_request_msg *req)
   char path[MAXPATH];
   if(extract_path_grant(req, 0, path, MAXPATH) < 0)
     return -1;
-  return vfs_unlink_path(req->sender_pid, path);
+  int rc = vfs_unlink_path(req->sender_pid, path);
+  if(rc == VFS_DEFERRED)
+    return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+  return rc;
 }
 
 static int
@@ -518,7 +559,10 @@ handle_link(const struct ipc_request_msg *req)
   if(extract_path_grant(req, 0, oldpath, MAXPATH) < 0 ||
      extract_path_grant(req, 1, newpath, MAXPATH) < 0)
     return -1;
-  return vfs_link_path(req->sender_pid, oldpath, newpath);
+  int rc = vfs_link_path(req->sender_pid, oldpath, newpath);
+  if(rc == VFS_DEFERRED)
+    return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+  return rc;
 }
 
 static int
@@ -549,12 +593,12 @@ handle_fsck(const struct ipc_request_msg *req)
   return vfs_async_start_fsck(req, fstype, (int)req->data[0]);
 }
 
-// ---- Kernel-only ELF loader handlers (sender_pid == 0 strictly enforced) ----
+// ---- procd-only ELF byte-stream handlers (req->badge == VFS_BADGE_PM strictly enforced) ----
 
 static int
-handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out)
+handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_out)
 {
-  if(req->sender_pid != 0)
+  if(req->badge != VFS_BADGE_PM)
     return -1;
 
   int pid = (int)req->data[0];
@@ -572,10 +616,27 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out)
   if(slot < 0)
     return -1;
 
-  struct vnode *vn = vfs_namei(pid, path);
+  int defer = 0;
+  struct vnode *vn = vfs_namei(pid, path, &defer);
   if(vn == 0 || vn->type != T_FILE){
     if(vn != 0)
       vput(vn);
+    if(defer)
+      return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+    return -1;
+  }
+  if(vn->write_vfiles > 0){
+    vput(vn);
+    return -1;
+  }
+  if(vn->write_busy > 0){
+    vput(vn);
+    return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
+  }
+
+  struct stat st;
+  if(fs_stat(vn, &st) < 0){
+    vput(vn);
     return -1;
   }
 
@@ -583,14 +644,16 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out)
   exec_slots[slot].used = 1;
   exec_slots[slot].gen = gen;
   exec_slots[slot].vp = vn;
+  vn->exec_refs++;
   *d0_out = gen;
+  *d1_out = st.size;
   return slot;
 }
 
 static int
 handle_exec_read(const struct ipc_request_msg *req)
 {
-  if(req->sender_pid != 0)
+  if(req->badge != VFS_BADGE_PM)
     return -1;
 
   int slot = (int)req->data[0];
@@ -613,7 +676,7 @@ handle_exec_read(const struct ipc_request_msg *req)
 static int
 handle_exec_close(const struct ipc_request_msg *req)
 {
-  if(req->sender_pid != 0)
+  if(req->badge != VFS_BADGE_PM)
     return -1;
 
   int slot = (int)req->data[0];
@@ -624,8 +687,11 @@ handle_exec_close(const struct ipc_request_msg *req)
 
   struct vnode *vn = exec_slots[slot].vp;
   memset(&exec_slots[slot], 0, sizeof(exec_slots[slot]));
-  if(vn != 0)
+  if(vn != 0){
+    if(vn->exec_refs > 0)
+      vn->exec_refs--;
     vput(vn);
+  }
   return 0;
 }
 
@@ -633,7 +699,37 @@ void
 vfs_dispatch_request(const struct ipc_request_msg *req)
 {
   int status;
-  uint64 d0 = 0;
+  uint64 d0 = 0, d1 = 0;
+
+  if(req->badge == VFS_BADGE_PM){
+    switch(req->tag){
+    case VFS_OP_PING:
+      status = 0;
+      break;
+    case VFS_OP_PM_EXEC_OPEN:
+      status = handle_exec_open(req, &d0, &d1);
+      break;
+    case VFS_OP_PM_EXEC_READ:
+      status = handle_exec_read(req);
+      break;
+    case VFS_OP_PM_EXEC_CLOSE:
+      status = handle_exec_close(req);
+      break;
+    case VFS_OP_PM_FORK:
+      status = handle_hook_fork(req);
+      break;
+    case VFS_OP_PM_EXIT:
+      status = handle_hook_exit(req);
+      break;
+    default:
+      status = EIPC_PERM;
+      break;
+    }
+    if(status != VFS_DEFERRED)
+      vfs_reply_status2(req->rcvid, status, d0, d1);
+    return;
+  }
+
   switch(req->tag){
   case VFS_OP_PING:
     status = 0;
@@ -689,27 +785,19 @@ vfs_dispatch_request(const struct ipc_request_msg *req)
   case VFS_OP_STAT:
     status = handle_stat(req);
     break;
-  case EXEC_OP_OPEN:
-    status = handle_exec_open(req, &d0);
-    break;
-  case EXEC_OP_READ:
-    status = handle_exec_read(req);
-    break;
-  case EXEC_OP_CLOSE:
-    status = handle_exec_close(req);
-    break;
-  case PROC_HOOK_FORK:
-    status = handle_hook_fork(req);
-    break;
-  case PROC_HOOK_EXIT:
-    status = handle_hook_exit(req);
+  case VFS_OP_PM_EXEC_OPEN:
+  case VFS_OP_PM_EXEC_READ:
+  case VFS_OP_PM_EXEC_CLOSE:
+  case VFS_OP_PM_FORK:
+  case VFS_OP_PM_EXIT:
+    status = -1;
     break;
   default:
     status = EIPC_INVAL;
     break;
   }
   if(status != VFS_DEFERRED)
-    vfs_reply_status(req->rcvid, status, d0);
+    vfs_reply_status2(req->rcvid, status, d0, d1);
 }
 
 int
@@ -724,6 +812,7 @@ main(void)
   if(vfs_recv_cap < 0 || vfs_console_cap < 0 || vfs_fs_caps[FS_XV6] < 0)
     exit(1);
 
+  vfs_pools_init();
   dcache_init();
 
   // Mount root xv6fs volume (triggers WAL replay and orphan reclamation in xv6fsd)
@@ -733,33 +822,32 @@ main(void)
   if(find_or_alloc_proc(1) == 0)
     exit(1);
 
-  if(proc_hook_register(vfs_recv_cap) < 0)
-    exit(1);
-  if(exec_bind(vfs_recv_cap) < 0)
-    exit(1);
-
   ipc_loop_init(&vfs_srv_loop, vfs_recv_cap);
   struct ipc_request_msg req;
   while(ipc_loop_next(&vfs_srv_loop, &req) == EIPC_OK){
+    if(req.tag == IPC_TAG_ASYNC){
+      vfs_async_pump_completions();
+      vfs_async_pump_pending();
+      continue;
+    }
     if(req.tag == IPC_TAG_NOTIFY){
-      if((req.notify & IPC_NOTIFY_ASYNC) || vfs_async_active_count() > 0)
-        vfs_async_pump_completions();
+      vfs_async_pump_completions();
       if(req.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_DOWN)
         vfs_notify_fs_down(FS_EXT2);
       if(req.notify & VFS_NOTIFY_FAT32_DOWN)
         vfs_notify_fs_down(FS_FAT32);
+      if(req.notify & VFS_NOTIFY_CONSOLE_DOWN)
+        vfs_notify_console_down();
       if(req.notify & VFS_NOTIFY_ROOT_RESTART)
-        (void)vfs_remount_root();
+        vfs_async_recover_fstype(FS_XV6);
       if(req.notify & VFS_NOTIFY_EXT2_RESTART)
-        (void)vfs_recover_mount(FS_EXT2);
+        vfs_async_recover_fstype(FS_EXT2);
       if(req.notify & VFS_NOTIFY_FAT32_RESTART)
-        (void)vfs_recover_mount(FS_FAT32);
-      if(req.notify & VFS_NOTIFY_CONSOLE_RX)
-        pump_console_waiters();
-      if(req.notify & VFS_NOTIFY_CONSOLE_TX)
-        pump_console_write_waiters();
+        vfs_async_recover_fstype(FS_FAT32);
+      if(req.notify & VFS_NOTIFY_CONSOLE_RESTART)
+        vfs_notify_console_restart();
       vfs_async_pump_pending();
       continue;
     }
@@ -770,6 +858,5 @@ main(void)
     vfs_dispatch_request(&req);
   }
 
-  proc_hook_unregister();
   exit(0);
 }

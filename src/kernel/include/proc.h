@@ -130,10 +130,14 @@ struct trapframe {
 #endif
 
 #include "ipc.h"
+#include "abi/pm_abi.h"
 
 enum procstate {
   UNUSED,
   USED,
+  CREATED,
+  FROZEN,
+  EXEC_WIP,
   SLEEPING,
   RUNNABLE,
   RUNNING,
@@ -143,7 +147,16 @@ enum procstate {
   BLOCKED_REPLY
 };
 
-#define PFLAG_SERVICE (1 << 0)  // resident microkernel service slot
+static inline int
+proc_is_prestart(enum procstate st)
+{
+  return st == CREATED || st == FROZEN;
+}
+
+#define PSTATE_BIT(st)      (1U << (st))
+#define PSTATE_PRESTART     (PSTATE_BIT(CREATED) | PSTATE_BIT(FROZEN))
+#define PSTATE_LOADABLE     (PSTATE_BIT(CREATED) | PSTATE_BIT(EXEC_WIP))
+#define PSTATE_OWNED_ALL    (PSTATE_PRESTART | PSTATE_BIT(EXEC_WIP))
 
 struct devmap {
   uint64 va;      // page-aligned base user VA in [DEV_MMIO_BASE, DEV_MMIO_TOP)
@@ -171,16 +184,21 @@ struct proc {
   enum procstate state;        // Process state
   void *chan;                  // If non-zero, sleeping on chan
   int killed;                  // If non-zero, have been killed
-  int xstate;                  // Exit status to be returned to parent's wait
+  int exit_code;               // Task exit code reported via dead_queue
   int pid;                     // Process ID
-  int flags;                   // Process role flags (e.g., PFLAG_SERVICE)
-
-  // wait_lock must be held when using this:
-  struct proc *parent;         // Parent process
+  struct proc_priv priv;       // Write-once syscall, IRQ, and device privilege masks
+  struct proc *frozen_owner;   // Owner (initproc or procd) in CREATED/FROZEN/EXEC_WIP
+  struct proc *supervisor;     // Creator/reaper task (initproc or procd; 0 for initproc)
+  struct proc *dead_next;      // Intrusive link on supervisor's dead_queue (pm_lock)
+  struct ipc_endpoint *pm_ep;  // Per-supervisor exit notification endpoint (pm_lock)
+  uint64 pm_ep_gen;            // Bound receiver_epoch for pm_ep (pm_lock)
+  uint64 pm_notify_bit;        // Notification bitmask for pm_ep (pm_lock)
+  struct proc *dead_head;      // Head of exited children awaiting proc_reap (pm_lock)
+  struct proc *dead_tail;      // Tail of exited children awaiting proc_reap (pm_lock)
 
   // Per-process address-space lock serializing live user pagetable, sz,
   // devmaps[], and pmem_maps[] mutations/faults against cross-process copies.
-  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> pmem_q_lock / kmem.lock
+  // Lock ordering: ep->lock -> p->lock -> p->mm_lock -> kmem.lock
   // (when locking two processes' mm_lock, always lock lower proc address first).
   struct spinlock mm_lock;
 
@@ -188,11 +206,11 @@ struct proc {
   int slot;                    // Fixed index in proc[NPROC] (ASID = slot + 1)
   uint64 kstack;               // Virtual address of kernel stack
   uint64 sz;                   // Size of process memory (bytes)
+  uint64 heap_base;            // Lower bound of dynamic sbrk() heap (end of ELF + stack)
   uint64 mm_gen;               // Monotonic address-space generation for ASID TLB sync
   pagetable_t pagetable;       // User page table
   struct trapframe *trapframe; // data page for trampoline.S
   struct context context;      // swtch() here to run process
-  char name[NPROCNAME];        // Process name (debugging)
 
   // Microkernel IPC state
   int topo_tier;                      // Write-once process dependency topology tier (0 = untiered)
@@ -202,18 +220,12 @@ struct proc {
   int ipc_ret;                        // Wakeup status code (0 or EIPC_*)
   int ipc_need_reply;                 // 1 if blocked via ipc_call
   struct ipc_endpoint *ipc_wait_ep;   // Endpoint currently blocked on
-  uint64 ipc_wait_gen;                // Target receiver_epoch for queued ipc_kcall (0 for user send)
   uint64 ipc_reply_gen;               // Monotonic server generation for rcvid minting
   struct proc *ipc_replier;           // Server we are waiting on in BLOCKED_REPLY
   uint64 ipc_caller_gen;              // Minted rcvid generation for our active ipc_call
-  int ipc_nonintr;                    // 1 during non-interruptible kernel lifecycle RPCs
   struct ipc_grant ipc_grants[NIPC_GRANTS]; // Call-scoped memory grants
   int ipc_ngrants;                    // Number of active grant slots (0..NIPC_GRANTS)
-  int ipc_kgrant;                     // 1 if ipc_grants[0].va is a kernel buffer (ipc_kcall_grant)
   int ipc_grant_in_use;               // Active cross-space copies pinning pagetable
-  int ipc_cap_grant_rem;              // Remaining capability grants caller opted into for active call
-  int ipc_inverted_wait;              // 1 if promoted to tier > 0 while BLOCKED_REPLY on parent
-  int ipc_inverted_waiters;           // Atomic count of tiered children in BLOCKED_REPLY on us
 
   // User-space device MMIO mappings (above p->sz, below TRAPFRAME)
   struct devmap devmaps[NDEVMAP];

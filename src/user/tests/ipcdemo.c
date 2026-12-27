@@ -5,6 +5,7 @@
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
 #include "kernel/include/ipc.h"
+#include "abi/pm_abi.h"
 #include "user/lib/user.h"
 
 #define DEMO_ASYNC_N  6
@@ -27,6 +28,29 @@ struct badge_child_report {
   int    obs_sender_pid;
 };
 
+struct topo_leaf_report {
+  int leaf_tier;
+  int leaf_set_tier_rc;
+  int leaf_lower_rc;
+  int up_mid_rc;
+  int up_cli_rc;
+  int up_notify_rc;
+};
+
+struct topo_mid_report {
+  int mid_tier;
+  int mid_set_tier_rc;
+  int mid_svc_tier_rc;
+  int mid_lower_rc;
+  int self_rc;
+  int lat_rc;
+  int mid_up_cli_rc;
+  int down_rc;
+  int leaf_pid;
+  int leaf_wait_ok;
+  struct topo_leaf_report leaf;
+};
+
 struct grant_srv_report {
   int read_ro_rc;
   int write_ro_rc;
@@ -40,7 +64,8 @@ struct grant_srv_report {
   int grant1_flags;
 };
 
-// Keep large I/O buffers in static BSS to stay well inside 8 KiB USERSTACK.
+// Keep large I/O and process-table buffers in static BSS to stay well inside USERSTACK.
+static struct pm_proc_info demo_plist[NPROC];
 static char  grant_ro_buf[64];
 static char  grant_wo_buf[64];
 static char  grant_srv_tmp[128];
@@ -84,87 +109,82 @@ emit_check(const char *casename, const char *id, const char *op,
          casename, id, op, rc, expect, ok ? 1 : 0, detail);
 }
 
-// Fork a child and inject capabilities via 1-shot bootstrap endpoint (same
-// pattern as init.c / ipctest.c so CAP_R / CAP_GRANT_* never cross fork()).
+static int
+query_pid_tier(int pid)
+{
+  int n = proclist(demo_plist, NPROC);
+  if(n < 0)
+    return -1;
+  for(int i = 0; i < n; i++){
+    if(demo_plist[i].pid == pid)
+      return demo_plist[i].tier;
+  }
+  return -1;
+}
+
+static int
+query_self_tier(void)
+{
+  return query_pid_tier(getpid());
+}
+
+// Spawn a child process via procd's atomic FROZEN assembly (proc_fork_cfg),
+// optionally locking/elevating its topology tier and delegating specs[0..nspecs-1]
+// prior to scheduling (no CAP_R or CAP_GRANT_* ever crosses fork).
+// Preserves core runtime capabilities (vfsd, procd, timerd, srvd) in the child
+// while closing parent-private test capabilities.
 static int
 fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
-                      int *out_slots, int tier, int keep_vfs)
+                      int *out_slots, int tier)
 {
   if(nspecs < 0 || nspecs > 8)
     return -1;
 
-  int boot_raw = ipc_ep_create();
-  if(boot_raw < 0)
-    return -1;
-  int boot_srv = ipc_cap_mint(boot_raw, CAP_R, 0);
-  int boot_cli = ipc_cap_mint(boot_raw, CAP_W, 0);
-  ipc_close(boot_raw);
-  if(boot_srv < 0 || boot_cli < 0){
-    if(boot_srv >= 0) ipc_close(boot_srv);
-    if(boot_cli >= 0) ipc_close(boot_cli);
-    return -1;
+  struct pm_cap_spec pm_specs[8];
+  memset(pm_specs, 0, sizeof(pm_specs));
+  for(int i = 0; i < nspecs; i++){
+    pm_specs[i].src_cap = specs[i].src_cap;
+    pm_specs[i].rights = specs[i].rights;
+    pm_specs[i].badge = specs[i].badge;
+    pm_specs[i].name[0] = '_';
+    pm_specs[i].name[1] = 'f';
+    pm_specs[i].name[2] = 'g';
+    pm_specs[i].name[3] = '.';
+    pm_specs[i].name[4] = (char)('0' + i);
+    pm_specs[i].name[5] = '\0';
   }
 
-  int pid = fork();
-  if(pid < 0){
-    ipc_close(boot_srv);
-    ipc_close(boot_cli);
+  int pid = proc_fork_cfg(0, tier, nspecs > 0 ? pm_specs : 0, nspecs);
+  if(pid < 0)
     return -1;
-  }
   if(pid == 0){
-    int vcap = keep_vfs ? vfs_cap() : -1;
-    for(int i = 0; i < NOIPC; i++){
-      if(i != boot_cli && i != vcap)
-        ipc_close(i);
+    int vcap = vfs_cap();
+    int pcap = procd_cap();
+    int tcap = timerd_cap();
+    int scap = srvd_cap();
+    for(int i = 0; i < nspecs; i++){
+      char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
+      int s = ipc_cap_find(cname);
+      if(s < 0 || ipc_cap_set_name(s, 0) != EIPC_OK)
+        exit(1);
+      out_slots[i] = s;
     }
-    struct ipc_request_msg req;
-    struct ipc_reply_msg resp;
-    memset(&req, 0, sizeof(req));
-    memset(&resp, 0, sizeof(resp));
-    req.tag = 1;
-    if(ipc_call_caps(boot_cli, &req, &resp, nspecs) != EIPC_OK || resp.status != 0)
-      exit(1);
-    ipc_close(boot_cli);
-    for(int i = 0; i < nspecs; i++)
-      out_slots[i] = (int)((resp.data[0] >> (i * 8)) & 0xffU);
+    for(int s = 0; s < NOIPC; s++){
+      if(s == vcap || s == pcap || s == tcap || s == scap)
+        continue;
+      int keep = 0;
+      for(int i = 0; i < nspecs; i++){
+        if(out_slots[i] == s){
+          keep = 1;
+          break;
+        }
+      }
+      if(!keep)
+        ipc_close(s);
+    }
     return 0;
   }
 
-  ipc_close(boot_cli);
-  struct ipc_request_msg req;
-  struct ipc_reply_msg resp;
-  memset(&req, 0, sizeof(req));
-  memset(&resp, 0, sizeof(resp));
-  if(ipc_recv(boot_srv, &req) != EIPC_OK || req.sender_pid != pid){
-    ipc_close(boot_srv);
-    kill(pid);
-    wait(0);
-    return -1;
-  }
-
-  int ok = 1;
-  if(tier > PROC_TIER_FREE && proc_set_tier(pid, tier) < 0)
-    ok = 0;
-
-  uint64 packed = 0;
-  for(int i = 0; ok && i < nspecs; i++){
-    int slot = ipc_grant_cap(req.rcvid, specs[i].src_cap,
-                             specs[i].rights, specs[i].badge);
-    if(slot < 0){
-      ok = 0;
-      break;
-    }
-    packed |= ((uint64)(slot & 0xff) << (i * 8));
-  }
-  resp.status = ok ? 0 : -1;
-  resp.data[0] = packed;
-  ipc_reply(req.rcvid, &resp);
-  ipc_close(boot_srv);
-  if(!ok){
-    kill(pid);
-    wait(0);
-    return -1;
-  }
   return pid;
 }
 
@@ -190,7 +210,7 @@ demo_badge(void)
 
   struct cap_grant_spec srv_spec = { master, CAP_R, 0 };
   int srv_recv = -1;
-  int srv_pid = fork_with_caps_tiered(&srv_spec, 1, &srv_recv, PROC_TIER_FREE, 0);
+  int srv_pid = fork_with_caps_tiered(&srv_spec, 1, &srv_recv, PROC_TIER_FREE);
   if(srv_pid == 0){
     struct ipc_request_msg req;
     struct ipc_reply_msg rep;
@@ -215,10 +235,10 @@ demo_badge(void)
   int second_r_rc = ipc_cap_mint(master, CAP_R, 0);
 
   // Scoped CAP_GRANT_W enforces monotonic badge (cannot alter or clear).
-  int scoped_gw = ipc_cap_mint(master, CAP_GRANT_W, 0xCAFE1234UL);
-  int forge_mint_rc = ipc_cap_mint(scoped_gw, CAP_W, 0x9999UL);
+  int scoped_gw = ipc_cap_mint(master, CAP_GRANT_W, 0xCAFE1234ULL);
+  int forge_mint_rc = ipc_cap_mint(scoped_gw, CAP_W, 0x9999ULL);
   int clear_mint_rc = ipc_cap_mint(scoped_gw, CAP_W, 0);
-  int cli_w = ipc_cap_mint(scoped_gw, CAP_W, 0xCAFE1234UL);
+  int cli_w = ipc_cap_mint(scoped_gw, CAP_W, 0xCAFE1234ULL);
 
   int rp[2];
   if(pipe(rp) < 0){
@@ -263,8 +283,8 @@ demo_badge(void)
     memset(&req, 0, sizeof(req));
     memset(&resp, 0, sizeof(resp));
     req.tag = 42;
-    req.badge = 0xDEADBEEFUL;
-    req.notify = 0xFEEDFACEUL;
+    req.badge = 0xDEADBEEFULL;
+    req.notify = 0xFEEDFACEULL;
     req.data[0] = 0x1234;
     rep.call_rc = ipc_call(cli_w, &req, &resp);
     rep.obs_badge = resp.data[0];
@@ -301,7 +321,7 @@ demo_badge(void)
   int ok4 = (got_rep && crep.clofork_master_rc == EIPC_INVAL && crep.clofork_gw_rc == EIPC_INVAL);
   int ok5 = (got_rep && crep.recv_on_w_rc == EIPC_PERM);
   int ok6 = (got_rep && crep.call_rc == EIPC_OK &&
-             crep.obs_badge == 0xCAFE1234UL &&
+             crep.obs_badge == 0xCAFE1234ULL &&
              crep.obs_notify == 0 &&
              crep.obs_sender_pid == cli_pid);
 
@@ -326,7 +346,8 @@ demo_badge(void)
 }
 
 // =========================================================================
-// Case 2: EIPC_TOPO strict DAG deadlock truncation & upward CAP_N
+// Case 2: EIPC_TOPO strict DAG deadlock truncation, pre-start monotonic
+//         sub-DAG elevation (Client:0 -> Mid:20 -> Leaf:30 + Sib:20), & CAP_N
 // =========================================================================
 static int
 demo_topo(void)
@@ -334,17 +355,18 @@ demo_topo(void)
   int t0 = uptime();
   printf("[ipcdemo] BEGIN case=topo\n");
 
-  // Unprivileged process cannot claim service tier >= PROC_TIER_SVC_MIN (100).
-  int svc_tier_rc = proc_set_tier(0, 110);
+  int cli_tier = query_self_tier();
+  // Unprivileged user process cannot claim service tier >= PROC_TIER_SVC_MIN (100)
+  // via proc_fork_cfg(), nor invoke kernel proc_set_tier() directly (syscall_mask).
+  int svc_tier_rc = proc_fork_cfg(0, PROC_TIER_SVC_MIN, 0, 0);
+  int cli_set_tier_rc = proc_set_tier(0, 20);
 
   int mid_ep = ipc_ep_create();
   int sib_ep = ipc_ep_create();
-  int leaf_ep = ipc_ep_create();
   int up_ep = ipc_ep_create();
-  if(mid_ep < 0 || sib_ep < 0 || leaf_ep < 0 || up_ep < 0){
+  if(mid_ep < 0 || sib_ep < 0 || up_ep < 0){
     if(mid_ep >= 0) ipc_close(mid_ep);
     if(sib_ep >= 0) ipc_close(sib_ep);
-    if(leaf_ep >= 0) ipc_close(leaf_ep);
     if(up_ep >= 0) ipc_close(up_ep);
     printf("[ipcdemo] END case=topo ok=0 ticks=%d\n", uptime() - t0);
     return 1;
@@ -353,12 +375,11 @@ demo_topo(void)
   int up_recv = ipc_cap_mint(up_ep, CAP_R, 0);
   int mid_cli = ipc_cap_mint(mid_ep, CAP_W, 0x20);
   int sib_pin = ipc_cap_mint(sib_ep, CAP_W, 0);
-  int leaf_pin = ipc_cap_mint(leaf_ep, CAP_W, 0);
 
-  // Sibling at tier 20 (stays alive until sib_pin closes).
+  // Sibling at tier 20 (stays alive until sib_pin & Mid's sib_w close).
   struct cap_grant_spec sib_spec = { sib_ep, CAP_R, 0 };
   int sib_r = -1;
-  int sib_pid = fork_with_caps_tiered(&sib_spec, 1, &sib_r, 20, 0);
+  int sib_pid = fork_with_caps_tiered(&sib_spec, 1, &sib_r, 20);
   if(sib_pid == 0){
     struct ipc_request_msg sreq;
     ipc_recv(sib_r, &sreq);
@@ -366,99 +387,163 @@ demo_topo(void)
     exit(0);
   }
 
-  // Leaf at tier 30: rejects upward call to Mid(20) & Client(0) with EIPC_TOPO,
-  // succeeds with upward non-blocking CAP_N notification.
-  struct cap_grant_spec leaf_specs[4] = {
-    { leaf_ep, CAP_R, 0 },
-    { mid_ep,  CAP_W, 0x3020 },
-    { up_ep,   CAP_W, 0x3000 },
-    { up_ep,   CAP_N, 0 },
-  };
-  int leaf_slots[4];
-  int leaf_pid = fork_with_caps_tiered(leaf_specs, 4, leaf_slots, 30, 0);
-  if(leaf_pid == 0){
-    struct ipc_request_msg lreq, bad_req;
-    struct ipc_reply_msg bad_rep, lrep;
-    memset(&bad_req, 0, sizeof(bad_req));
-    memset(&bad_rep, 0, sizeof(bad_rep));
-    memset(&lrep, 0, sizeof(lrep));
-    if(ipc_recv(leaf_slots[0], &lreq) == EIPC_OK){
-      bad_req.tag = 0xBAD1;
-      int up_mid_rc = ipc_call(leaf_slots[1], &bad_req, &bad_rep);
-      int up_cli_rc = ipc_call(leaf_slots[2], &bad_req, &bad_rep);
-      int up_notify_rc = ipc_notify(leaf_slots[3], 0xA5UL);
-      int leaf_tier = proc_get_tier();
+  int sib_tier = (sib_pid > 0) ? query_pid_tier(sib_pid) : -1;
 
-      lrep.status = 0;
-      lrep.data[0] = (uint64)(long)up_mid_rc;
-      lrep.data[1] = (uint64)(long)up_cli_rc;
-      lrep.data[2] = (uint64)(long)up_notify_rc;
-      lrep.data[3] = (uint64)leaf_tier;
-      ipc_reply(lreq.rcvid, &lrep);
-    }
-    for(int i = 0; i < 4; i++)
-      ipc_close(leaf_slots[i]);
-    exit(0);
-  }
-
-  // Mid at tier 20: verifies tier write-once, rejects self(20->20) & lateral(20->20),
-  // succeeds downward(20->30).
-  struct cap_grant_spec mid_specs[4] = {
-    { mid_ep,  CAP_R, 0 },
-    { mid_ep,  CAP_W, 0 },
-    { sib_ep,  CAP_W, 0 },
-    { leaf_ep, CAP_W, 0x2030 },
+  // Mid at tier 20: verifies proclist() tier==20, direct proc_set_tier denial,
+  // service-tier & non-monotonic tier-lowering denial (20->15), self(20->20),
+  // lateral(20->Sib:20), and upward(20->Cli:0) EIPC_TOPO truncation, then
+  // monotonically elevates sub-DAG child Leaf:30 via proc_fork_cfg(0, 30, ...)
+  // and completes downward ipc_call(Mid:20 -> Leaf:30).
+  struct cap_grant_spec mid_specs[5] = {
+    { mid_ep, CAP_R, 0 },
+    { mid_ep, CAP_W, 0x3020 },
+    { sib_ep, CAP_W, 0 },
+    { up_ep,  CAP_W, 0x3000 },
+    { up_ep,  CAP_N, 0 },
   };
-  int mid_slots[4];
-  int mid_pid = fork_with_caps_tiered(mid_specs, 4, mid_slots, 20, 0);
+  int mid_slots[5];
+  int mid_pid = fork_with_caps_tiered(mid_specs, 5, mid_slots, 20);
   if(mid_pid == 0){
+    int mid_r      = mid_slots[0];
+    int mid_self_w = mid_slots[1];
+    int sib_w      = mid_slots[2];
+    int up_w       = mid_slots[3];
+    int up_n       = mid_slots[4];
+
     struct ipc_request_msg mreq, dreq;
     struct ipc_reply_msg drep, mrep;
     memset(&dreq, 0, sizeof(dreq));
     memset(&drep, 0, sizeof(drep));
     memset(&mrep, 0, sizeof(mrep));
-    if(ipc_recv(mid_slots[0], &mreq) == EIPC_OK){
-      int mid_tier = proc_get_tier();
-      int lock_rc = proc_set_tier(0, 25);
+
+    if(ipc_recv(mid_r, &mreq) == EIPC_OK){
+      struct topo_mid_report trep;
+      memset(&trep, 0, sizeof(trep));
+
+      trep.mid_tier = query_self_tier();
+      trep.mid_set_tier_rc = proc_set_tier(0, 25);
+      trep.mid_svc_tier_rc = proc_fork_cfg(0, PROC_TIER_SVC_MIN, 0, 0);
+      trep.mid_lower_rc = proc_fork_cfg(0, 15, 0, 0);
 
       dreq.tag = 0xBAD2;
-      int self_rc = ipc_call(mid_slots[1], &dreq, &drep);
-      int lat_rc = ipc_call(mid_slots[2], &dreq, &drep);
+      trep.self_rc = ipc_call(mid_self_w, &dreq, &drep);
+      trep.lat_rc = ipc_call(sib_w, &dreq, &drep);
+      trep.mid_up_cli_rc = ipc_call(up_w, &dreq, &drep);
 
-      dreq.tag = 0x2030;
-      dreq.data[0] = 7;
-      int down_rc = ipc_call(mid_slots[3], &dreq, &drep);
+      int leaf_ep = ipc_ep_create();
+      int leaf_w = (leaf_ep >= 0) ? ipc_cap_mint(leaf_ep, CAP_W, 0x2030) : -1;
+      if(leaf_ep >= 0 && leaf_w >= 0){
+        struct pm_cap_spec lspec;
+        memset(&lspec, 0, sizeof(lspec));
+        lspec.src_cap = leaf_ep;
+        lspec.rights = CAP_R;
+        lspec.badge = 0;
+        strcpy(lspec.name, "_leaf.r");
 
-      // Pack signed small return codes cleanly into 4x 64-bit reply words.
+        int lpid = proc_fork_cfg(0, 30, &lspec, 1);
+        if(lpid == 0){
+          ipc_close(sib_w);
+          ipc_close(leaf_w);
+          int leaf_r = ipc_cap_find("_leaf.r");
+          if(leaf_r < 0 || ipc_cap_set_name(leaf_r, 0) != EIPC_OK)
+            exit(2);
+
+          struct ipc_request_msg lreq, bad_req;
+          struct ipc_reply_msg bad_rep, lrep;
+          memset(&bad_req, 0, sizeof(bad_req));
+          memset(&bad_rep, 0, sizeof(bad_rep));
+          memset(&lrep, 0, sizeof(lrep));
+
+          if(ipc_recv(leaf_r, &lreq) == EIPC_OK){
+            struct topo_leaf_report lr;
+            memset(&lr, 0, sizeof(lr));
+            lr.leaf_tier = query_self_tier();
+            lr.leaf_set_tier_rc = proc_set_tier(0, 35);
+            lr.leaf_lower_rc = proc_fork_cfg(0, 20, 0, 0);
+
+            bad_req.tag = 0xBAD1;
+            lr.up_mid_rc = ipc_call(mid_self_w, &bad_req, &bad_rep);
+            lr.up_cli_rc = ipc_call(up_w, &bad_req, &bad_rep);
+            lr.up_notify_rc = ipc_notify(up_n, 0xA5ULL);
+
+            ipc_grant_write(lreq.rcvid, 0, 0, &lr, sizeof(lr));
+            lrep.status = 0;
+            lrep.data[0] = lreq.data[0] + 30;
+            ipc_reply(lreq.rcvid, &lrep);
+          }
+
+          ipc_close(leaf_r);
+          ipc_close(mid_self_w);
+          ipc_close(up_w);
+          ipc_close(up_n);
+          exit(0);
+        }
+
+        ipc_close(leaf_ep);
+        leaf_ep = -1;
+        trep.leaf_pid = lpid;
+
+        if(lpid > 0){
+          struct ipc_grant lg;
+          lg.va = (uint64)&trep.leaf;
+          lg.len = sizeof(trep.leaf);
+          lg.flags = IPC_GRANT_W;
+
+          memset(&dreq, 0, sizeof(dreq));
+          memset(&drep, 0, sizeof(drep));
+          dreq.tag = 0x2030;
+          dreq.data[0] = 7;
+          int drc = ipc_call_grant(leaf_w, &dreq, &drep, &lg, 1);
+          trep.down_rc = (drc == EIPC_OK && drep.status == 0 && drep.data[0] == 37)
+                         ? EIPC_OK : (drc != EIPC_OK ? drc : -1);
+          ipc_close(leaf_w);
+          leaf_w = -1;
+
+          int lst = -1;
+          int wpid = wait(&lst);
+          trep.leaf_wait_ok = (wpid == lpid && lst == 0) ? 1 : 0;
+        } else {
+          trep.down_rc = -1;
+        }
+      } else {
+        trep.leaf_pid = -1;
+        trep.down_rc = -1;
+      }
+      if(leaf_w >= 0)
+        ipc_close(leaf_w);
+      if(leaf_ep >= 0)
+        ipc_close(leaf_ep);
+
+      ipc_grant_write(mreq.rcvid, 0, 0, &trep, sizeof(trep));
       mrep.status = 0;
-      mrep.data[0] = ((uint64)(uint32)mid_tier) | (((uint64)(uint32)lock_rc) << 32);
-      mrep.data[1] = ((uint64)(uint32)self_rc)  | (((uint64)(uint32)lat_rc) << 32);
-      mrep.data[2] = ((uint64)(uint32)down_rc)  | (((uint64)(uint32)(int)(long)drep.data[0]) << 32);
-      mrep.data[3] = ((uint64)(uint32)(int)(long)drep.data[1]) |
-                     (((uint64)(uint32)(int)(long)drep.data[2]) << 32);
       ipc_reply(mreq.rcvid, &mrep);
     }
-    for(int i = 0; i < 4; i++)
+
+    for(int i = 0; i < 5; i++)
       ipc_close(mid_slots[i]);
     exit(0);
   }
 
   ipc_close(mid_ep);
   ipc_close(sib_ep);
-  ipc_close(leaf_ep);
   ipc_close(up_ep);
-  ipc_close(leaf_pin);
 
-  if(sib_pid < 0 || leaf_pid < 0 || mid_pid < 0){
+  if(sib_pid < 0 || mid_pid < 0){
     ipc_close(mid_cli);
     ipc_close(sib_pin);
     ipc_close(up_recv);
     if(sib_pid > 0){ kill(sib_pid); wait(0); }
-    if(leaf_pid > 0){ kill(leaf_pid); wait(0); }
     if(mid_pid > 0){ kill(mid_pid); wait(0); }
     printf("[ipcdemo] END case=topo ok=0 ticks=%d\n", uptime() - t0);
     return 1;
   }
+
+  struct topo_mid_report trep;
+  memset(&trep, 0, sizeof(trep));
+  struct ipc_grant cg;
+  cg.va = (uint64)&trep;
+  cg.len = sizeof(trep);
+  cg.flags = IPC_GRANT_W;
 
   struct ipc_request_msg creq, nmsg;
   struct ipc_reply_msg cresp;
@@ -466,56 +551,69 @@ demo_topo(void)
   memset(&cresp, 0, sizeof(cresp));
   memset(&nmsg, 0, sizeof(nmsg));
   creq.tag = 1;
-  int entry_rc = ipc_call(mid_cli, &creq, &cresp);
+  int entry_rc = ipc_call_grant(mid_cli, &creq, &cresp, &cg, 1);
   int nrecv_rc = ipc_recv(up_recv, &nmsg);
 
   ipc_close(mid_cli);
   ipc_close(sib_pin);
   ipc_close(up_recv);
 
-  // Wait for all tiered children BEFORE calling printf() (which invokes vfs_cap()).
-  int st[3] = { -1, -1, -1 };
-  for(int i = 0; i < 3; i++)
-    wait(&st[i]);
+  int st[2] = { -1, -1 };
+  wait(&st[0]);
+  wait(&st[1]);
 
-  int mid_tier = (int)(uint32)(cresp.data[0] & 0xffffffffUL);
-  int lock_rc  = (int)(uint32)(cresp.data[0] >> 32);
-  int self_rc  = (int)(uint32)(cresp.data[1] & 0xffffffffUL);
-  int lat_rc   = (int)(uint32)(cresp.data[1] >> 32);
-  int down_rc  = (int)(uint32)(cresp.data[2] & 0xffffffffUL);
-  int up_mid_rc = (int)(uint32)(cresp.data[2] >> 32);
-  int up_cli_rc = (int)(uint32)(cresp.data[3] & 0xffffffffUL);
-  int up_not_rc = (int)(uint32)(cresp.data[3] >> 32);
+  printf("[ipcdemo] ACTOR case=topo role=client pid=%d tier=%d\n", getpid(), cli_tier);
+  printf("[ipcdemo] ACTOR case=topo role=mid pid=%d tier=%d\n", mid_pid, trep.mid_tier);
+  printf("[ipcdemo] ACTOR case=topo role=sib pid=%d tier=%d\n", sib_pid, sib_tier);
+  printf("[ipcdemo] ACTOR case=topo role=leaf pid=%d tier=%d\n", trep.leaf_pid, trep.leaf.leaf_tier);
 
-  printf("[ipcdemo] ACTOR case=topo role=client pid=%d tier=0\n", getpid());
-  printf("[ipcdemo] ACTOR case=topo role=mid pid=%d tier=20\n", mid_pid);
-  printf("[ipcdemo] ACTOR case=topo role=sib pid=%d tier=20\n", sib_pid);
-  printf("[ipcdemo] ACTOR case=topo role=leaf pid=%d tier=30\n", leaf_pid);
+  int ok1 = (cli_tier == PROC_TIER_FREE &&
+             svc_tier_rc == -1 &&
+             entry_rc == EIPC_OK &&
+             trep.mid_svc_tier_rc == -1);
+  int ok2 = (cli_set_tier_rc == -1 &&
+             entry_rc == EIPC_OK &&
+             trep.mid_tier == 20 &&
+             sib_tier == 20 &&
+             trep.leaf.leaf_tier == 30 &&
+             trep.mid_set_tier_rc == -1 &&
+             trep.leaf.leaf_set_tier_rc == -1);
+  int ok_mono = (entry_rc == EIPC_OK &&
+                 trep.mid_lower_rc == -1 &&
+                 trep.leaf.leaf_lower_rc == -1 &&
+                 trep.leaf_pid > 0 &&
+                 trep.leaf_wait_ok == 1);
+  int ok3 = (entry_rc == EIPC_OK && cresp.status == 0 && trep.down_rc == EIPC_OK);
+  int ok4 = (entry_rc == EIPC_OK &&
+             trep.leaf.up_mid_rc == EIPC_TOPO &&
+             trep.leaf.up_cli_rc == EIPC_TOPO &&
+             trep.mid_up_cli_rc == EIPC_TOPO);
+  int ok5 = (entry_rc == EIPC_OK &&
+             trep.lat_rc == EIPC_TOPO &&
+             trep.self_rc == EIPC_TOPO);
+  int ok6 = (entry_rc == EIPC_OK &&
+             trep.leaf.up_notify_rc == EIPC_OK &&
+             nrecv_rc == EIPC_OK &&
+             nmsg.tag == IPC_TAG_NOTIFY &&
+             nmsg.notify == 0xA5ULL);
 
-  int ok1 = (svc_tier_rc == -1);
-  int ok2 = (entry_rc == EIPC_OK && mid_tier == 20 && lock_rc == -1);
-  int ok3 = (entry_rc == EIPC_OK && down_rc == EIPC_OK);
-  int ok4 = (entry_rc == EIPC_OK && up_mid_rc == EIPC_TOPO && up_cli_rc == EIPC_TOPO);
-  int ok5 = (entry_rc == EIPC_OK && lat_rc == EIPC_TOPO && self_rc == EIPC_TOPO);
-  int ok6 = (entry_rc == EIPC_OK && up_not_rc == EIPC_OK &&
-             nrecv_rc == EIPC_OK && nmsg.tag == IPC_TAG_NOTIFY &&
-             nmsg.notify == 0xA5UL);
-
-  emit_check("topo", "svc_tier_deny", "proc_set_tier(0,110)", svc_tier_rc, -1, ok1,
+  emit_check("topo", "svc_tier_deny", "proc_fork_cfg(0,100,0,0)", svc_tier_rc, -1, ok1,
              "svc_tier_100..255_init_only");
-  printf("[ipcdemo] CHECK case=topo id=tier_write_once op=proc_set_tier(20->25) rc=%d expect=-1 ok=%d detail=locked_tier=%d\n",
-         lock_rc, ok2 ? 1 : 0, mid_tier);
-  emit_check("topo", "down_call", "ipc_call(Mid:20->Leaf:30)", down_rc, EIPC_OK, ok3,
+  printf("[ipcdemo] CHECK case=topo id=tier_write_once op=proc_set_tier(0,25) rc=%d expect=-1 ok=%d detail=syscall_mask_denied,tiers=%d/%d/%d\n",
+         trep.mid_set_tier_rc, ok2 ? 1 : 0, cli_tier, trep.mid_tier, trep.leaf.leaf_tier);
+  printf("[ipcdemo] CHECK case=topo id=tier_monotonic_deny op=proc_fork_cfg(20->15,30->20) rc=%d expect=-1 ok=%d detail=mid_15=%d,leaf_20=%d,elev_20->30=ok\n",
+         trep.mid_lower_rc, ok_mono ? 1 : 0, trep.mid_lower_rc, trep.leaf.leaf_lower_rc);
+  emit_check("topo", "down_call", "ipc_call(Mid:20->Leaf:30)", trep.down_rc, EIPC_OK, ok3,
              "EIPC_OK,strict_DAG_descent");
-  printf("[ipcdemo] CHECK case=topo id=up_call_topo op=ipc_call(Leaf:30->Mid:20) rc=%d expect=%d ok=%d detail=EIPC_TOPO,to_cli=%d\n",
-         up_mid_rc, EIPC_TOPO, ok4 ? 1 : 0, up_cli_rc);
+  printf("[ipcdemo] CHECK case=topo id=up_call_topo op=ipc_call(Leaf:30->Mid:20) rc=%d expect=%d ok=%d detail=EIPC_TOPO,to_cli=%d,mid_to_cli=%d\n",
+         trep.leaf.up_mid_rc, EIPC_TOPO, ok4 ? 1 : 0, trep.leaf.up_cli_rc, trep.mid_up_cli_rc);
   printf("[ipcdemo] CHECK case=topo id=lateral_self_topo op=ipc_call(20->20) rc=%d expect=%d ok=%d detail=lateral=%d,self=%d\n",
-         lat_rc, EIPC_TOPO, ok5 ? 1 : 0, lat_rc, self_rc);
+         trep.lat_rc, EIPC_TOPO, ok5 ? 1 : 0, trep.lat_rc, trep.self_rc);
   printf("[ipcdemo] CHECK case=topo id=up_notify_cap_n op=ipc_notify(Leaf:30->Cli:0) rc=%d expect=%d ok=%d detail=bits=0x%lx\n",
-         up_not_rc, EIPC_OK, ok6 ? 1 : 0, nmsg.notify);
+         trep.leaf.up_notify_rc, EIPC_OK, ok6 ? 1 : 0, nmsg.notify);
 
-  int all_ok = ok1 && ok2 && ok3 && ok4 && ok5 && ok6 &&
-               st[0] == 0 && st[1] == 0 && st[2] == 0;
+  int all_ok = ok1 && ok2 && ok_mono && ok3 && ok4 && ok5 && ok6 &&
+               st[0] == 0 && st[1] == 0;
   printf("[ipcdemo] END case=topo ok=%d ticks=%d\n", all_ok ? 1 : 0, uptime() - t0);
   return all_ok ? 0 : 1;
 }
@@ -552,7 +650,7 @@ demo_grant(void)
 
   struct cap_grant_spec spec = { ep, CAP_R, 0 };
   int srv_recv = -1;
-  int srv_pid = fork_with_caps_tiered(&spec, 1, &srv_recv, PROC_TIER_FREE, 1);
+  int srv_pid = fork_with_caps_tiered(&spec, 1, &srv_recv, PROC_TIER_FREE);
   if(srv_pid == 0){
     close(rp[0]);
     struct grant_srv_report r;
@@ -669,7 +767,8 @@ demo_grant(void)
 }
 
 // =========================================================================
-// Case 4: AsyncCall pipelining vs sync serial + 1:1 crash EIPC_DEAD
+// Case 4: AsyncCall pipelining (IPC_TAG_ASYNC + ipc_areap) vs sync serial
+//         + 1:1 crash EIPC_DEAD completion
 // =========================================================================
 static int
 demo_async(void)
@@ -692,7 +791,7 @@ demo_async(void)
 
   struct cap_grant_spec spec = { srv_ep, CAP_R, 0 };
   int srv_recv = -1;
-  int srv_pid = fork_with_caps_tiered(&spec, 1, &srv_recv, PROC_TIER_FREE, 0);
+  int srv_pid = fork_with_caps_tiered(&spec, 1, &srv_recv, PROC_TIER_FREE);
   if(srv_pid == 0){
     struct ipc_request_msg req;
     struct ipc_reply_msg rep;
@@ -771,7 +870,7 @@ demo_async(void)
   printf("[ipcdemo] PHASE case=async name=sync_end ticks=%d count=%d\n",
          sync_ticks, DEMO_ASYNC_N);
 
-  // --- Phase 2: Pipelined AsyncCall (ipc_acall + ipc_areap) ---
+  // --- Phase 2: Pipelined AsyncCall (ipc_acall + IPC_TAG_ASYNC + ipc_areap) ---
   printf("[ipcdemo] PHASE case=async name=async_start\n");
   int ta0 = uptime();
   int submit_ok = 1;
@@ -785,7 +884,7 @@ demo_async(void)
     g.va = (uint64)async_out_buf[i];
     g.len = sizeof(async_out_buf[i]);
     g.flags = IPC_GRANT_W;
-    if(ipc_acall(srv_w, rep_r, 0x1000UL + (uint64)i, &req, &g, 1) != EIPC_OK)
+    if(ipc_acall(srv_w, rep_r, 0x1000ULL + (uint64)i, &req, &g, 1) != EIPC_OK)
       submit_ok = 0;
   }
 
@@ -797,8 +896,8 @@ demo_async(void)
   while(reaped < DEMO_ASYNC_N && submit_ok){
     struct ipc_request_msg ev;
     if(ipc_recv(rep_r, &ev) != EIPC_OK ||
-       ev.tag != IPC_TAG_NOTIFY ||
-       (ev.notify & IPC_NOTIFY_ASYNC) == 0){
+       ev.tag != IPC_TAG_ASYNC ||
+       ev.notify != 0){
       async_data_ok = 0;
       break;
     }
@@ -809,7 +908,7 @@ demo_async(void)
       break;
     }
     for(int k = 0; k < n && reaped < DEMO_ASYNC_N; k++){
-      int idx = (int)(done[k].cookie - 0x1000UL);
+      int idx = (int)(done[k].cookie - 0x1000ULL);
       if(idx < 0 || idx >= DEMO_ASYNC_N || seen[idx] ||
          done[k].ipc_ret != EIPC_OK ||
          done[k].reply.data[0] != (uint64)(idx * 10 + 7) ||
@@ -842,7 +941,7 @@ demo_async(void)
     struct ipc_request_msg req;
     memset(&req, 0, sizeof(req));
     req.tag = 3;
-    if(ipc_acall(srv_w, rep_r, 0x2000UL + (uint64)i, &req, 0, 0) != EIPC_OK)
+    if(ipc_acall(srv_w, rep_r, 0x2000ULL + (uint64)i, &req, 0, 0) != EIPC_OK)
       crash_submit_ok = 0;
   }
 
@@ -851,7 +950,9 @@ demo_async(void)
   int last_dead_rc = 0;
   while(creaped < DEMO_CRASH_N && crash_submit_ok){
     struct ipc_request_msg ev;
-    if(ipc_recv(rep_r, &ev) != EIPC_OK || ev.tag != IPC_TAG_NOTIFY)
+    if(ipc_recv(rep_r, &ev) != EIPC_OK ||
+       ev.tag != IPC_TAG_ASYNC ||
+       ev.notify != 0)
       break;
     struct ipc_async_done done[DEMO_CRASH_N];
     int n = ipc_areap(rep_r, done, DEMO_CRASH_N);
@@ -906,7 +1007,7 @@ demo_bench(void)
   int cli_cap = ipc_cap_mint(bench_ep, CAP_W, 1);
   struct cap_grant_spec bspec = { bench_ep, CAP_R, 0 };
   int srv_recv = -1;
-  int ipc_srv_pid = fork_with_caps_tiered(&bspec, 1, &srv_recv, PROC_TIER_FREE, 0);
+  int ipc_srv_pid = fork_with_caps_tiered(&bspec, 1, &srv_recv, PROC_TIER_FREE);
   if(ipc_srv_pid == 0){
     struct ipc_request_msg req;
     struct ipc_reply_msg rep;

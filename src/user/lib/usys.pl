@@ -9,7 +9,7 @@ print "#include \"kernel/include/syscall.h\"\n";
 sub entry {
     my $prefix = "sys_";
     my $name = shift;
-    if ($name eq "sbrk") {
+    if ($name eq "sbrk" || $name eq "ipc_recv" || $name eq "ipc_reply_recv") {
 	print ".global $prefix$name\n";
 	print "$prefix$name:\n";
     } else {
@@ -27,15 +27,11 @@ sub entry {
     print "#endif\n";
 }
 
-entry("fork");
 entry("exit");
-entry("wait");
-entry("kill");
-entry("execve");
 entry("getpid");
 entry("sbrk");
-entry("pause");
 entry("uptime");
+entry("timer_ctl");
 entry("ipc_ep_create");
 entry("ipc_cap_mint");
 entry("ipc_close");
@@ -52,25 +48,27 @@ entry("irq_unbind");
 entry("irq_enable");
 entry("irq_disable");
 entry("irq_ack");
-entry("dvmmap");
-entry("dvmunmap");
+entry("dev_map");
+entry("dev_unmap");
 entry("devinfo");
-entry("procdump");
-entry("fork_svc");
-entry("irq_grant");
-entry("dev_grant");
-entry("proc_hook_register");
-entry("proc_hook_unregister");
+entry("dev_ctl");
+entry("fork_frozen");
+entry("pm_bind");
 entry("pmem_alloc");
 entry("pmem_free");
-entry("exec_bind");
-entry("findpid");
-entry("ipc_grant_cap");
-entry("ipc_call_caps");
+entry("proc_reap");
+entry("proc_kill");
+entry("proc_resume");
+entry("proc_abort");
+entry("ipc_cap_grant");
 entry("ipc_cap_set_name");
 entry("ipc_cap_get_name");
 entry("ipc_cap_find");
 entry("ipc_acall");
 entry("ipc_areap");
 entry("proc_set_tier");
-entry("proc_get_tier");
+entry("proc_set_priv");
+entry("proc_create");
+entry("proc_vm_reset");
+entry("proc_vm_alloc");
+entry("proc_vm_write");

@@ -8,16 +8,63 @@
 
 _Static_assert(PIPESIZE > 0 && (PIPESIZE & (PIPESIZE - 1)) == 0,
                "PIPESIZE must be a power of two");
+_Static_assert(PIPESIZE == UPAGE_SIZE,
+               "PIPESIZE must match 4 KiB UPAGE_SIZE");
+_Static_assert(sizeof(struct vfs_file) <= 64,
+               "64 vfs_file objects must fit in one 4 KiB upool chunk");
+_Static_assert(sizeof(struct vfs_pipe) <= 64,
+               "64 vfs_pipe descriptors must fit in one 4 KiB upool chunk");
+_Static_assert(NFILE_MAX <= 32767,
+               "NFILE_MAX must fit in signed short ofile[]");
+_Static_assert(NPIPE_MAX <= 32767,
+               "NPIPE_MAX must fit in signed short pipe_id");
+
+#define VFILE_MAX_CHUNKS UPOOL_MAX_CHUNKS(NFILE_MAX, NFILE_STATIC, sizeof(struct vfs_file))
+#define PIPE_MAX_CHUNKS  UPOOL_MAX_CHUNKS(NPIPE_MAX, NPIPE_STATIC, sizeof(struct vfs_pipe))
 
 struct vfs_proc  procs[NPROC];
-struct vfs_file  vfiles[NFILE];
-struct vfs_pipe  pipes[NPIPE];
+struct upool     vfile_pool;
+struct upool     pipe_pool;
 struct io_waiter waiters[NPROC];
+
+static struct vfs_file vfiles_static[NFILE_STATIC];
+static void           *vfile_chunks[VFILE_MAX_CHUNKS];
+static uint64          vfile_used_mask[VFILE_MAX_CHUNKS];
+
+static struct vfs_pipe pipes_static[NPIPE_STATIC];
+static char            pipe_static_bufs[NPIPE_STATIC][PIPESIZE];
+static void           *pipe_chunks[PIPE_MAX_CHUNKS];
+static uint64          pipe_used_mask[PIPE_MAX_CHUNKS];
+static int             vfs_pools_ready;
 
 static uint64 wait_seq_gen;
 
+static void
+vfile_init_slot(void *obj, int id)
+{
+  (void)id;
+  struct vfs_file *vf = (struct vfs_file *)obj;
+  vf->pipe_id = -1;
+}
+
 void
-vfs_reply_status(uint64 rcvid, int status, uint64 d0)
+vfs_pools_init(void)
+{
+  if(vfs_pools_ready)
+    return;
+  upool_init(&vfile_pool, sizeof(struct vfs_file),
+             vfiles_static, NFILE_STATIC, NFILE_MAX,
+             vfile_chunks, vfile_used_mask, VFILE_MAX_CHUNKS,
+             vfile_init_slot);
+  upool_init(&pipe_pool, sizeof(struct vfs_pipe),
+             pipes_static, NPIPE_STATIC, NPIPE_MAX,
+             pipe_chunks, pipe_used_mask, PIPE_MAX_CHUNKS,
+             0);
+  vfs_pools_ready = 1;
+}
+
+void
+vfs_reply_status2(uint64 rcvid, int status, uint64 d0, uint64 d1)
 {
   if(rcvid == 0)
     return;
@@ -25,7 +72,14 @@ vfs_reply_status(uint64 rcvid, int status, uint64 d0)
   memset(&rep, 0, sizeof(rep));
   rep.status = status;
   rep.data[0] = d0;
+  rep.data[1] = d1;
   ipc_loop_reply(&vfs_srv_loop, rcvid, &rep);
+}
+
+void
+vfs_reply_status(uint64 rcvid, int status, uint64 d0)
+{
+  vfs_reply_status2(rcvid, status, d0, 0);
 }
 
 // ---- Process / FD / Pipe / Waiter management ----
@@ -48,7 +102,7 @@ find_or_alloc_proc(int pid)
   struct vfs_proc *vp = find_proc(pid);
   if(vp != 0){
     if(vp->cwd == 0)
-      vp->cwd = vfs_root_dentry();
+      vp->cwd = vfs_proc_root_dentry();
     return vp;
   }
   if(pid <= 0)
@@ -59,7 +113,7 @@ find_or_alloc_proc(int pid)
       procs[i].pid = pid;
       for(int fd = 0; fd < NOFILE; fd++)
         procs[i].ofile[fd] = -1;
-      procs[i].cwd = vfs_root_dentry();
+      procs[i].cwd = vfs_proc_root_dentry();
       return &procs[i];
     }
   }
@@ -78,35 +132,73 @@ alloc_fd(struct vfs_proc *vp, int vf_idx)
   return -1;
 }
 
+struct vfs_file *
+vfile_get(int vf_idx)
+{
+  return (struct vfs_file *)upool_get(&vfile_pool, vf_idx);
+}
+
 int
 alloc_vfile(void)
 {
-  for(int i = 0; i < NFILE; i++){
-    if(vfiles[i].refcnt == 0 && vfiles[i].type == VF_NONE){
-      memset(&vfiles[i], 0, sizeof(vfiles[i]));
-      vfiles[i].refcnt = 1;
-      vfiles[i].pipe_id = -1;
-      vfiles[i].vp = 0;
-      return i;
-    }
-  }
-  return -1;
+  vfs_pools_init();
+  int id = -1;
+  struct vfs_file *vf = (struct vfs_file *)upool_alloc(&vfile_pool, &id);
+  if(vf == 0)
+    return -1;
+  vf->type = VF_NONE;
+  vf->refcnt = 1;
+  vf->pipe_id = -1;
+  vf->vp = 0;
+  return id;
+}
+
+struct vfs_pipe *
+pipe_get(int pipe_id)
+{
+  return (struct vfs_pipe *)upool_get(&pipe_pool, pipe_id);
 }
 
 int
 alloc_pipe_slot(void)
 {
-  for(int i = 0; i < NPIPE; i++){
-    if(!pipes[i].used){
-      pipes[i].used = 1;
-      pipes[i].readopen = 1;
-      pipes[i].writeopen = 1;
-      pipes[i].nread = 0;
-      pipes[i].nwrite = 0;
-      return i;
+  vfs_pools_init();
+  int id = -1;
+  struct vfs_pipe *pi = (struct vfs_pipe *)upool_alloc(&pipe_pool, &id);
+  if(pi == 0)
+    return -1;
+
+  if(id < NPIPE_STATIC){
+    pi->data = pipe_static_bufs[id];
+  } else {
+    char *buf = (char *)upage_alloc();
+    if(buf == 0){
+      upool_free(&pipe_pool, id);
+      return -1;
     }
+    pi->data = buf;
   }
-  return -1;
+
+  pi->used = 1;
+  pi->readopen = 1;
+  pi->writeopen = 1;
+  pi->nread = 0;
+  pi->nwrite = 0;
+  return id;
+}
+
+void
+pipe_free_slot(int pipe_id)
+{
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0)
+    return;
+  char *dyn_buf = (pipe_id >= NPIPE_STATIC) ? pi->data : 0;
+  pi->data = 0;
+  pi->used = 0;
+  upool_free(&pipe_pool, pipe_id);
+  if(dyn_buf != 0)
+    upage_free(dyn_buf);
 }
 
 int
@@ -157,10 +249,10 @@ oldest_waiter(enum wait_kind kind, int pipe_id)
 static void
 pipe_close_end(int pipe_id, int writable)
 {
-  if(pipe_id < 0 || pipe_id >= NPIPE || !pipes[pipe_id].used)
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0 || !pi->used)
     return;
 
-  struct vfs_pipe *pi = &pipes[pipe_id];
   if(writable)
     pi->writeopen = 0;
   else
@@ -168,34 +260,30 @@ pipe_close_end(int pipe_id, int writable)
 
   pump_pipe(pipe_id);
 
-  if(!pi->readopen && !pi->writeopen){
-    pi->used = 0;
-    pi->nread = 0;
-    pi->nwrite = 0;
-  }
+  if(!pi->readopen && !pi->writeopen)
+    pipe_free_slot(pipe_id);
 }
 
 void
 vfile_close(int vf_idx)
 {
-  if(vf_idx < 0 || vf_idx >= NFILE)
-    return;
-  struct vfs_file *vf = &vfiles[vf_idx];
-  if(vf->refcnt <= 0)
+  struct vfs_file *vf = vfile_get(vf_idx);
+  if(vf == 0 || vf->refcnt <= 0)
     return;
   if(--vf->refcnt > 0)
     return;
 
   struct vfs_file copy = *vf;
-  memset(vf, 0, sizeof(*vf));
-  vf->pipe_id = -1;
-  vf->vp = 0;
+  upool_free(&vfile_pool, vf_idx);
 
   if(copy.type == VF_PIPE){
     pipe_close_end(copy.pipe_id, copy.writable);
   } else if(copy.type == VF_INODE){
-    if(copy.vp != 0)
+    if(copy.vp != 0){
+      if(copy.vp->type == T_FILE && copy.writable && copy.vp->write_vfiles > 0)
+        copy.vp->write_vfiles--;
       vput(copy.vp);
+    }
   }
 }
 
@@ -302,9 +390,9 @@ pipe_step_write(struct vfs_pipe *pi, uint64 rcvid, uint32 n, uint32 *io_off)
 void
 pump_pipe(int pipe_id)
 {
-  if(pipe_id < 0 || pipe_id >= NPIPE || !pipes[pipe_id].used)
+  struct vfs_pipe *pi = pipe_get(pipe_id);
+  if(pi == 0 || !pi->used)
     return;
-  struct vfs_pipe *pi = &pipes[pipe_id];
 
   for(;;){
     int progressed = 0;
@@ -340,6 +428,80 @@ pump_pipe(int pipe_id)
   }
 }
 
+#define CONSOLE_RX_BUFSZ 512U
+#define CONSOLE_TX_BUFSZ 1024U
+
+static char   console_rx_buf[CONSOLE_RX_BUFSZ];
+static uint32 console_rx_off;
+static uint32 console_rx_len;
+static int    console_rx_ready;
+static int    console_rx_inflight;
+static uint64 console_rx_cookie;
+
+static char   console_tx_buf[CONSOLE_TX_BUFSZ];
+static int    console_tx_inflight;
+static uint64 console_tx_cookie;
+static uint64 console_tx_rcvid;
+static uint32 console_tx_chunk;
+
+static uint64 console_cookie_seq;
+
+static uint64
+alloc_console_cookie(uint64 tag)
+{
+  uint64 seq = ++console_cookie_seq;
+  if(seq == 0)
+    seq = ++console_cookie_seq;
+  return (seq << 8) | (tag & 0xffULL);
+}
+
+static void
+fail_console_read_waiters(void)
+{
+  for(;;){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
+    if(w == 0)
+      break;
+    uint64 rcvid = w->rcvid;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, -1, 0);
+  }
+}
+
+static void
+fail_console_write_waiters(void)
+{
+  for(;;){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_WRITE, -1);
+    if(w == 0)
+      break;
+    uint64 rcvid = w->rcvid;
+    uint32 off = w->off;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+  }
+}
+
+void
+vfs_notify_console_down(void)
+{
+  console_rx_ready = 0;
+  console_rx_off = 0;
+  console_rx_len = 0;
+  fail_console_read_waiters();
+  fail_console_write_waiters();
+}
+
+void
+vfs_notify_console_restart(void)
+{
+  pump_console_waiters();
+  pump_console_write_waiters();
+}
+
+// Serve a console read directly out of console_rx_buf when a committed line
+// (1..512 bytes) or 0-byte Ctrl-D EOF is already buffered. Probes caller
+// liveness first so a killed waiter never drops typed characters or an EOF.
 int
 console_step_read(uint64 rcvid, uint32 len)
 {
@@ -347,9 +509,10 @@ console_step_read(uint64 rcvid, uint32 len)
     vfs_reply_status(rcvid, 0, 0);
     return 1;
   }
+  if(!console_rx_ready)
+    return 0;
 
-  // Probe caller liveness before polling consoled so a killed waiter never drops input.
-  int probe = ipc_grant_write(rcvid, 0, 0, vfs_stage, 0);
+  int probe = ipc_grant_write(rcvid, 0, 0, console_rx_buf, 0);
   if(probe == EIPC_DEAD)
     return 1;
   if(probe != EIPC_OK){
@@ -357,153 +520,248 @@ console_step_read(uint64 rcvid, uint32 len)
     return 1;
   }
 
-  uint32 ask = len < STAGE_SZ ? len : STAGE_SZ;
-  struct ipc_request_msg creq;
-  struct ipc_reply_msg cresp;
-  struct ipc_grant cgrant;
-
-  memset(&creq, 0, sizeof(creq));
-  memset(&cresp, 0, sizeof(cresp));
-  creq.tag = CONSOLE_OP_READ_POLL;
-  creq.data[0] = 1; // peek first; consume only after caller copy succeeds
-  cgrant.va = (uint64)vfs_stage;
-  cgrant.len = ask;
-  cgrant.flags = IPC_GRANT_W;
-
-  if(ipc_call_grant(vfs_console_cap, &creq, &cresp, &cgrant, 1) != EIPC_OK){
-    vfs_reply_status(rcvid, -1, 0);
+  if(console_rx_len == 0){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    vfs_reply_status(rcvid, 0, 0);
     return 1;
   }
-  if(cresp.status == CONSOLE_AGAIN)
-    return 0;
-  if(cresp.status < 0 || (uint32)cresp.status > ask){
+
+  uint32 avail = console_rx_len - console_rx_off;
+  uint32 take = (len < avail) ? len : avail;
+  int rc = ipc_grant_write(rcvid, 0, 0, console_rx_buf + console_rx_off, take);
+  if(rc == EIPC_DEAD)
+    return 1;
+  if(rc != EIPC_OK){
     vfs_reply_status(rcvid, -1, 0);
     return 1;
   }
 
-  uint32 got = (uint32)cresp.status;
-  uint64 raw_consumed = cresp.data[0];
-  if(got > 0){
-    int rc = ipc_grant_write(rcvid, 0, 0, vfs_stage, got);
-    if(rc == EIPC_DEAD)
-      return 1;
-    if(rc != EIPC_OK){
-      vfs_reply_status(rcvid, -1, 0);
-      return 1;
-    }
+  console_rx_off += take;
+  if(console_rx_off >= console_rx_len){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    console_rx_len = 0;
   }
-
-  if(raw_consumed > 0){
-    struct ipc_request_msg ack_req;
-    struct ipc_reply_msg ack_rep;
-    memset(&ack_req, 0, sizeof(ack_req));
-    memset(&ack_rep, 0, sizeof(ack_rep));
-    ack_req.tag = CONSOLE_OP_READ_CONSUME;
-    ack_req.data[0] = raw_consumed;
-    (void)ipc_call(vfs_console_cap, &ack_req, &ack_rep);
-  }
-
-  vfs_reply_status(rcvid, (int)got, 0);
+  vfs_reply_status(rcvid, (int)take, 0);
   return 1;
 }
 
 void
 pump_console_waiters(void)
 {
+  while(console_rx_ready){
+    struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
+    if(w == 0)
+      return;
+    struct io_waiter cur = *w;
+    memset(w, 0, sizeof(*w));
+    (void)console_step_read(cur.rcvid, cur.len);
+  }
+
   for(;;){
     struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
     if(w == 0)
-      break;
-    if(console_step_read(w->rcvid, w->len)){
+      return;
+    int probe = ipc_grant_write(w->rcvid, 0, 0, console_rx_buf, 0);
+    if(probe == EIPC_DEAD){
       memset(w, 0, sizeof(*w));
-    } else {
-      break;
+      continue;
     }
+    if(probe != EIPC_OK){
+      uint64 rcvid = w->rcvid;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, -1, 0);
+      continue;
+    }
+    break;
+  }
+
+  if(console_rx_inflight)
+    return;
+  if(vfs_console_cap < 0){
+    vfs_notify_console_down();
+    return;
+  }
+
+  uint64 cookie = alloc_console_cookie(VFS_ASYNC_COOKIE_CONSOLE_RX);
+  struct ipc_request_msg creq;
+  struct ipc_grant cgrant;
+  memset(&creq, 0, sizeof(creq));
+  creq.tag = CONSOLE_OP_READ;
+  cgrant.va = (uint64)console_rx_buf;
+  cgrant.len = CONSOLE_RX_BUFSZ;
+  cgrant.flags = IPC_GRANT_W;
+
+  int rc = ipc_acall(vfs_console_cap, vfs_recv_cap, cookie, &creq, &cgrant, 1);
+  if(rc == EIPC_OK){
+    console_rx_inflight = 1;
+    console_rx_cookie = cookie;
+  } else if(rc == EIPC_DEAD){
+    vfs_notify_console_down();
+  } else {
+    fail_console_read_waiters();
   }
 }
 
-#define CONSOLE_WRITE_CHUNK 1024U
-
-int
-console_step_write(uint64 rcvid, uint32 len, uint32 *io_off)
+void
+vfs_console_on_rx_done(const struct ipc_async_done *done)
 {
-  if(len == 0){
-    vfs_reply_status(rcvid, 0, 0);
-    return 1;
+  if(!console_rx_inflight || done == 0 || done->cookie != console_rx_cookie)
+    return;
+
+  console_rx_inflight = 0;
+  console_rx_cookie = 0;
+
+  if(done->ipc_ret == EIPC_DEAD){
+    vfs_notify_console_down();
+    return;
+  }
+  if(done->ipc_ret != EIPC_OK ||
+     done->reply.status < 0 ||
+     (uint32)done->reply.status > CONSOLE_RX_BUFSZ){
+    console_rx_ready = 0;
+    console_rx_off = 0;
+    console_rx_len = 0;
+    fail_console_read_waiters();
+    return;
   }
 
-  uint32 off = *io_off;
-  while(off < len){
-    uint32 chunk = len - off;
-    if(chunk > CONSOLE_WRITE_CHUNK)
-      chunk = CONSOLE_WRITE_CHUNK;
+  console_rx_off = 0;
+  console_rx_len = (uint32)done->reply.status;
+  console_rx_ready = 1;
+  pump_console_waiters();
+}
 
-    int rc = ipc_grant_read(rcvid, 0, vfs_stage, off, chunk);
-    if(rc == EIPC_DEAD){
-      *io_off = off;
-      return 1;
-    }
-    if(rc != EIPC_OK){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-
-    struct ipc_request_msg creq;
-    struct ipc_reply_msg cresp;
-    struct ipc_grant cgrant;
-    memset(&creq, 0, sizeof(creq));
-    memset(&cresp, 0, sizeof(cresp));
-    creq.tag = CONSOLE_OP_WRITE;
-    cgrant.va = (uint64)vfs_stage;
-    cgrant.len = chunk;
-    cgrant.flags = IPC_GRANT_R;
-
-    if(ipc_call_grant(vfs_console_cap, &creq, &cresp, &cgrant, 1) != EIPC_OK){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-    if(cresp.status == CONSOLE_AGAIN){
-      *io_off = off;
-      return 0;
-    }
-    if(cresp.status <= 0 || (uint32)cresp.status > chunk){
-      *io_off = off;
-      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
-      return 1;
-    }
-    off += (uint32)cresp.status;
+static struct io_waiter *
+find_console_write_waiter(uint64 rcvid)
+{
+  if(rcvid == 0)
+    return 0;
+  for(int i = 0; i < NPROC; i++){
+    if(waiters[i].kind == WAIT_CONSOLE_WRITE && waiters[i].rcvid == rcvid)
+      return &waiters[i];
   }
-
-  *io_off = off;
-  vfs_reply_status(rcvid, (int)len, 0);
-  return 1;
+  return 0;
 }
 
 void
 pump_console_write_waiters(void)
 {
+  if(console_tx_inflight)
+    return;
+
   for(;;){
     struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_WRITE, -1);
     if(w == 0)
-      break;
-    uint32 off = w->off;
-    if(console_step_write(w->rcvid, w->len, &off)){
+      return;
+
+    if(w->off >= w->len){
+      uint64 rcvid = w->rcvid;
+      uint32 total = w->len;
       memset(w, 0, sizeof(*w));
-    } else {
-      w->off = off;
-      break;
+      vfs_reply_status(rcvid, (int)total, 0);
+      continue;
     }
+
+    uint32 chunk = w->len - w->off;
+    if(chunk > CONSOLE_TX_BUFSZ)
+      chunk = CONSOLE_TX_BUFSZ;
+
+    int grc = ipc_grant_read(w->rcvid, 0, console_tx_buf, w->off, chunk);
+    if(grc == EIPC_DEAD){
+      memset(w, 0, sizeof(*w));
+      continue;
+    }
+    if(grc != EIPC_OK){
+      uint64 rcvid = w->rcvid;
+      uint32 off = w->off;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+      continue;
+    }
+
+    if(vfs_console_cap < 0){
+      vfs_notify_console_down();
+      return;
+    }
+
+    uint64 cookie = alloc_console_cookie(VFS_ASYNC_COOKIE_CONSOLE_TX);
+    struct ipc_request_msg creq;
+    struct ipc_grant cgrant;
+    memset(&creq, 0, sizeof(creq));
+    creq.tag = CONSOLE_OP_WRITE;
+    cgrant.va = (uint64)console_tx_buf;
+    cgrant.len = chunk;
+    cgrant.flags = IPC_GRANT_R;
+
+    int arc = ipc_acall(vfs_console_cap, vfs_recv_cap, cookie, &creq, &cgrant, 1);
+    if(arc == EIPC_OK){
+      console_tx_inflight = 1;
+      console_tx_cookie = cookie;
+      console_tx_rcvid = w->rcvid;
+      console_tx_chunk = chunk;
+      return;
+    }
+    if(arc == EIPC_DEAD){
+      vfs_notify_console_down();
+      return;
+    }
+
+    uint64 rcvid = w->rcvid;
+    uint32 off = w->off;
+    memset(w, 0, sizeof(*w));
+    vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
   }
 }
 
-// ---- Process lifecycle hooks (sender_pid == 0 strictly enforced) ----
+void
+vfs_console_on_tx_done(const struct ipc_async_done *done)
+{
+  if(!console_tx_inflight || done == 0 || done->cookie != console_tx_cookie)
+    return;
+
+  uint64 target_rcvid = console_tx_rcvid;
+  uint32 req_chunk = console_tx_chunk;
+  console_tx_inflight = 0;
+  console_tx_cookie = 0;
+  console_tx_rcvid = 0;
+  console_tx_chunk = 0;
+
+  if(done->ipc_ret == EIPC_DEAD){
+    vfs_notify_console_down();
+    return;
+  }
+
+  struct io_waiter *w = find_console_write_waiter(target_rcvid);
+  if(w != 0){
+    if(done->ipc_ret != EIPC_OK ||
+       done->reply.status <= 0 ||
+       (uint32)done->reply.status > req_chunk){
+      uint64 rcvid = w->rcvid;
+      uint32 off = w->off;
+      memset(w, 0, sizeof(*w));
+      vfs_reply_status(rcvid, (off > 0) ? (int)off : -1, 0);
+    } else {
+      w->off += (uint32)done->reply.status;
+      if(w->off >= w->len){
+        uint64 rcvid = w->rcvid;
+        uint32 total = w->len;
+        memset(w, 0, sizeof(*w));
+        vfs_reply_status(rcvid, (int)total, 0);
+      }
+    }
+  }
+
+  pump_console_write_waiters();
+}
+
+// ---- Process Manager coordination (req->badge == VFS_BADGE_PM strictly enforced) ----
 
 int
 handle_hook_fork(const struct ipc_request_msg *req)
 {
-  if(req->sender_pid != 0)
+  if(req->badge != VFS_BADGE_PM)
     return -1;
 
   int ppid = (int)req->data[0];
@@ -545,13 +803,18 @@ handle_hook_fork(const struct ipc_request_msg *req)
   if(parent != 0){
     for(int fd = 0; fd < NOFILE; fd++){
       short vf_idx = parent->ofile[fd];
-      child->ofile[fd] = vf_idx;
-      if(vf_idx >= 0)
-        vfiles[vf_idx].refcnt++;
+      child->ofile[fd] = -1;
+      if(vf_idx >= 0){
+        struct vfs_file *vf = vfile_get(vf_idx);
+        if(vf != 0){
+          child->ofile[fd] = vf_idx;
+          vf->refcnt++;
+        }
+      }
     }
-    child->cwd = (parent->cwd != 0) ? dget(parent->cwd) : vfs_root_dentry();
+    child->cwd = (parent->cwd != 0) ? dget(parent->cwd) : vfs_proc_root_dentry();
   } else {
-    child->cwd = vfs_root_dentry();
+    child->cwd = vfs_proc_root_dentry();
   }
 
   return 0;
@@ -560,7 +823,7 @@ handle_hook_fork(const struct ipc_request_msg *req)
 int
 handle_hook_exit(const struct ipc_request_msg *req)
 {
-  if(req->sender_pid != 0)
+  if(req->badge != VFS_BADGE_PM)
     return -1;
 
   int pid = (int)req->data[0];

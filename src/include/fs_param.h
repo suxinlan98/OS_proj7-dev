@@ -1,17 +1,21 @@
 #ifndef _INCLUDE_FS_PARAM_H_
 #define _INCLUDE_FS_PARAM_H_
 
+#include "kernel/include/param.h"
+
 // User-space FD table, pipe, mount, and VFS parameters
 #define NOFILE              16                  // open files per process
-#define NFILE              100                  // open files per system
-#define NPIPE               64                  // active pipes system-wide
+#define NFILE_STATIC        32                  // static boot/OOM reserve open files (chunk 0)
+#define NFILE_MAX           (NPROC * NOFILE)    // max open file descriptions system-wide
+#define NPIPE_STATIC         4                  // static boot/OOM reserve pipes (chunk 0)
+#define NPIPE_MAX           ((NPROC * NOFILE) / 2) // max active pipes system-wide
 #define PIPESIZE          4096                  // pipe ring buffer bytes
 #define NINODE              96                  // maximum active inodes/nodes per FS backend
 #define NVNODE             (NINODE * 3)         // maximum cached vnodes in vfsd
 #define NDENTRY             NVNODE              // maximum directory entry nodes in vfsd
 #define DENTRY_CACHE_PER_MNT 48                 // maximum cached leaf dentries per mount
 #define NMOUNT               8                  // maximum active mount table entries
-#define NEXEC_SLOT          16                  // maximum concurrent kernel exec stream handles
+#define NEXEC_SLOT          16                  // maximum concurrent procd exec stream handles
 #define NDEV                10                  // maximum major device number
 
 // Block cache, WAL redo log, and logical volume layout parameters

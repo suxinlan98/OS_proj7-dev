@@ -14,24 +14,25 @@
 #include "include/file.h"
 #include "kernel/include/ipc.h"
 #include "abi/console_abi.h"
-#include "abi/proc_hook_abi.h"
 #include "abi/fs_abi.h"
 #include "abi/vfs_abi.h"
-#include "abi/exec_abi.h"
 #include "user/lib/user.h"
 #include "user/lib/ipc_loop.h"
+#include "user/lib/upool.h"
 
-#define STAGE_SZ               16384
-#define VFS_DEFERRED           (-0x40000000)
+#define STAGE_SZ                     16384
+#define VFS_DEFERRED                 (-0x40000000)
+#define VFS_ASYNC_COOKIE_CONSOLE_RX  0xfeULL
+#define VFS_ASYNC_COOKIE_CONSOLE_TX  0xffULL
 
 #define DFLAGS_UNBACKED        0x01
 #define DFLAGS_ROOT            0x02
 
 _Static_assert(MAXPATH >= FS_MAXNAME + 2, "MAXPATH must accommodate '/' + FS_MAXNAME");
-_Static_assert(VFS_OP_GETDENTS < PROC_HOOK_FORK,
-               "VFS_OP_* must not overlap PROC_HOOK_*");
-_Static_assert(PROC_HOOK_EXIT < EXEC_OP_OPEN,
-               "PROC_HOOK_* must not overlap EXEC_OP_*");
+_Static_assert(VFS_OP_FSCK < VFS_OP_PM_FORK,
+               "VFS_OP_* must not overlap VFS_OP_PM_FORK/EXIT");
+_Static_assert(VFS_OP_PM_EXIT < VFS_OP_PM_EXEC_OPEN,
+               "VFS_OP_PM_FORK/EXIT must not overlap VFS_OP_PM_EXEC_*");
 
 enum fs_type {
   FS_NONE  = 0,
@@ -58,6 +59,8 @@ struct vnode {
   int           valid;
   int           io_inflight;
   int           write_busy;
+  int           exec_refs;
+  int           write_vfiles;
   uint64        nlookup;
   uint64        mnt_gen;
   struct mount *mnt;
@@ -94,6 +97,8 @@ struct mount {
   uint             dev;
   uint64           gen;
   int              dead;
+  int              recover_inflight;
+  int              recover_pending;
   int              dcache_lru_cnt;
   struct mount    *parent_mnt;
   struct dentry   *mountpoint;
@@ -129,12 +134,12 @@ struct vfs_proc {
 };
 
 struct vfs_pipe {
-  int  used;
-  int  readopen;
-  int  writeopen;
-  uint nread;
-  uint nwrite;
-  char data[PIPESIZE];
+  int   used;
+  int   readopen;
+  int   writeopen;
+  uint  nread;
+  uint  nwrite;
+  char *data;
 };
 
 enum wait_kind {
@@ -172,8 +177,8 @@ extern struct mount       mtable[NMOUNT];
 extern struct vnode       vtable[NVNODE];
 extern struct dentry      dtable[NDENTRY];
 extern struct vfs_proc    procs[NPROC];
-extern struct vfs_file    vfiles[NFILE];
-extern struct vfs_pipe    pipes[NPIPE];
+extern struct upool       vfile_pool;
+extern struct upool       pipe_pool;
 extern struct io_waiter   waiters[NPROC];
 extern struct exec_handle exec_slots[NEXEC_SLOT];
 
@@ -230,6 +235,7 @@ struct vnode *fs_create(struct vnode *dp, const char *name, short type,
 int           fs_unlink(struct vnode *dp, const char *name);
 int           fs_link(struct vnode *ip, struct vnode *dp, const char *name);
 int           fs_mount_rpc(struct mount *mnt, struct ipc_reply_msg *rep);
+int           fs_unmount_fstype(enum fs_type fstype);
 int           fs_unmount_volume(struct mount *mnt);
 
 // vfs_dcache.c: Tree-based directory entry cache (dcache)
@@ -253,19 +259,24 @@ int            d_subtree_has_mount(const struct dentry *root);
 uint64         vfs_eff_gen(const struct mount *mnt);
 int            vfs_gen_live(const struct mount *mnt, uint64 gen);
 struct mount  *vfs_recover_skip_mnt(void);
+int            vfs_mount_recovering(const struct mount *mnt);
 void           vfs_mark_mount_dead(struct mount *mnt);
 void           vfs_notify_fs_down(enum fs_type fstype);
-int            vfs_recover_mount(enum fs_type fstype);
-int            vfs_remount_root(void);
+int            vfs_recover_finish(struct mount *mnt, enum fs_type fstype,
+                                  int ipc_ret, const struct ipc_reply_msg *rep);
 int            vfs_mount_root(void);
-struct dentry *vfs_root_dentry(void);
+struct dentry *vfs_proc_root_dentry(void);
+struct dentry *vfs_root_dentry(int *defer_out);
 struct dentry *namex_dentry(int pid, char *path, int nameiparent, char *name,
-                            int allow_dead_final, int *last_is_dot_out);
-struct dentry *vfs_namei_dentry(int pid, char *path);
-struct dentry *vfs_nameiparent_dentry(int pid, char *path, char *name);
-struct vnode  *vfs_namei(int pid, char *path);
+                            int allow_dead_final, int *last_is_dot_out,
+                            int *defer_out);
+struct dentry *vfs_namei_dentry(int pid, char *path, int *defer_out);
+struct dentry *vfs_nameiparent_dentry(int pid, char *path, char *name,
+                                      int *defer_out);
+struct vnode  *vfs_namei(int pid, char *path, int *defer_out);
 struct vnode *vfs_create_path(int pid, char *path, short type,
-                              short major, short minor, int open_existing);
+                              short major, short minor, int open_existing,
+                              int *defer_out);
 int           vfs_unlink_path(int pid, char *path);
 int           vfs_link_path(int pid, char *oldpath, char *newpath);
 int           vfs_mount_begin(int pid, char *fstype_str, char *path, int dev,
@@ -281,7 +292,6 @@ int           vfs_fsck_validate(char *fstype_str, int dev, enum fs_type *type_ou
 void          vfs_dispatch_request(const struct ipc_request_msg *req);
 
 // vfs_async.c: Non-blocking AsyncCall backend I/O, mount/umount, and fsck engine
-int           vfs_async_active_count(void);
 int           vfs_async_fsck_busy(enum fs_type fstype);
 int           vfs_async_aborted_vf_refs(int vf_idx);
 int           vfs_async_mount_busy_live(const struct mount *mnt);
@@ -298,17 +308,24 @@ int           vfs_async_start_mount(const struct ipc_request_msg *req,
 int           vfs_async_start_umount(const struct ipc_request_msg *req, char *path);
 int           vfs_async_start_fsck(const struct ipc_request_msg *req,
                                    char *fstype_str, int dev);
+int           vfs_async_recover_mount(struct mount *mnt, int queue_if_busy);
+void          vfs_async_recover_fstype(enum fs_type fstype);
 void          vfs_async_pump_completions(void);
 void          vfs_async_pump_pending(void);
 void          vfs_async_on_proc_exit(int pid);
 
-// vfs_fd.c: Process / FD / Pipe / Console pumps & lifecycle hooks
+// vfs_fd.c: Process / FD / Pipe / Console pumps & lifecycle coordination
+void             vfs_pools_init(void);
 void             vfs_reply_status(uint64 rcvid, int status, uint64 d0);
+void             vfs_reply_status2(uint64 rcvid, int status, uint64 d0, uint64 d1);
 struct vfs_proc *find_proc(int pid);
 struct vfs_proc *find_or_alloc_proc(int pid);
 int              alloc_fd(struct vfs_proc *vp, int vf_idx);
+struct vfs_file *vfile_get(int vf_idx);
 int              alloc_vfile(void);
+struct vfs_pipe *pipe_get(int pipe_id);
 int              alloc_pipe_slot(void);
+void             pipe_free_slot(int pipe_id);
 int              park_waiter(enum wait_kind kind, int pid, int pipe_id,
                              uint64 rcvid, uint32 len, uint32 off);
 int              has_console_waiters(void);
@@ -319,8 +336,11 @@ int              pipe_step_write(struct vfs_pipe *pi, uint64 rcvid, uint32 n, ui
 void             pump_pipe(int pipe_id);
 int              console_step_read(uint64 rcvid, uint32 len);
 void             pump_console_waiters(void);
-int              console_step_write(uint64 rcvid, uint32 len, uint32 *io_off);
 void             pump_console_write_waiters(void);
+void             vfs_console_on_rx_done(const struct ipc_async_done *done);
+void             vfs_console_on_tx_done(const struct ipc_async_done *done);
+void             vfs_notify_console_down(void);
+void             vfs_notify_console_restart(void);
 int              handle_hook_fork(const struct ipc_request_msg *req);
 int              handle_hook_exit(const struct ipc_request_msg *req);
 

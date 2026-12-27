@@ -14,6 +14,12 @@ hal_intr_init(void)
 }
 
 void
+hal_dev_init(void)
+{
+  // Static MMIO platform devices on RISC-V QEMU virt require no bus enumeration.
+}
+
+void
 hal_intr_inithart(void)
 {
   plicinithart();
@@ -73,26 +79,6 @@ hal_boot_secondary(void)
   // QEMU RISC-V virt boots all harts directly into _entry.
 }
 
-static int
-range_within(uint64 pa, uint64 size, uint64 base, uint64 limit)
-{
-  return pa >= base && pa <= limit && size <= limit - pa;
-}
-
-int
-hal_dev_mmio_allowed(uint64 pa, uint64 size)
-{
-  if(size == 0 || pa + size < pa)
-    return 0;
-  // Whitelist user-mappable MMIO devices on RISC-V QEMU virt:
-  // UART0 and VIRTIO0 only; explicitly exclude RAM, CLINT, and PLIC.
-  if(range_within(pa, size, UART0, UART0 + PGSIZE))
-    return 1;
-  if(range_within(pa, size, VIRTIO0, VIRTIO0 + PGSIZE))
-    return 1;
-  return 0;
-}
-
 uint64
 hal_early_uart_base(void)
 {
@@ -106,21 +92,47 @@ hal_dev_info(int dev_id, struct dev_info *out)
     return -1;
   memset(out, 0, sizeof(*out));
   if(dev_id == DEV_ID_UART0){
-    out->pa = UART0;
-    out->size = 8;
     out->irq = UART0_IRQ;
     out->bus_type = DEV_BUS_MMIO;
-    out->instance = 0;
+    out->region_mask = (1U << DEV_REGION_MMIO0);
+    out->flags = 0;
     return 0;
   }
   if(dev_id == DEV_ID_BLK0){
-    out->pa = VIRTIO0;
-    out->size = PGSIZE;
     out->irq = VIRTIO0_IRQ;
     out->bus_type = DEV_BUS_MMIO;
-    out->instance = 0;
+    out->region_mask = (1U << DEV_REGION_MMIO0);
+    out->flags = 0;
     return 0;
   }
+  return -1;
+}
+
+int
+hal_dev_region(int dev_id, int region, uint64 *pa, uint64 *size, int *writable)
+{
+  if(pa == 0 || size == 0 || writable == 0)
+    return -1;
+  if(dev_id == DEV_ID_UART0 && region == DEV_REGION_MMIO0){
+    *pa = UART0;
+    *size = 8;
+    *writable = 1;
+    return 0;
+  }
+  if(dev_id == DEV_ID_BLK0 && region == DEV_REGION_MMIO0){
+    *pa = VIRTIO0;
+    *size = PGSIZE;
+    *writable = 1;
+    return 0;
+  }
+  return -1;
+}
+
+int
+hal_dev_set_bus_master(int dev_id, int enable)
+{
+  (void)dev_id;
+  (void)enable;
   return -1;
 }
 
@@ -130,12 +142,18 @@ hal_kva_to_bus_pa(void *kva)
   return (uint64)kva;
 }
 
-// Deterministically halt DMA on platform DMA-capable devices before returning
-// pinned physical pages to kalloc(). Returns 0 if hardware DMA is confirmed
-// quiesced, or -1 if quiescence cannot be verified (caller must quarantine).
+// Deterministically halt DMA on `dev_id` before releasing device ownership or
+// freeing process memory. Non-DMA devices (DEV_ID_UART0) succeed immediately.
+// Returns 0 if hardware DMA is confirmed quiesced, or -1 if quiescence cannot
+// be verified (caller must permanently fail-stop `dev_id` in claimed_devs).
 int
-hal_dev_quiesce_dma(void)
+hal_dev_quiesce_dma(int dev_id)
 {
+  if(dev_id == DEV_ID_UART0)
+    return 0;
+  if(dev_id != DEV_ID_BLK0)
+    return -1;
+
   volatile uint32 *magic = (volatile uint32 *)(VIRTIO0 + 0x000);
   volatile uint32 *status = (volatile uint32 *)(VIRTIO0 + 0x070);
   if(*magic != 0x74726976U)

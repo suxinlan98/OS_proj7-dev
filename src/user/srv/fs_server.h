@@ -21,7 +21,6 @@
 // Internal non-blocking return code from read/lookup callbacks (never sent on wire).
 #define FS_ERR_AGAIN     (-24)
 #define FS_MAX_WAITERS   32
-#define FS_MAX_DEFERRED  32
 
 // Pack one backend-neutral directory record into dst (caller guarantees at least
 // FS_DIRENT_RECLEN(namelen) bytes of space). Returns the 8-byte aligned reclen.
@@ -113,9 +112,8 @@ struct fs_server {
   struct ipc_loop     loop;
   struct fs_waiter    waiters[FS_MAX_WAITERS];
   int                 nwaiters;
-  struct ipc_request_msg deferred[FS_MAX_DEFERRED];
-  uint                def_head;
-  uint                def_cnt;
+  struct ipc_request_msg barrier_req;
+  int                 has_barrier_req;
   // Kept inside server struct (static BSS) rather than on the user stack.
   char                name_buf[FS_MAXNAME + 1];
 };
@@ -127,9 +125,9 @@ int fs_server_init(struct fs_server *srv, int recv_cap, int blk_cap,
 // Attach the daemon's bcache instance to fs_server's async event & write pipeline.
 void fs_server_attach_bcache(struct fs_server *srv, struct bcache *bc);
 
-// Query virtio_diskd via BLK_OP_INFO, verifying BLK_BSIZE and expected logical
-// volume id (req.data[0]). Returns FS_OK and sets *vol_blocks_out on success.
-int fs_server_query_blk(int blk_cap, uint64 expected_dev, uint64 *vol_blocks_out);
+// Query virtio_diskd via BLK_OP_INFO, verifying BLK_BSIZE and non-zero slice
+// capacity. Returns FS_OK and sets *vol_blocks_out on success.
+int fs_server_query_blk(int blk_cap, uint64 *vol_blocks_out);
 
 // Run the single-threaded FS_OP_* IPC service loop until the endpoint closes.
 void fs_server_run(struct fs_server *srv);

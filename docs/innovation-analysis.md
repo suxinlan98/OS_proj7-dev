@@ -24,7 +24,7 @@
 
 **实现亮点。** 只读嵌入式启动镜像、固定服务集合与自动化静态门禁共同把架构边界落成硬约束。`.github/scripts/check_repo.py` 持续校验三类红线：内核 IPC 源码不得包含文件系统或驱动头文件、共享 ABI 头文件不得混入架构条件编译或硬件物理地址常量、内核 ELF 中不得出现八类已迁出子系统的残留符号。
 
-**源码锚点。** 只读镜像由 `src/Makefile` 以 `.incbin` 嵌入，经 `initramfs_lookup()`（[initramfs.c](../src/kernel/core/initramfs.c#L145)）与 `exec_load_from_initramfs()`（[exec.c](../src/kernel/core/exec.c#L263)）装载；静态门禁规则见 [check_repo.py](../.github/scripts/check_repo.py#L75) 及同文件 `:222` 起。代表性提交包括 `3cf7290`（UART 能力与 IRQ 隔离）、`437be4e`/`ea01d04`（串口与终端迁移）、`c350c80`（块驱动迁移）与 `bb62c7b`（中心 VFS 服务）。
+**源码锚点。** 服务只读 CPIO 镜像由 `src/Makefile` 以 `.incbin` 嵌入用户态 `init`，经 `init_load_service()`（[init_loader.c](../src/user/srv/init_loader.c#L167)）装载常驻服务，普通程序则由 `procd` 的 `handle_exec()`（[procd.c](../src/user/srv/procd.c#L1172)）流式装载；静态门禁规则见 [check_repo.py](../.github/scripts/check_repo.py#L75) 及同文件 `:222` 起。代表性提交包括 `3cf7290`（UART 能力与 IRQ 隔离）、`437be4e`/`ea01d04`（串口与终端迁移）、`c350c80`（块驱动迁移）与 `bb62c7b`（中心 VFS 服务）。
 
 **设计边界。** 内核保留双架构 HAL、设备窗口白名单、IRQ 路由和 DMA 停机等硬件保护原语以支撑用户态驱动；只读 `initramfs` 嵌入使整体内核 ELF 文件体积大于基线，精简的是特权态核心代码段（`.text`）。
 

@@ -7,14 +7,13 @@
 //   - Owns its private LRU block cache (bcache.c, statically allocated) and
 //     physical redo-log engine (xv6fs_log.c).
 //   - Talks strictly downward in the service DAG:
-//       * virtio_diskd via blk_cap (badge = BLK_VOL_XV6 partition isolation)
+//       * virtio_diskd via blk_cap (BLK_SLICE_BADGE(0, FSSIZE) slice isolation)
 //     Never holds CAP_NAME_VFSD, console capabilities, or calls ulib printf/write.
 //   - Exact nlookup reference counting (vfs_refs) preserves unlink-while-open
 //     and orphan reclamation semantics across concurrent VFS callers.
 //
 
 #include "kernel/include/types.h"
-#include "kernel/include/param.h"
 #include "include/fs_param.h"
 #include "include/stat.h"
 #include "include/fs.h"
@@ -1407,7 +1406,7 @@ xv6_op_forget(void *ctx, uint64 inum, uint64 nlookup)
   }
 }
 
-// Minimal rollback unmount (used only when vfs_remount_root() fails mid-mount
+// Minimal rollback unmount (used only when root mount/recovery fails mid-staging
 // after FS_OP_MOUNT; normal user umount("/") remains blocked in vfsd).
 static int
 xv6_op_unmount(void *ctx)

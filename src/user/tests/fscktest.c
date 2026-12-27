@@ -38,9 +38,9 @@ fail(const char *msg)
 }
 
 static int
-must_findpid(const char *name)
+must_findsrvpid(const char *name)
 {
-  int pid = findpid(name);
+  int pid = findsrvpid(name);
   if(pid <= 0)
     fail("findpid failed");
   return pid;
@@ -50,7 +50,7 @@ static void
 wait_restart(const char *name, int old_pid)
 {
   for(int i = 0; i < 100; i++){
-    int pid = findpid(name);
+    int pid = findsrvpid(name);
     if(pid > 0 && pid != old_pid)
       return;
     pause(1);
@@ -209,7 +209,7 @@ test_ext2_explicit_fsck_after_crash(void)
   if(unlink("/mnt/orphan.bin") < 0)
     fail("unlink ext2 orphan while open failed");
 
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   kill(old_pid);
   wait_restart("ext2d", old_pid);
 
@@ -272,7 +272,7 @@ test_ext2_auto_mount_fsck(void)
   if(unlink("/mnt/auto_orph.bin") < 0)
     fail("unlink ext2 auto_orph failed");
 
-  int old_pid = must_findpid("ext2d");
+  int old_pid = must_findsrvpid("ext2d");
   kill(old_pid);
   wait_restart("ext2d", old_pid);
 
@@ -341,7 +341,7 @@ test_fat32_explicit_fsck_after_crash(void)
   if(unlink("/fat/orphan.bin") < 0)
     fail("unlink fat32 orphan while open failed");
 
-  int old_pid = must_findpid("fat32d");
+  int old_pid = must_findsrvpid("fat32d");
   kill(old_pid);
   wait_restart("fat32d", old_pid);
 
@@ -411,7 +411,7 @@ test_fat32_auto_mount_fsck(void)
   if(unlink("/fat/autoorph.bin") < 0)
     fail("unlink fat32 autoorph failed");
 
-  int old_pid = must_findpid("fat32d");
+  int old_pid = must_findsrvpid("fat32d");
   kill(old_pid);
   wait_restart("fat32d", old_pid);
 

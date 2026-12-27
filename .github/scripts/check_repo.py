@@ -38,7 +38,7 @@ IPC_FORBIDDEN_INCLUDE_RE = re.compile(
 SHARED_ABI_HEADER_RE = re.compile(
     r"^src/(?:"
     r"(?:include|common|abi)/.+\.h$"
-    r"|kernel/(?:include/)?(?:.*_abi|ipc|ipc_[^/]+|bootfs|initramfs|devdrv)\.h$"
+    r"|kernel/(?:include/)?(?:.*_abi|ipc|ipc_[^/]+|bootfs|devdrv)\.h$"
     r")"
 )
 
@@ -107,12 +107,20 @@ ELF_FORBIDDEN_SYMBOL_RULES = [
         ),
         "src/kernel/uart.c",
     ),
+    (
+        "process manager / boot CPIO / upward IPC hooks",
+        re.compile(
+            r"^(?:kfork|kwait|kfindpid|reparent|kexec|kexec_boot|procdump|sys_procdump|"
+            r"initramfsinit|initramfs_lookup|proc_hook_register|exec_bind|"
+            r"ipc_kcall|ipc_kcall_grant|ipc_kgrant)$"
+        ),
+        "src/kernel/core/exec.c",
+    ),
 ]
 
 ELF_ALLOWED_SYMBOLS = {
     "early_putc",
     "consputc",
-    "procdump",
     "uartputc_sync",
 }
 

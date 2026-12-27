@@ -9,6 +9,8 @@
 #include "kernel/include/syscall.h"
 #include "kernel/include/memlayout.h"
 #include "kernel/include/riscv.h"
+#include "kernel/include/ipc.h"
+#include "abi/pm_abi.h"
 
 //
 // Tests xv6 system calls.  usertests without arguments runs them all
@@ -453,7 +455,7 @@ iputtest(char *s)
   }
 }
 
-// does exit() release an unlinked active cwd cleanly via PROC_HOOK_EXIT?
+// does exit() release an unlinked active cwd cleanly via VFS_OP_PM_EXIT?
 void
 exitiputtest(char *s)
 {
@@ -2431,7 +2433,7 @@ bigargtest(char *s)
 void argptest(char *s)
 {
   int fd;
-  fd = open("init", O_RDONLY);
+  fd = open("README", O_RDONLY);
   if (fd < 0) {
     printf("%s: open failed\n", s);
     exit(1);
@@ -2513,12 +2515,12 @@ pgbug(char *s)
   exit(0);
 }
 
-// regression test. does the kernel panic if a process sbrk()s its
-// size to be less than a page, or zero, or reduces the break by an
-// amount too small to cause a page to be freed?
+// regression test. verify negative sbrk() rejects shrinking below heap_base
+// (keeping ELF segments and stack intact) while allowing sub-page heap shrinks.
 void
 sbrkbugs(char *s)
 {
+  int st = 0;
   int pid = fork();
   if(pid < 0){
     printf("fork failed\n");
@@ -2526,14 +2528,13 @@ sbrkbugs(char *s)
   }
   if(pid == 0){
     int sz = (uint64) sbrk(0);
-    // free all user memory; there used to be a bug that
-    // would not adjust p->sz correctly in this case,
-    // causing exit() to panic.
-    sbrk(-sz);
-    // user page fault here.
+    if(sbrk(-sz) != SBRK_ERROR || (int)(uint64)sbrk(0) != sz)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   pid = fork();
   if(pid < 0){
@@ -2542,13 +2543,13 @@ sbrkbugs(char *s)
   }
   if(pid == 0){
     int sz = (uint64) sbrk(0);
-    // set the break to somewhere in the very first
-    // page; there used to be a bug that would incorrectly
-    // free the first page.
-    sbrk(-(sz - 3500));
+    if(sbrk(-(sz - 3500)) != SBRK_ERROR || (int)(uint64)sbrk(0) != sz)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   pid = fork();
   if(pid < 0){
@@ -2556,17 +2557,18 @@ sbrkbugs(char *s)
     exit(1);
   }
   if(pid == 0){
-    // set the break in the middle of a page.
-    sbrk((10*PGSIZE + 2048) - (uint64)sbrk(0));
-
-    // reduce the break a bit, but not enough to
-    // cause a page to be freed. this used to cause
-    // a panic.
-    sbrk(-10);
-
+    // grow the break into the middle of a heap page, then reduce it a bit
+    // (not enough to cause a page to be freed).
+    char *base = sbrk(0);
+    if(sbrk(PGSIZE + 2048) != base)
+      exit(1);
+    if(sbrk(-10) != base + PGSIZE + 2048)
+      exit(1);
     exit(0);
   }
-  wait(0);
+  wait(&st);
+  if(st != 0)
+    exit(1);
 
   exit(0);
 }
@@ -2612,18 +2614,55 @@ sbrk8000(char *s)
 
 
 
-// regression test. test whether exec() leaks memory if one of the
-// arguments is invalid. the test passes if the kernel doesn't panic.
+// regression test. test that wild argv pointers passed to ulib fault cleanly
+// in the caller without harming kernel/procd, and that 2000 raw PM_OP_EXEC
+// RPCs with invalid grant addresses never leak memory or crash procd.
 void
 badarg(char *s)
 {
-  for(int i = 0; i < 2000; i++){
+  int pid = fork();
+  if(pid < 0){
+    printf("%s: fork failed\n", s);
+    exit(1);
+  }
+  if(pid == 0){
     char *argv[2];
     argv[0] = (char*)0xffffffff;
     argv[1] = 0;
     exec("echo", argv);
+    exit(0);
   }
-  
+  int st = 0;
+  if(wait(&st) != pid || st != -1){
+    printf("%s: wild argv child did not fault cleanly (st=%d)\n", s, st);
+    exit(1);
+  }
+
+  int pcap = procd_cap();
+  if(pcap < 0){
+    printf("%s: procd_cap failed\n", s);
+    exit(1);
+  }
+  for(int i = 0; i < 2000; i++){
+    struct ipc_request_msg req;
+    struct ipc_reply_msg resp;
+    struct ipc_grant grants[2];
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    req.tag = PM_OP_EXEC;
+    grants[0].va = (uint64)"echo";
+    grants[0].len = 5;
+    grants[0].flags = IPC_GRANT_R;
+    grants[1].va = 0xffffffffULL;
+    grants[1].len = sizeof(struct pm_exec_hdr) + 8;
+    grants[1].flags = IPC_GRANT_R;
+    if(ipc_call_grant(pcap, &req, &resp, grants, 2) != EIPC_OK ||
+       resp.status != -1){
+      printf("%s: raw bad grant PM_OP_EXEC unexpected result\n", s);
+      exit(1);
+    }
+  }
+
   exit(0);
 }
 
@@ -2710,8 +2749,9 @@ lazy_copy(char *s)
   {
     void *xx = sbrk(0);
     void *ret = sbrk(-(((uint64) xx)+1));
-    if(ret != xx){
-      printf("sbrk(sbrk(0)+1) returned %p, not old sz\n", ret);
+    if(ret != SBRK_ERROR || sbrk(0) != xx){
+      printf("sbrk(-(sbrk(0)+1)) returned %p (brk=%p), expected SBRK_ERROR\n",
+             ret, sbrk(0));
       exit(1);
     }
   }

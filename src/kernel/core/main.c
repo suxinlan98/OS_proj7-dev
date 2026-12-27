@@ -21,16 +21,14 @@ main()
     kvminithart();   // turn on paging
     procinit();      // process table
     ipcinit();       // microkernel IPC endpoints
-    execinit();      // user-space ELF stream loader binding
     irqinit();       // user-space IRQ routing table
-    devmapinit();    // user-space device authority table
-    pmeminit();      // user-space DMA page quarantine table
+    timer_init();    // monotonic tick counter & timer notification target
     trapinit();      // trap vectors
     trapinithart();  // install kernel trap vector
     hal_intr_init(); // set up interrupt controller
+    hal_dev_init();  // enumerate and assign platform/PCI device regions
     hal_intr_inithart();
-    initramfsinit(); // read-only in-memory cpio boot archive
-    userinit();      // first user process
+    userinit();      // first user process (root supervisor PID 1)
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
     hal_boot_secondary();
   } else {

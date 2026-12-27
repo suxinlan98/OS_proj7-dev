@@ -7,9 +7,6 @@
 #include "irq.h"
 #include "defs.h"
 
-struct spinlock tickslock;
-uint ticks;
-
 extern pagetable_t kernel_pagetable;
 extern char trampoline[], uservec[];
 
@@ -49,7 +46,6 @@ rv_refresh_stale_tlb(struct proc *p, uint64 scause, uint64 stval)
 void
 trapinit(void)
 {
-  initlock(&tickslock, "time");
 }
 
 // set up to take exceptions and traps while in the kernel.
@@ -207,12 +203,8 @@ kerneltrap()
 void
 clockintr()
 {
-  if(cpuid() == 0){
-    acquire(&tickslock);
-    ticks++;
-    wakeup(&ticks);
-    release(&tickslock);
-  }
+  if(cpuid() == 0)
+    timer_tick();
 
   // ask for the next timer interrupt. this also clears
   // the interrupt request. 1000000 is about a tenth

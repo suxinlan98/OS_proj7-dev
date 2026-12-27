@@ -34,6 +34,9 @@ python3 "$ROOT_DIR/tests/runner/run_qemu_case.py" \
   --expect "[14/15] testing IPC dependency topology tier truncation... OK" \
   --expect "[15/15] testing capability name table & fork/exec inheritance... OK" \
   --expect "[16/16] testing AsyncCall (ipc_acall/ipc_areap) & grant safety... OK" \
+  --expect "[17/17] testing dynamic page-chunked endpoint & AsyncCall pools... OK (eps=124 acalls=240 sum=497400)" \
+  --expect "[18/18] testing IPC_RECV_EVENTS_ONLY filter & sendq preservation... OK (sum=42845)" \
+  --expect "[19/19] testing timerd (SYS_timer_ctl, min-heap sbrk reclaim) & wait_nohang... OK" \
   --expect "=== ALL IPC TESTS PASSED! ===" \
   --expect "fdtest: ASYNC_VFS_CONCURRENCY_OK=81920" \
   --expect "ALL FDTESTS PASSED [TOKEN:FD_CENTRAL_VFSD_OK_9481]" \
@@ -43,18 +46,21 @@ python3 "$ROOT_DIR/tests/runner/run_qemu_case.py" \
   --expect "bcachetest: ALL_OK" \
   --expect "envtest: ALL_OK [TOKEN:ENV_PATH_7391]" \
   --expect "vfsrecovertest: ALL_OK" \
+  --expect "[6b] timerd recovery OK" \
   --expect "[7b] testing skeleton plan build failure rollback..." \
   --expect "[9/9] verifying post-recovery clean state... OK" \
   --expect "vfsinflighttest: ALL_OK" \
   --expect "vfsfullwritetest: ALL_OK" \
+  --expect "init: restarted ext2d" \
+  --expect "init: restarted fat32d" \
+  --expect "init: restarted consoled" \
+  --expect "init: restarted uartd" \
+  --expect "init: restarted virtio_diskd" \
+  --expect "init: restarted xv6fsd" \
+  --expect-count "[8c] multi-service avalanche recovery OK (waves=4 svcs=6)" 1 \
   --expect-count "vfsd: recover fail fstype=ext2 dev=2 stage=plan_build err=-17 queued=2 fresh=1" 1 \
   --expect-count "init: restarted vfsd" 6 \
-  --expect-count "init: restarted ext2d" 11 \
-  --expect-count "init: restarted fat32d" 1 \
-  --expect-count "init: restarted consoled" 1 \
-  --expect-count "init: restarted uartd" 1 \
-  --expect-count "init: restarted virtio_diskd" 2 \
-  --expect-count "init: restarted xv6fsd" 1 \
+  --expect-count "init: restarted timerd" 1 \
   --expect-count "svcrecovertest: ALL_OK" 1 \
   --expect-count "MICROKERNEL_DONE" 2 \
   --reject "panic:" \

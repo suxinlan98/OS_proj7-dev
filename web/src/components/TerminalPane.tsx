@@ -630,9 +630,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               className="keycap"
               disabled={!ready || busy || consoleFused}
               onClick={() => onQuickAction({ kind: 'ctrl_p' })}
-              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '发送 Ctrl-P 查看内核实时 procdump() 进程表'}
+              title={consoleFused ? '终端核心服务已熔断，请点击 RESET 恢复' : '执行用户态 ps 查询 procd 与 init 服务目录'}
             >
-              Ctrl-P
+              ps
             </button>
           </div>
           <button
