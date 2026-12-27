@@ -24,6 +24,8 @@ sys_getpid(void)
   return myproc()->pid;
 }
 
+// SBRK_EAGER/shrink updates mappings now; positive SBRK_LAZY only advances
+// p->sz within [heap_base, DEV_DMA_BASE] to demand-fault on touch.
 uint64
 sys_sbrk(void)
 {
@@ -61,6 +63,7 @@ sys_uptime(void)
   return timer_uptime();
 }
 
+// Privileged task-lifecycle and ELF-loading syscalls delegated to init/procd.
 uint64
 sys_fork_frozen(void)
 {

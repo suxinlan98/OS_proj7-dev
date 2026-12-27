@@ -1,5 +1,6 @@
 //
 // formatted console output -- printf, panic.
+// Polled via early_uart_putc() so output works before user console starts.
 //
 
 #include <stdarg.h>
@@ -22,6 +23,7 @@ static struct {
 
 static char digits[] = "0123456789abcdef";
 
+// Halt this hart if another CPU finished panicking and froze output.
 static void
 pr_putc(int c)
 {
@@ -32,6 +34,7 @@ pr_putc(int c)
   early_uart_putc(c);
 }
 
+// Negate in unsigned arithmetic to avoid UB on LLONG_MIN.
 static void
 printint(long long xx, int base, int sign)
 {
@@ -141,6 +144,7 @@ printf(char *fmt, ...)
   return 0;
 }
 
+// Publish panicked with release semantics so other CPUs freeze output.
 void
 panic(char *s)
 {

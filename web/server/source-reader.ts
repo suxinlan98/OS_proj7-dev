@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SourceResponse } from '../shared/protocol.js';
 
+// Cap reads to 512 KiB and restrict to text source/build files under src/.
 const MAX_SOURCE_BYTES = 512 * 1024;
 const ALLOWED_EXT_RE = /\.(c|h|S|ld|pl|py|sh|md)$|Makefile$/;
 
@@ -46,6 +47,7 @@ export function readRepoSource(
     throw new SourceAccessError('Unsupported source file extension', 403);
   }
 
+  // Canonicalize both src/ and candidate paths so symlinks cannot escape src/.
   const srcRootReal = fs.realpathSync(path.resolve(repoRoot, 'src'));
   const candidate = path.resolve(repoRoot, normalized);
   let targetReal: string;
@@ -105,6 +107,7 @@ export function readRepoSource(
     endLine = Math.min(totalLines, (highlightEnd ?? highlightStart + 40) + 60);
   }
 
+  // Guard against inverted ranges (e.g. reqEnd < reqStart) with an 80-line fallback.
   if (endLine < startLine) {
     endLine = Math.min(totalLines, startLine + 80);
   }

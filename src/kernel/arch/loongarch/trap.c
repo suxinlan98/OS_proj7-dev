@@ -26,6 +26,8 @@ extern int devintr();
 #define LA_ECODE_ADE 0x8
 #define LA_ECODE_SYS 0xb
 
+// Per-hart 10 ms periodic timer serves as a bounded idle wakeup backstop;
+// CPU 0 divides by 10 subticks to drive exact 100 ms (10 Hz) logical ticks.
 #define LA_TIMER_PERIOD_10MS 1000000UL
 #define LA_TIMER_SUBTICKS    10
 
@@ -45,6 +47,8 @@ la_page_fault(uint32 ecode, int *read)
   return 0;
 }
 
+// Retry-flush a stale local TLB entry (lazy ASID sync or invalid odd sibling
+// in an 8 KiB even/odd TLB pair) when the leaf PTE already permits access.
 static int
 la_refresh_stale_tlb(struct proc *p, uint32 ecode, uint64 badv)
 {
@@ -158,6 +162,7 @@ trapframe_init_kernel(struct proc *p)
   p->trapframe->kernel_trap = (uint64)usertrap;
 }
 
+// Must run with interrupts off while EENTRY points at uservec.
 void
 usertrapret(struct proc *p)
 {
@@ -182,6 +187,7 @@ usertrapret(struct proc *p)
   userret(TRAPFRAME, pgdl, csr_asid);
 }
 
+// Preserve ERA/PRMD across yield() since nested traps overwrite CSRs.
 void 
 kerneltrap()
 {
@@ -220,6 +226,8 @@ clockintr()
   timer_tick();
 }
 
+// Handle all pending local sources (HWI, IPI, TI) in one pass to avoid starvation.
+// Returns 2 on 100 ms logical tick, 1 on other IRQ/subtick, 0 if none.
 int
 devintr()
 {

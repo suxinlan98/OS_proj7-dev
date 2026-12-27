@@ -35,6 +35,7 @@ devmap_init(struct proc *p)
   memset(p->devmaps, 0, sizeof(p->devmaps));
 }
 
+// Unmap MMIO windows without freeing physical MMIO addresses.
 void
 devmap_cleanup(struct proc *p, pagetable_t pt)
 {
@@ -124,6 +125,7 @@ devmap_alloc_va(struct proc *p, uint64 map_sz, uint64 *out_va)
   return -1;
 }
 
+// Guarded slot in [DEV_MMIO_BASE, DEV_MMIO_TOP); rolls back on size_out fault.
 uint64
 sys_dev_map(void)
 {
@@ -202,6 +204,7 @@ sys_dev_map(void)
   return va_base + off;
 }
 
+// Accepts either returned va + off or page base va.
 uint64
 sys_dev_unmap(void)
 {

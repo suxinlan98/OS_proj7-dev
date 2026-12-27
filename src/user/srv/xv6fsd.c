@@ -27,6 +27,7 @@
 
 #define min_u(a, b) ((a) < (b) ? (a) : (b))
 
+// vfs_refs counts vfsd lookup pins; unlinked inodes (nlink==0) persist until 0.
 struct xv6_inode {
   int    used;
   int    valid;
@@ -102,6 +103,7 @@ xi_find(uint64 inum)
   return 0;
 }
 
+// Unpinned slots free immediately; pinned slots reload metadata on next access.
 static void
 xi_invalidate_all(void)
 {
@@ -118,6 +120,7 @@ xi_invalidate_all(void)
 static void xv6_ireclaim(void);
 static int xv6_reclaiming;
 
+// Guarded by xv6_reclaiming to prevent recursion during orphan cleanup.
 static int
 xv6_recover_pending_if_needed(void)
 {
@@ -166,6 +169,7 @@ xi_ensure_valid(struct xv6_inode *xi)
   return 0;
 }
 
+// On commit/abort failure, invalidate cached inodes to hide uncommitted edits.
 static int
 xv6_tx_end(void)
 {
@@ -345,6 +349,7 @@ xv6_iupdate(const struct xv6_inode *xi)
   return rc;
 }
 
+// nonblock!=0 returns FS_ERR_AGAIN if an indirect block is not resident.
 static int
 xv6_bmap_ex(struct xv6_inode *xi, uint bn, int alloc, int nonblock, uint *addr_out)
 {
@@ -440,6 +445,7 @@ xv6_itrunc_tx(struct xv6_inode *xi)
   return xv6_iupdate(xi);
 }
 
+// Reclaim unlinked unreferenced inode in standalone tx (truncate + type=0).
 static void
 xv6_reclaim_inode(struct xv6_inode *xi)
 {
@@ -718,6 +724,7 @@ xv6_op_mount(void *ctx, uint dev, uint64 vblocks, struct fs_node_info *root_out)
   if(validate_superblock(&sb) < 0)
     return FS_ERR_INVAL;
 
+  // Replay committed WAL before scanning for unlinked orphans.
   if(xv6_log_init(&xlog, &bc, &sb) < 0)
     return FS_ERR_IO;
 
@@ -912,6 +919,7 @@ xv6_create_common(uint64 dir_inum, const char *raw_name, uint nlen,
   xv6_fill_node(xi, out);
   return FS_OK;
 
+// Abort transaction and free pre-allocated itable slot on failure.
 fail:
   xlog.err = 1;
   xv6_tx_end();
@@ -935,6 +943,7 @@ xv6_op_mknod(void *ctx, uint64 dir_inum, const char *name, uint nlen,
   return xv6_create_common(dir_inum, name, nlen, T_DEVICE, major, minor, 0, out);
 }
 
+// Defer reclaim of nlink==0 target until FS_OP_FORGET while vfs_refs > 0.
 static int
 xv6_op_unlink(void *ctx, uint64 dir_inum, const char *raw_name, uint nlen)
 {
@@ -1081,6 +1090,7 @@ xv6_op_link(void *ctx, uint64 target_inum, uint64 dir_inum,
   return FS_OK;
 }
 
+// On cache miss, prefetch upcoming blocks and return FS_ERR_AGAIN with progress.
 static int
 xv6_op_read(void *ctx, uint64 rcvid, uint64 inum,
             uint *off_io, uint *tot_io, uint n)
@@ -1159,6 +1169,7 @@ xv6_readdir_flush(uint64 rcvid, uint *tot_io, uint *blen_io)
   return FS_OK;
 }
 
+// Advance *off_io only past flushed entries (or skipped free slots).
 static int
 xv6_op_readdir(void *ctx, uint64 rcvid, uint64 inum, uint *off_io, uint n)
 {
@@ -1239,6 +1250,7 @@ xv6_op_readdir(void *ctx, uint64 rcvid, uint64 inum, uint *off_io, uint n)
   return (int)tot;
 }
 
+// Chunk writes fit LOGBLOCKS/sb.nlog; full blocks skip read-modify-write.
 static int
 xv6_op_write(void *ctx, uint64 rcvid, uint64 inum, uint off, uint n)
 {
@@ -1321,6 +1333,7 @@ xv6_op_write(void *ctx, uint64 rcvid, uint64 inum, uint off, uint n)
       cur_off += m;
     }
 
+    // Roll back empty/fatal chunks; commit partial NOSPC writes.
     if(tot == 0 || tx_abort){
       xlog.err = 1;
       xv6_tx_end();
@@ -1387,6 +1400,7 @@ xv6_op_trunc(void *ctx, uint64 inum)
   return (rc < 0) ? FS_ERR_IO : FS_OK;
 }
 
+// Reclaim orphan inode when final VFS ref drops and nlink == 0.
 static void
 xv6_op_forget(void *ctx, uint64 inum, uint64 nlookup)
 {
@@ -1412,6 +1426,7 @@ static int
 xv6_op_unmount(void *ctx)
 {
   (void)ctx;
+  // Refuse unmount while any inode still carries active VFS lookup pins.
   for(int i = 0; i < NINODE; i++){
     if(itable[i].used && itable[i].vfs_refs > 0)
       return FS_ERR_BUSY;

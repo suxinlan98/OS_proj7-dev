@@ -51,12 +51,16 @@ _Static_assert((1U << CAP_BIT_GRANT_W) == CAP_GRANT_W, "CAP_BIT_GRANT_W mismatch
 _Static_assert((1U << CAP_BIT_N) == CAP_N, "CAP_BIT_N mismatch");
 _Static_assert(CAP_ALL == ((1U << NCAP_RIGHTS) - 1U), "CAP_ALL mismatch");
 
+// Unified sendq node: is_async == 0 -> struct proc *, 1 -> ipc_async_slot *.
 struct ipc_sq_node {
   struct ipc_sq_node *next;
   int is_async;
   void *obj;
 };
 
+// Under async_lock: FREE -> PREPARING -> QUEUED -> IN_SERVICE -> COMPLETING
+// -> COMPLETED -> REAPING -> FREE. Cancellation detours QUEUED or idle
+// IN_SERVICE through DETACHING -> REAPING once grant_in_use == 0.
 enum async_state {
   ASYNC_FREE = 0,
   ASYNC_PREPARING,
@@ -68,6 +72,7 @@ enum async_state {
   ASYNC_REAPING,
 };
 
+// Holds pinned target_ep/reply_ep refs and reply_ep_epoch until reap/cancel.
 struct ipc_async_slot {
   enum async_state state;
   int cancelled;
@@ -89,6 +94,7 @@ struct ipc_async_slot {
   struct ipc_async_slot *comp_next;
 };
 
+// Single active CAP_R receiver (receiver_epoch); has_caps/mem_pins decouple free.
 struct ipc_endpoint {
   struct spinlock lock;
   int pool_id;                      // Global slot ID in ep_kpool
@@ -150,6 +156,7 @@ static int proc_async_cnt[NPROC];
 static struct proc *async_drain_waiter[NPROC];
 static struct ipc_sq_node proc_sq_nodes[NPROC];
 
+// Skips 0 on wraparound so 0 never matches a live receiver epoch.
 static uint64
 alloc_receiver_epoch(void)
 {
@@ -253,6 +260,7 @@ sendq_remove(struct ipc_endpoint *ep, struct proc *target)
   return sendq_remove_node(ep, &proc_sq_nodes[target->slot]);
 }
 
+// compq helpers require ep->lock and async_lock.
 static void
 compq_push_locked(struct ipc_endpoint *ep, struct ipc_async_slot *s)
 {
@@ -341,6 +349,7 @@ ipcinit(void)
   memset(proc_sq_nodes, 0, sizeof(proc_sq_nodes));
 }
 
+// OOM reserve is restricted to PID 1 and tiered core services.
 static inline int
 proc_has_ipc_oom_reserve(struct proc *self)
 {
@@ -348,6 +357,7 @@ proc_has_ipc_oom_reserve(struct proc *self)
          (self->pid == 1 || READ_ONCE(self->topo_tier) >= PROC_TIER_SVC_MIN);
 }
 
+// Keep ep and its dynamic chunk page allocated across post-unlock teardown.
 static void
 ep_pin(struct ipc_endpoint *ep)
 {
@@ -518,6 +528,7 @@ lookup_cap(struct proc *p, int cap, uint32 req_rights,
   return EIPC_OK;
 }
 
+// rcvid layout: [63:12] caller_gen | [11:1] slot/aidx | [0] async flag.
 #define IPC_RCVID_ASYNC_BIT 1ULL
 #define IPC_RCVID_IDX_SHIFT 1
 #define IPC_RCVID_IDX_BITS  11
@@ -743,6 +754,7 @@ async_finish_complete(struct ipc_async_slot *s, struct proc **handoff_out)
   return delivered ? EIPC_OK : EIPC_DEAD;
 }
 
+// Must run strictly outside ep->lock and async_lock.
 static void
 async_finish_dead_list(struct ipc_async_slot *head)
 {
@@ -981,6 +993,7 @@ ep_notify_async_locked(struct ipc_endpoint *ep, int defer_wakeup)
 // Kernel-internal Endpoint API (used by subsystems such as irq.c)
 //
 
+// When ep_gen_out != 0, also requires a live receiver and snapshots epoch.
 int
 ipc_cap_resolve(struct proc *p, int cap, uint32 req_rights,
                 struct ipc_endpoint **ep_out, uint64 *ep_gen_out,
@@ -1019,6 +1032,7 @@ ipc_ep_epoch_alive(struct ipc_endpoint *ep, uint64 ep_gen)
   return alive;
 }
 
+// Keeps blocking ipc_recv() alive even with zero user CAP_W/CAP_N caps.
 int
 ipc_ep_attach_ksource(struct ipc_endpoint *ep, uint64 ep_gen)
 {
@@ -1047,6 +1061,7 @@ ipc_ep_detach_ksource(struct ipc_endpoint *ep, uint64 ep_gen)
   release(&ep->lock);
 }
 
+// ISR-safe; silently drops notifications whose ep_gen no longer matches.
 void
 ipc_ep_notify(struct ipc_endpoint *ep, uint64 ep_gen, uint64 bits)
 {
@@ -1099,6 +1114,8 @@ ipc_resolve_sync_caller(struct proc *srv, uint64 rcvid,
 static void cancel_caller_async_slots(struct proc *p, struct ipc_endpoint *filter_ep, uint64 filter_epoch);
 
 // Close one capability slot of process p.
+// CAP_R close detaches epoch, drains compq/async calls, unbinds kernel sources
+// outside locks, and unpins ep last so empty chunk pages free safely.
 static int
 ipc_close_slot(struct proc *p, int cap)
 {
@@ -1169,7 +1186,7 @@ ipc_close_slot(struct proc *p, int cap)
   return EIPC_OK;
 }
 
-// Lifecycle hooks called from proc.c and exec.c
+// Lifecycle hooks called from proc.c
 void
 ipc_proc_init(struct proc *p)
 {
@@ -1194,6 +1211,7 @@ ipc_proc_init(struct proc *p)
   release(&async_lock);
 }
 
+// Inherit CAP_W/CAP_N only when copy_caps != 0 (never CAP_R/CAP_GRANT_*).
 void
 ipc_proc_fork(struct proc *parent, struct proc *child, int copy_caps)
 {
@@ -1221,6 +1239,8 @@ ipc_proc_fork(struct proc *parent, struct proc *child, int copy_caps)
   }
 }
 
+// Advance receiver_epoch across execve(), reaping old-epoch completions and
+// detaching old kernel sources while preserving new-epoch notifications.
 static void
 ep_reset_receiver_image(struct proc *p, struct ipc_endpoint *ep)
 {
@@ -1288,6 +1308,8 @@ cancel_caller_async_slots(struct proc *p, struct ipc_endpoint *filter_ep,
     struct ipc_endpoint *reply_ep = 0;
     int need_wait = 0;
 
+    // Phase 1 (async_lock): mark cancelled and pick at most one ep to lock next
+    // (never invert ep->lock -> async_lock), or wait for active grant/reap drain.
     acquire(&async_lock);
     if(proc_async_cnt[p->slot] == 0){
       release(&async_lock);
@@ -1517,7 +1539,8 @@ drain_and_clear_grants_locked(struct proc *self)
   memset(self->ipc_grants, 0, sizeof(self->ipc_grants));
 }
 
-// Core send / call / call_grant implementation.
+// Rejects kernel-reserved tags (IPC_TAG_NOTIFY/ASYNC) and stamps authenticated
+// badge, sender_pid, and grant metadata.
 static int
 ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
                           uint64 ureq, uint64 ugrants, int ngrants,
@@ -1565,6 +1588,8 @@ ipc_copyin_req_and_grants(struct proc *self, uint64 badge,
   return EIPC_OK;
 }
 
+// Core send / call / call_grant implementation.
+// Enforces DAG order and drains active grant_copy refs before return.
 static int
 do_ipc_send(struct proc *self, struct ipc_endpoint *ep, uint64 badge,
             uint64 ureq_addr, int is_call, uint64 uresp_addr,
@@ -1961,6 +1986,7 @@ do_ipc_reply(struct proc *self, uint64 rcvid, uint64 ureply_addr)
 // System call handlers
 //
 
+// Dynamic chunk growth runs outside locks; static OOM reserve for PID 1/services.
 static struct ipc_endpoint *
 ep_alloc(struct proc *self, uint32 init_rights)
 {
@@ -2051,6 +2077,8 @@ sys_ipc_ep_create(void)
   return slot;
 }
 
+// CAP_GRANT_R mints unbadged CAP_R/CAP_GRANT_R; CAP_GRANT_W mints
+// CAP_W/CAP_N/CAP_GRANT_W; badged caps cannot alter their badge.
 static int
 check_cap_derive(uint32 src_rights, uint64 src_badge,
                  uint32 new_rights, uint64 new_badge)
@@ -2078,6 +2106,7 @@ check_cap_derive(uint32 src_rights, uint64 src_badge,
   return EIPC_OK;
 }
 
+// Minting CAP_R enforces single-receiver exclusivity (EIPC_BUSY if claimed).
 uint64
 sys_ipc_cap_mint(void)
 {
@@ -2328,6 +2357,7 @@ ipc_validate_grant(const struct ipc_grant *grants, int ngrants,
   return EIPC_OK;
 }
 
+// Pins grant_in_use across unlocked uvm_copy_between() and wakes drain waiters.
 static int
 do_ipc_grant_copy(struct proc *self, uint64 rcvid, int gslot, int dir,
                   uint64 offset, uint64 srv_va, uint64 len)
@@ -2485,6 +2515,7 @@ do_ipc_cap_grant(struct proc *self, uint64 src_rcvid, int pid, int src_cap,
       unlock_two_procs(self, granter);
       return rc;
     }
+    // Pin BLOCKED_REPLY granter across unlocked child resolution/install.
     granter->ipc_grant_in_use++;
     pinned_granter = 1;
     unlock_two_procs(self, granter);
@@ -2503,6 +2534,7 @@ do_ipc_cap_grant(struct proc *self, uint64 src_rcvid, int pid, int src_cap,
     result = EIPC_PERM;
     goto out_unlock;
   }
+  // Re-validate self's source slot under ep->lock before bumping refcounts.
   if(src_rcvid == 0){
     if(!self->ipc_caps[src_cap].used || self->ipc_caps[src_cap].ep != ep ||
        check_cap_derive(self->ipc_caps[src_cap].rights,
@@ -2593,6 +2625,7 @@ sys_ipc_reply(void)
   return do_ipc_reply(myproc(), rcvid, ureply);
 }
 
+// Reply (when ureply != 0, ignoring dead caller), then recv with local handoff.
 uint64
 sys_ipc_reply_recv(void)
 {
@@ -2629,6 +2662,7 @@ sys_ipc_reply_recv(void)
   return do_ipc_recv_inner(self, ep, unext_req, flags, handoff_peer);
 }
 
+// Returns EIPC_DEAD immediately if no active CAP_R receiver.
 uint64
 sys_ipc_notify(void)
 {
@@ -2764,6 +2798,8 @@ async_alloc_slot(struct proc *self,
   return slot;
 }
 
+// Requires distinct target_cap (CAP_W) and reply_cap (CAP_R); pins both eps
+// and reply epoch, rolling back inflight count/slot/pins on any error.
 uint64
 sys_ipc_acall(void)
 {
@@ -2885,6 +2921,7 @@ sys_ipc_acall(void)
   return EIPC_OK;
 }
 
+// Two-phase peek-copyout-pop avoids drops on fault; updates IPC_TAG_ASYNC.
 uint64
 sys_ipc_areap(void)
 {

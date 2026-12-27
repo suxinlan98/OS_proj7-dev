@@ -37,6 +37,7 @@ static void           *pipe_chunks[PIPE_MAX_CHUNKS];
 static uint64          pipe_used_mask[PIPE_MAX_CHUNKS];
 static int             vfs_pools_ready;
 
+// Monotonic sequence enforcing strict FIFO wakeups across waiters[].
 static uint64 wait_seq_gen;
 
 static void
@@ -273,6 +274,7 @@ vfile_close(int vf_idx)
   if(--vf->refcnt > 0)
     return;
 
+  // Free pool slot before closing pipes or issuing FORGET for re-entrancy safety.
   struct vfs_file copy = *vf;
   upool_free(&vfile_pool, vf_idx);
 
@@ -304,6 +306,7 @@ pipe_step_read(struct vfs_pipe *pi, uint64 rcvid, uint32 n)
     return 0;
   }
 
+  // Split wrap-around into <= 2 grant writes; advance nread only after copies succeed.
   uint32 avail = pi->nwrite - pi->nread;
   uint32 m = (n < avail) ? n : avail;
   uint32 idx = pi->nread & (PIPESIZE - 1);
@@ -416,6 +419,7 @@ pump_pipe(int pipe_id)
         memset(w, 0, sizeof(*w));
         progressed = 1;
       } else {
+        // Stop on first blocked head writer to preserve strict FIFO write order.
         if(off != w->off)
           progressed = 1;
         w->off = off;
@@ -428,9 +432,12 @@ pump_pipe(int pipe_id)
   }
 }
 
+// ---- Non-blocking console RX/TX state machine ----
+
 #define CONSOLE_RX_BUFSZ 512U
 #define CONSOLE_TX_BUFSZ 1024U
 
+// console_rx_ready==1 encodes either 1..BUFSZ bytes or a 0-byte Ctrl-D EOF token.
 static char   console_rx_buf[CONSOLE_RX_BUFSZ];
 static uint32 console_rx_off;
 static uint32 console_rx_len;
@@ -446,6 +453,7 @@ static uint32 console_tx_chunk;
 
 static uint64 console_cookie_seq;
 
+// Pack non-zero seq in upper 56 bits + tag in low byte (distinct from FS slots).
 static uint64
 alloc_console_cookie(uint64 tag)
 {
@@ -559,6 +567,7 @@ pump_console_waiters(void)
     (void)console_step_read(cur.rcvid, cur.len);
   }
 
+  // Prune dead/invalid waiters before CONSOLE_OP_READ to avoid orphan async reads.
   for(;;){
     struct io_waiter *w = oldest_waiter(WAIT_CONSOLE_READ, -1);
     if(w == 0)
@@ -627,6 +636,7 @@ vfs_console_on_rx_done(const struct ipc_async_done *done)
     return;
   }
 
+  // Preserve status==0 as a valid Ctrl-D EOF.
   console_rx_off = 0;
   console_rx_len = (uint32)done->reply.status;
   console_rx_ready = 1;
@@ -648,6 +658,7 @@ find_console_write_waiter(uint64 rcvid)
 void
 pump_console_write_waiters(void)
 {
+  // Only one async TX chunk may own console_tx_buf at a time.
   if(console_tx_inflight)
     return;
 
@@ -733,6 +744,7 @@ vfs_console_on_tx_done(const struct ipc_async_done *done)
     return;
   }
 
+  // Waiter may be absent if caller exited mid-TX; still advance next writer.
   struct io_waiter *w = find_console_write_waiter(target_rcvid);
   if(w != 0){
     if(done->ipc_ret != EIPC_OK ||
@@ -828,6 +840,7 @@ handle_hook_exit(const struct ipc_request_msg *req)
 
   int pid = (int)req->data[0];
 
+  // Abort async ops first so draining completions keep their own vfs_file pins.
   vfs_async_on_proc_exit(pid);
 
   int had_console_read_waiter = 0;

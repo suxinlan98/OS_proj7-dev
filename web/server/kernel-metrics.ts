@@ -15,6 +15,8 @@ import type {
   KernelSourceSubsystemStat,
 } from '../shared/protocol.js';
 
+// ---- ELF64 Parser & Microkernel Symbol Gate ----
+
 const ELF_MAGIC_0 = 0x7f;
 const ELF_MAGIC_1 = 0x45; // 'E'
 const ELF_MAGIC_2 = 0x4c; // 'L'
@@ -63,6 +65,7 @@ const ELF_FORBIDDEN_SYMBOL_RULES: ReadonlyArray<{
   },
 ];
 
+// Early-boot and panic serial primitives exempted from the UART/console symbol ban.
 const ELF_ALLOWED_SYMBOLS = new Set([
   'early_putc',
   'consputc',
@@ -91,6 +94,7 @@ export function countTextLines(content: string): number {
   return lines;
 }
 
+// Bounds-check 64-bit ELF integers before narrowing from bigint to number.
 function toSafeNumber(v: bigint, limit: number): number | null {
   if (v < 0n || v > BigInt(limit)) return null;
   return Number(v);
@@ -212,6 +216,7 @@ export function parseKernelElfBuffer(buf: Buffer): ParsedKernelElf {
     throw new Error('ELF binary is missing .text section');
   }
 
+  // Stripped ELFs leave rulesChecked at 0 so the symbol gate fails closed.
   const definedSymbols = new Set<string>();
   let rulesChecked = 0;
 
@@ -239,6 +244,7 @@ export function parseKernelElfBuffer(buf: Buffer): ParsedKernelElf {
       const stInfo = buf[symOff + 4];
       const stShndx = buf.readUInt16LE(symOff + 6);
       const stType = stInfo & 0x0f;
+      // Skip undefined refs, section/file metadata, and arch mapping symbols ($x/$d).
       if (stShndx === SHN_UNDEF || stType === STT_SECTION || stType === STT_FILE) {
         continue;
       }
@@ -309,6 +315,7 @@ export function readKernelArchElfMetrics(repoRoot: string, arch: Arch): KernelAr
     };
   }
 
+  // Sanity-cap ELF reads at 64 MiB to protect server memory from corrupt outputs.
   if (!st.isFile() || st.size > 64 * 1024 * 1024) {
     return {
       arch,
@@ -365,6 +372,8 @@ export function readKernelArchElfMetrics(repoRoot: string, arch: Arch): KernelAr
   }
 }
 
+// ---- Source LOC Scanner ----
+
 export function readKernelSourceMetrics(repoRoot: string): KernelSourceMetrics {
   const kernelRoot = path.join(repoRoot, 'src', 'kernel');
   const subsystemMap = new Map<string, { files: number; lines: number }>();
@@ -389,6 +398,7 @@ export function readKernelSourceMetrics(repoRoot: string): KernelSourceMetrics {
       if (ent.isDirectory()) {
         walk(abs, rel);
       } else if (ent.isFile()) {
+        // Separate impl units (.c/.S) from headers (.h) and bucket arch/<target> separately.
         const isImpl = ent.name.endsWith('.c') || ent.name.endsWith('.S');
         const isHeader = ent.name.endsWith('.h');
         if (!isImpl && !isHeader) continue;

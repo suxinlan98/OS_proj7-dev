@@ -42,6 +42,11 @@ enum svc_id {
   SVC_COUNT
 };
 
+// Supervision states:
+//   CLOSED  - endpoint permanently closed (circuit-broken or missing dep)
+//   DOWN    - exited/unstarted, awaiting dependencies or restart backoff
+//   PROBING - process resumed, async ping in flight with timeout
+//   READY   - ping-verified live service
 enum svc_state {
   SVC_CLOSED = 0,
   SVC_DOWN,
@@ -285,6 +290,9 @@ tick_before(uint a, uint b)
   return (int)(a - b) < 0;
 }
 
+// ---- Time, cookie, and notification helpers ----
+
+// Async cookie: bit 0 == 0 for timer sleeps, bit 0 == 1 for probes (svc_id in bits 1..7).
 static uint64
 alloc_timer_cookie(void)
 {
@@ -343,6 +351,7 @@ notify_service(enum svc_id target, uint64 bits)
   }
 }
 
+// Permanently close master ep (clients see EIPC_DEAD) and notify dependent.
 static void
 close_svc_endpoint(enum svc_id id)
 {
@@ -360,6 +369,8 @@ close_svc_endpoint(enum svc_id id)
   if(was_ready && svcs[id].down_notify != 0)
     notify_service(svcs[id].notify_svc, svcs[id].down_notify);
 }
+
+// ---- Process exit reaping & crash accounting ----
 
 static void
 note_user_child_exit(int wpid)
@@ -425,6 +436,7 @@ reap_service_exits(void)
   if(reaped_mask == 0)
     return reaped;
 
+  // Notify dependents of READY->DOWN transitions only after the whole batch updates.
   for(int id = 0; id < SVC_COUNT; id++){
     if((was_ready_mask & SVC_BIT(id)) && svcs[id].down_notify != 0)
       notify_service(svcs[id].notify_svc, svcs[id].down_notify);
@@ -454,6 +466,7 @@ reap_service_exits(void)
     }
     svc_last_restart[id] = now;
 
+    // Linear backoff on repeat crashes, except timerd (drives init's own timers).
     if(id != SVC_TIMER &&
        svc_crash_streak[id] > 1 &&
        svc_crash_streak[id] <= SVC_MAX_RAPID_RESTARTS){
@@ -496,6 +509,7 @@ srv_strcopy(char *dst, const char *src, uint max)
   dst[i] = '\0';
 }
 
+// Adaptive chunk halving avoids faulting past page ends for short names.
 static int
 read_srv_cstr_grant(const struct ipc_request_msg *req, char *dst, uint32 cap_len)
 {
@@ -524,6 +538,7 @@ read_srv_cstr_grant(const struct ipc_request_msg *req, char *dst, uint32 cap_len
   return -1;
 }
 
+// Restricted to callers holding SRV_BADGE_QUERY.
 static void
 handle_srv_query(const struct ipc_request_msg *req)
 {
@@ -715,6 +730,8 @@ has_pending_services(void)
   return 0;
 }
 
+// ---- Service spawning & async recovery state machine ----
+
 // Cold-create, ELF-load, authorize, register, and resume one service process.
 // Returns child PID (> 0) on success, or -1 on pre-resume failure (rolling back
 // any CREATED task via proc_abort so zero zombie or capability state leaks).
@@ -725,6 +742,7 @@ spawn_service_process(enum svc_id id)
   if(!service_deps_open(id) || !init_archive_has(m->name))
     return -1;
 
+  // Advance vfsd->FS badge epoch so FS daemons reject stale prior-instance handles.
   uint64 vfs_epoch = 0;
   for(int i = 0; i < m->ncaps; i++){
     if(m->caps[i].flags & CAP_TMPL_VFS_EPOCH){
@@ -817,6 +835,7 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
   const struct svc_manifest *m = &svcs[id];
   int pid = svc_pids[id];
 
+  // Failed/dead probe: kill wedged instance so proc_reap() drives retry.
   if(done->ipc_ret != EIPC_OK || done->reply.status != 0){
     if(pid > 0)
       (void)proc_kill(pid);
@@ -832,6 +851,7 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
 
   if(m->restart_notify != 0)
     notify_service(m->notify_svc, m->restart_notify);
+  // Coalesce and fan out restart notifies to vfsd for ready SVC_BLK-backed FS daemons.
   if(id == SVC_BLK){
     uint64 fanout[SVC_COUNT];
     memset(fanout, 0, sizeof(fanout));
@@ -848,6 +868,7 @@ handle_probe_done(enum svc_id id, const struct ipc_async_done *done)
     }
   }
 
+  // Reopen init stdio once vfsd or the console pipeline comes back.
   if((id == SVC_VFS ||
       (!init_stdio_ok && (m->flags & SVC_FLAG_STDIO_DEP))) &&
      console_alive()){
@@ -885,6 +906,8 @@ drain_async_events(void)
   return progressed;
 }
 
+// Enforce probe timeout, circuit-break dead deps/crash-loops, gate on ready_deps
+// + backoff, then respawn and submit async ping (killing child if probe fails).
 static int
 step_one_service(enum svc_id id)
 {
@@ -981,6 +1004,7 @@ step_services(void)
   return progressed;
 }
 
+// FORK_CLEAN_CAPS gives sh only public client caps, never master endpoints.
 static int
 try_spawn_shell(void)
 {
@@ -1071,6 +1095,7 @@ arm_supervisor_timer(void)
   if(svc_state[SVC_TIMER] != SVC_READY || timerd_cli_cap < 0)
     return 0;
 
+  // Bound sleep to INIT_TIMER_MAX_STEP; allow <= 2 overlapping sleeps when shortening.
   uint rem = earliest - now;
   uint delta = (rem > INIT_TIMER_MAX_STEP) ? INIT_TIMER_MAX_STEP : rem;
   uint want_tick = now + delta;
@@ -1190,6 +1215,7 @@ main(void)
         break;
     }
 
+    // Fall back to brief tick poll while timerd itself is restarting.
     if(svc_state[SVC_TIMER] == SVC_DOWN && svc_eps[SVC_TIMER] >= 0){
       uint t0 = (uint)uptime();
       while((uint)uptime() == t0){

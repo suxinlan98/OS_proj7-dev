@@ -23,6 +23,7 @@
 #include "user/srv/fs_server.h"
 #include "user/lib/bcache.h"
 
+// Single-group ext2: 1 KiB blocks, root 2, direct + single/double indirect (no [14]).
 #define EXT2_SUPER_OFFSET 1024U
 #define EXT2_SUPER_MAGIC  0xEF53U
 #define EXT2_ROOT_INO     2U
@@ -38,6 +39,7 @@
 #define EXT2_FT_REG_FILE  1U
 #define EXT2_FT_DIR       2U
 
+// VALID_FS = clean unmount; ERROR_FS forces fsck. Single-block bitmaps cap fsck at 8192.
 #define EXT2_VALID_FS     0x0001U
 #define EXT2_ERROR_FS     0x0002U
 #define EXT2_FSCK_MAX_BITS (BLK_BSIZE * 8U)
@@ -108,6 +110,7 @@ struct ext2_dinode {
   uchar  i_osd2[12];
 } __attribute__((packed));
 
+// rec_len spans slack/deleted gaps; inode==0 unused; name not NUL-terminated.
 struct ext2_dirent {
   uint   inode;
   ushort rec_len;
@@ -116,6 +119,7 @@ struct ext2_dirent {
   char   name[EXT2_NAME_MAX];
 } __attribute__((packed));
 
+// faulted latches metadata I/O errors into FS_ERR_ROFS and s_state=ERROR_FS.
 struct ext2_fs {
   int    used;
   int    faulted;
@@ -126,6 +130,7 @@ struct ext2_fs {
   struct ext2_group_desc gd;
 };
 
+// vfs_refs keeps unlinked-while-open inodes (nlink==0) alive until FORGET.
 struct ext2_inode {
   int    used;
   uint   inum;
@@ -310,6 +315,7 @@ ext2_write_group(void)
          (int)sizeof(ext2fs.gd) ? 0 : -1;
 }
 
+// One-way latch: marks ERROR_FS for next mount's fsck and forces ROFS.
 static void
 ext2_fail_metadata_io(void)
 {
@@ -434,6 +440,7 @@ ext2_write_u32(uint bno, uint idx, uint val)
   return rc;
 }
 
+// zero_data=0 skips pre-zeroing for aligned full-block overwrites.
 static int
 ext2_alloc_block_opt(int zero_data, uint *bno_out)
 {
@@ -606,6 +613,7 @@ ext2_free_inode(uint inum)
     }
   }
 
+  // Always scrub dinode even if bitmap bit was already clear.
   struct ext2_dinode di;
   memset(&di, 0, sizeof(di));
   if(ext2_write_dinode(inum, &di) < 0){
@@ -617,6 +625,7 @@ ext2_free_inode(uint inum)
 
 // ---- Block mapping & truncation ----
 
+// Rolls back newly allocated outer/inner indirect blocks on ENOSPC or I/O error.
 static int
 ext2_bmap_double(struct ext2_inode *ei, uint bn, int alloc, int zero_data,
                  uint *bno_out)
@@ -808,6 +817,7 @@ ext2_read_u32_try(uint bno, uint idx, uint *val_out)
   return FS_OK;
 }
 
+// Non-blocking bmap for pipelined reads; returns FS_ERR_AGAIN on miss.
 static int
 ext2_bmap_try(struct ext2_inode *ei, uint bn, uint *bno_out)
 {
@@ -1013,6 +1023,7 @@ ext2_remove_dirent(uint entry_off)
       break;
     if(pos == target_pos){
       de->inode = 0;
+      // Coalesce following unused record, then fold into prev (offset 0 stays placeholder).
       uint next_pos = pos + de->rec_len;
       if(next_pos < ext2fs.block_size){
         struct ext2_dirent *nxt = (struct ext2_dirent *)(bp->data + next_pos);
@@ -1275,6 +1286,8 @@ ext2_validate_group(const struct ext2_super *sb,
 
 // ---- Single-group ext2 fsck & repair engine ----
 
+// ---- Single-group ext2 fsck & repair engine ----
+// BSS scratch tables avoid overflowing small user stack.
 static uchar  fsck_bmap[BLK_BSIZE];
 static uchar  fsck_imap[BLK_BSIZE];
 static uchar  fsck_dir_bmap[BLK_BSIZE];
@@ -1360,6 +1373,7 @@ ext2_fsck_dinode_bmap(const struct ext2_dinode *di, uint bn,
   return FS_OK;
 }
 
+// Pre-mark reserved system inodes' blocks so Pass 2 catches cross-links.
 static int
 ext2_fsck_mark_reserved_inode(const struct ext2_dinode *di, uint first_user_bno)
 {
@@ -1411,6 +1425,7 @@ ext2_fsck_mark_reserved_inode(const struct ext2_dinode *di, uint first_user_bno)
   return 0;
 }
 
+// Zero out-of-range, cross-linked, or unsupported triple-indirect (slot 14) pointers.
 static int
 ext2_fsck_claim_inode_blocks(struct ext2_dinode *di, uint first_user_bno,
                              uint *fs_blocks_out, int *di_dirty, uint *repairs)
@@ -1665,6 +1680,7 @@ ext2_fsck_volume(uint *repairs_out)
         return brc;
       if(bno == 0)
         continue;
+      // Skip already-scanned dir blocks to avoid double-counting nlink on cross-links.
       uint dbit = bno - first_bno;
       if(ext2_test_bit(fsck_dir_bmap, dbit))
         continue;
@@ -2014,6 +2030,7 @@ ext2_op_mount(void *ctx, uint dev, uint64 vol_blocks, struct fs_node_info *root_
     return (rrc != FS_OK) ? rrc : FS_ERR_IO;
   }
 
+  // Clear VALID_FS before serving so a crash forces fsck.
   ext2fs.sb.s_state = 0;
   if(ext2_write_super() < 0 || bcache_flush(&bc) < 0){
     ei_free_slot(root);
@@ -2046,6 +2063,7 @@ ext2_op_unmount(void *ctx)
           ext2_reclaim_inode(&itable[i]);
       }
     }
+    // Preserve earlier fault, but surface FS_ERR_IO if unmount itself fails.
     if(!ext2fs.faulted){
       ext2fs.sb.s_state = EXT2_VALID_FS;
       if(ext2_write_super() < 0 || ext2_commit_flush() < 0)
@@ -2131,6 +2149,7 @@ ext2_op_lookup(void *ctx, uint64 dir_inum, const char *name, uint nlen,
   return FS_OK;
 }
 
+// Rolls back dirent/block/inode on failure; latches fault after dirent is visible.
 static int
 ext2_op_create(void *ctx, uint64 dir_inum, const char *name, uint nlen,
                short type, int open_existing, struct fs_node_info *out)
@@ -2355,6 +2374,7 @@ ext2_op_link(void *ctx, uint64 target_inum, uint64 dir_inum,
   if(frc != FS_ERR_NOENT)
     return frc;
 
+  // Bump nlink before adding dirent so a crash leaks count, never a dangling entry.
   target->nlink++;
   if(ext2_sync_inode(target) < 0){
     target->nlink--;
@@ -2464,6 +2484,7 @@ ext2_readdir_to_grant(struct ext2_inode *ei, uint64 rcvid, uint *off, uint n)
         break;
       }
 
+      // Release bp before grant copy; commit staged_off to *off only on success.
       if(blen + reclen > sizeof(readdir_batch)){
         bcache_relse(&bc, bp);
         bp = 0;
@@ -2536,6 +2557,7 @@ ext2_op_read(void *ctx, uint64 rcvid, uint64 inum,
       struct bbuf *bp = bcache_try_read(&bc, bno, &st);
       if(bp == 0){
         if(st > 0){
+          // Pipeline up to BCACHE_PIPE_SLOTS blocks ahead before yielding FS_ERR_AGAIN.
           uint end_off = off + (end_tot - tot);
           uint last_bn = (end_off - 1) / ext2fs.block_size;
           for(uint pbn = bn + 1; pbn <= last_bn && pbn < bn + BCACHE_PIPE_SLOTS; pbn++){
@@ -2606,6 +2628,7 @@ ext2_op_write(void *ctx, uint64 rcvid, uint64 inum, uint off, uint n)
       err = FS_ERR_INVAL;
       break;
     }
+    // Full-block overwrites skip zeroing and prior read; fault if alloc preceded 0B error.
     int full_blk = (off % ext2fs.block_size == 0 && m == ext2fs.block_size);
     uint old_blocks = ei->nblocks;
     uint bno = 0;
@@ -2680,6 +2703,7 @@ ext2_op_trunc(void *ctx, uint64 inum)
   return (ext2_commit_flush() < 0) ? FS_ERR_IO : FS_OK;
 }
 
+// Defer reclamation of nlink==0 inode until vfs_refs reaches 0.
 static void
 ext2_op_forget(void *ctx, uint64 inum, uint64 nlookup)
 {

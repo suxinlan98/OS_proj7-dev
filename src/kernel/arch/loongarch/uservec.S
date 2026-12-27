@@ -4,6 +4,8 @@
 .globl uservec
 .align 4
 
+# CSR.EENTRY for PLV3 (mapped via DMWIN0). CSR.SAVE0 holds TRAPFRAME VA
+# while in user space; swap with $a0 to save all GPRs before switching stacks.
 uservec:    
         csrwr  $a0, LOONGARCH_CSR_SAVE0
 
@@ -41,6 +43,7 @@ uservec:
         csrrd  $t0, LOONGARCH_CSR_SAVE0
         st.d   $t0, $a0, 24
 
+        # Load kernel fields while TRAPFRAME is still mapped under user PGDL.
         ld.d   $sp, $a0, 248
 
         ld.d   $tp, $a0, 272
@@ -61,6 +64,8 @@ uservec:
 1:
         jirl   $zero, $t0, 0
 
+# userret(trapframe, pgdl, csr_asid): switch to user PGDL/ASID (flushing TLB
+# on ASID 0 fallback), restore user GPRs, and return to PLV3 via ertn.
 .globl userret
 userret:
         andi   $t0, $a2, 0x3ff

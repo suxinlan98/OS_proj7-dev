@@ -27,6 +27,8 @@ static int cached_procd_cap = -1;
 static int cached_timerd_cap = -1;
 static int cached_srvd_cap = -1;
 
+// Lazily cached service endpoints; RPC helpers retry once on EIPC_INVAL/PERM
+// only if ipc_cap_find() returns a new slot (nc != c) after a restart.
 int
 vfs_cap(void)
 {
@@ -218,6 +220,8 @@ proc_fork_cfg(int flags, int tier, const struct pm_cap_spec *caps, int ncaps)
     rc = ulib_pm_call(&req, &resp);
   }
 
+  // procd resumes child with PM_FORK_CHILD_RET; clear inherited caches
+  // when FORK_CLEAN_CAPS stripped the child's capability table.
   if(rc == PM_FORK_CHILD_RET){
     if(flags & FORK_CLEAN_CAPS){
       cached_vfs_cap = -1;
@@ -412,6 +416,8 @@ ulib_vfs_call_grant(const struct ipc_request_msg *req, struct ipc_reply_msg *res
   return rc;
 }
 
+// Pre-validates initial stack layout fits USERSTACK * PGSIZE; spills large
+// arg/env blobs to temporary sbrk pages (rolled back on failure).
 int
 execve(const char *path, char **argv, char **envp)
 {
@@ -879,6 +885,7 @@ strlen(const char *s)
   return n;
 }
 
+// May-alias 64-bit word type for strict-aliasing-safe bulk memory loops.
 typedef uint64 __attribute__((__may_alias__)) u64_alias;
 
 void*
@@ -914,6 +921,7 @@ strchr(const char *s, char c)
   return 0;
 }
 
+// Caches fstat(0) in stdin_kind; open/close/dup/pipe invalidate it on fd 0.
 char*
 gets(char *buf, int max)
 {
@@ -944,6 +952,7 @@ gets(char *buf, int max)
     }
   }
 
+  // Non-device stdin reads 1 byte at a time so bytes after '\n' stay unread.
   for(i=0; i+1 < max; ){
     cc = read(0, &c, 1);
     if(cc < 1)
@@ -990,6 +999,7 @@ atoi(const char *s)
   return n;
 }
 
+// Overlap-safe: copies backward when src < dst < src + rem.
 void*
 memmove(void *vdst, const void *vsrc, int n)
 {

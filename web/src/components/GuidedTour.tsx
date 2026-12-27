@@ -78,6 +78,7 @@ export function GuideSpotlight({
         ? Math.max(80, deckEl.getBoundingClientRect().top - cBox.top - 4)
         : cBox.height - 4;
 
+      // Reserve 40px at top to stay clear of the MOD.A tab header bar.
       const rawLeft = tBox.left - cBox.left - pad;
       const rawTop = tBox.top - cBox.top - pad;
       const left = Math.max(4, Math.min(cBox.width - 24, rawLeft));
@@ -104,6 +105,7 @@ export function GuideSpotlight({
       setRect({ left, top, width, height, beaconPos });
     };
 
+    // Coalesce bursty resize/scroll events to one layout read per animation frame.
     const scheduleMeasure = () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
@@ -112,6 +114,7 @@ export function GuideSpotlight({
       });
     };
 
+    // Delayed second pass captures final positions after tab transitions and font loads.
     scheduleMeasure();
     const settleTimer = window.setTimeout(scheduleMeasure, 90);
 
@@ -123,6 +126,7 @@ export function GuideSpotlight({
     if (targetEl) ro.observe(targetEl);
 
     window.addEventListener('resize', scheduleMeasure);
+    // Capture-phase scroll listener catches inner scrollable panels.
     container.addEventListener('scroll', scheduleMeasure, true);
 
     return () => {
@@ -158,6 +162,7 @@ export function GuideSpotlight({
   );
 }
 
+// `slowMotion` only paces UI animations and phase banners, never guest metrics.
 interface GuidedTourDeckProps {
   open: boolean;
   arch: Arch;

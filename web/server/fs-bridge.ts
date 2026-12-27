@@ -6,9 +6,12 @@ import type { FsckResult, FsEntry, VolumeId } from '../shared/protocol.js';
 import type { QemuSession } from './qemu-session.js';
 import { parseLsOutput } from './telemetry-parser.js';
 
+// Strict whitelist for unquoted xv6 sh.c tokens and denylist of control bytes
+// intercepted by consoled line discipline or QEMU monitor (\x01).
 const SAFE_PATH_RE = /^\/[A-Za-z0-9._/-]*$/;
 const DISALLOWED_TEXT_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
+// Enforces 8 KiB cap and rejects bytes that trigger EOF (Ctrl-D), line clear (Ctrl-U), or QEMU escape.
 export function validateTextContent(content: string): number {
   if (typeof content !== 'string') {
     throw new Error('文件内容必须为字符串');
@@ -40,6 +43,7 @@ export function validateGuestPath(rawPath: string): string {
   return cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : '/';
 }
 
+// High-level guest FS controller backed by QemuSession's single-flight UART queue.
 export class FsBridge {
   private readonly session: QemuSession;
 
@@ -165,6 +169,7 @@ export class FsBridge {
     return { src: safeSrc, dst: safeDst, raw: res.body };
   }
 
+  // Records both clean offline repairs and mounted-volume safety rejections.
   async runFsck(volume: 'ext2' | 'fat32'): Promise<FsckResult> {
     const snap = this.session.getSnapshot();
     const wasMounted = snap.volumes[volume].mounted;

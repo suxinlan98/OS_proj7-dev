@@ -7,6 +7,10 @@
 //   4. Pipe multi-writer EOF on crash/kill, broken pipe & 16 KiB streaming
 //   5. Crash reclamation on open-unlinked files & bad-pointer resilience
 //   6. Privilege & hook-spoofing isolation checks
+//   6b. heap_base sbrk floor & unmapped stack guard page enforcement
+//   7. Async VFS multi-backend concurrency, non-blocking fsck/mount & shared-FD order
+//   8. Dynamic page-pooled vfiles/pipes & physical page reclamation
+//   9. POSIX ETXTBSY mutual exclusion between writable FDs and streaming exec
 //
 
 #include "kernel/include/types.h"
@@ -21,6 +25,8 @@
 #include "abi/srv_abi.h"
 #include "abi/vfs_abi.h"
 #include "user/lib/user.h"
+
+// ---- Basic FD Allocation, Shared Offsets & Fork Lifecycle ----
 
 static void
 fail(const char *msg)
@@ -215,6 +221,8 @@ test_fork_parent_immediate_exit(void)
   pause(1);
   printf("OK\n");
 }
+
+// ---- Pipe Semantics, Crash Reclamation & Pointer Safety ----
 
 static void
 test_pipe_eof_crash_and_streaming(void)
@@ -478,6 +486,8 @@ test_unlinkopen_crash_and_badptr(void)
   printf("OK\n");
 }
 
+// ---- Privilege Isolation, Service Directory & Exec OOM ----
+
 static void
 test_privilege_isolation(void)
 {
@@ -739,6 +749,7 @@ test_privilege_isolation(void)
   }
   close(imp_in[0]);
   close(imp_out[1]);
+  // Wait for /ext2d (hard-linked /cat) to finish exec() before checking proc tables.
   char imp_ch = 'Q', imp_echo = 0;
   if(write(imp_in[1], &imp_ch, 1) != 1 ||
      read(imp_out[0], &imp_echo, 1) != 1 ||
@@ -961,6 +972,8 @@ test_heap_base_and_stack_guard(void)
   printf("OK\n");
 }
 
+// ---- Async VFS Concurrency & Shared-FD Serialization ----
+
 static uchar fd_async_wbuf[20480];
 static uchar fd_async_rbuf[20480];
 
@@ -1173,6 +1186,8 @@ test_async_vfs_concurrency(void)
   printf("fdtest: ASYNC_VFS_CONCURRENCY_OK=%d\n", verified_bytes);
 }
 
+// ---- Dynamic Page-Pooled vfiles & Pipes ----
+
 #define DYN_POOL_FILES     8
 #define DYN_POOL_FILE_LEN  128
 #define DYN_POOL_WORKERS   18
@@ -1304,6 +1319,7 @@ test_dynamic_vfile_and_pipe_pools(void)
     if(pid == 0){
       close(ready_p[0]);
       close(rel_p[1]);
+      // Pack barrier FDs into 0..1 to fit 5 pipes (10 FDs) + 4 files within NOFILE=16.
       close(0);
       close(1);
       close(2);
@@ -1568,6 +1584,8 @@ test_dynamic_vfile_and_pipe_pools(void)
   printf("OK (vfiles=260 pipes=93 free=%d)\n", free1);
 }
 
+// ---- POSIX ETXTBSY Mutual Exclusion ----
+
 static void
 copy_file_exact(const char *src, const char *dst)
 {
@@ -1595,6 +1613,7 @@ copy_file_exact(const char *src, const char *dst)
     fail("copy_file_exact read failed");
 }
 
+// Extend trailing PT_LOAD so cold-cache streaming exec() widens the ETXTBSY window.
 static uint64
 build_padded_echo_elf(const char *dst, uint64 extra_bytes)
 {

@@ -57,6 +57,7 @@ hal_irq_mask_pending(int irq)
   (void)irq;
 }
 
+// PLIC completion implicitly unmasks delivery, so reenable is unused.
 void
 hal_irq_complete_on_hart(int hart, int irq, int reenable)
 {
@@ -64,6 +65,7 @@ hal_irq_complete_on_hart(int hart, int irq, int reenable)
   plic_complete_on_hart(hart, irq);
 }
 
+// Triggers M-mode MSIP; ipi_mvec relays to S-mode SSIP to wake wfi.
 void
 hal_send_ipi(int cpu)
 {
@@ -128,6 +130,7 @@ hal_dev_region(int dev_id, int region, uint64 *pa, uint64 *size, int *writable)
   return -1;
 }
 
+// No PCI Bus Master gating on MMIO-only RISC-V QEMU virt.
 int
 hal_dev_set_bus_master(int dev_id, int enable)
 {
@@ -136,6 +139,7 @@ hal_dev_set_bus_master(int dev_id, int enable)
   return -1;
 }
 
+// Identity-mapped kernel VA == DMA bus PA on RISC-V.
 uint64
 hal_kva_to_bus_pa(void *kva)
 {

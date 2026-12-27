@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
+// Verify unlinked open FDs stay usable and isolated from a recreated path until closed.
 #include "kernel/include/types.h"
 #include "include/stat.h"
 #include "user/lib/user.h"

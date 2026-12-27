@@ -45,6 +45,8 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..', '..');
 
+// ---- Telemetry, Output & Relay Inference ----
+
 describe('telemetry-parser', () => {
   it('parses init restart, crash loop, sh start, and procdump lines', () => {
     expect(parseTelemetryLine('$ init: restarted ext2d (pid 18)')).toEqual({
@@ -358,6 +360,8 @@ describe('telemetry-parser', () => {
   });
 });
 
+// ---- Guest Path & Content Validation ----
+
 describe('fs-bridge path and content validation', () => {
   it('accepts safe guest paths and rejects traversal / shell metacharacters', () => {
     expect(validateGuestPath('/mnt/demo.txt')).toBe('/mnt/demo.txt');
@@ -383,6 +387,8 @@ describe('fs-bridge path and content validation', () => {
     expect(() => validateTextContent('hi\x7f')).toThrow();
   });
 });
+
+// ---- Source Reader Sandbox & Catalog Anchors ----
 
 describe('source-reader security whitelist', () => {
   it('resolves dynamic symbol anchors and verifies every catalog SourceLink against live src/', () => {
@@ -476,6 +482,9 @@ describe('source-reader security whitelist', () => {
   });
 });
 
+// ---- HTTP API Validation & Static Range Serving ----
+
+// Raw node:http client for inspecting exact status codes, headers, and byte bodies.
 function rawHttp(
   port: number,
   method: string,
@@ -658,6 +667,9 @@ describe('HTTP API validation and static Range serving', () => {
   });
 });
 
+// ---- Kernel ELF64 Parser & Source LOC Metrics ----
+
+// Synthetic little-endian ELF64 builder for clean, polluted, and stripped tests.
 function buildSyntheticElf64(opts: {
   textSize: number;
   rodataSize?: number;

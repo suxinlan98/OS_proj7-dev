@@ -21,8 +21,11 @@ import type {
 } from '../../shared/protocol';
 import { consoleApi } from '../lib/api';
 
+// ---- Walkthrough Types & Host Callbacks ----
+
 export type GuideTab = 'topology' | 'volumes' | 'benchmark' | 'ipc_lab';
 
+// Step 8 delegates its outline to TopologyGraph's stair-step SVG polygon.
 export type GuideSpotlightTargetId =
   | 'topo-dag'
   | 'topo-fs-tier'
@@ -59,6 +62,7 @@ export interface GuideStep {
   keyPoints: Array<{ label: string; text: string }>;
   actionLabel: string;
   actionHint: string;
+  // When true, UI warns or auto-resets if any service is already fused.
   requiresCleanServices?: boolean;
   sourceTitle: (arch: Arch) => string;
   sources: (arch: Arch) => SourceLink[];
@@ -83,10 +87,13 @@ export interface GuideActionOutcome {
 
 const SLOW_PHASE_BEAT_MS = 1100;
 
+// Paces browser UI between RPCs so guest wallMs/recoveryMs remain untainted.
 function pauseIfSlow(isSlow: () => boolean): Promise<void> {
   if (!isSlow()) return Promise.resolve();
   return new Promise((resolve) => window.setTimeout(resolve, SLOW_PHASE_BEAT_MS));
 }
+
+// ---- 8-Step Walkthrough Definitions ----
 
 export const GUIDE_STEPS: GuideStep[] = [
   {
@@ -331,6 +338,8 @@ export const GUIDE_STEPS: GuideStep[] = [
   },
 ];
 
+// ---- Live QEMU Step Action Runner ----
+
 export async function executeGuideStepAction(
   stepId: string,
   arch: Arch,
@@ -397,6 +406,7 @@ export async function executeGuideStepAction(
       }
       await pauseIfSlow(isSlow);
 
+      // Check /fat before /mnt to prove zero blast radius prior to ext2 recovery.
       phase('[3/4] 读取 /fat/copy.txt 验证无关卷零中断…');
       const fatRead = await consoleApi.readFile('/fat/copy.txt');
       await pauseIfSlow(isSlow);
@@ -499,6 +509,7 @@ export async function executeGuideStepAction(
     case 'step_07_benchmark': {
       host.setActiveTab('benchmark');
       phase('实机执行 ext2 vfsbench 并刷新 ELF/LOC 指标…');
+      // Rescan disk ELF/LOC concurrently with guest benchmark to shorten wall wait.
       const [{ kernelMetrics }, { results }] = await Promise.all([
         consoleApi.getMetrics(),
         consoleApi.runBench('ext2'),

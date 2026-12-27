@@ -86,6 +86,7 @@ la_pci_init(void)
       memset(cur_bar_sz, 0, sizeof(cur_bar_sz));
       int alloc_failed = 0;
 
+      // Probe 6 BARs via write-all-1s sizing; 64-bit BARs consume two slots.
       for(int i = 0; i < 6; i++){
         uint off = LA_PCI_BAR0 + (uint)i * 4U;
         volatile uint32 *bar_lo = (volatile uint32 *)(cfg + off);
@@ -174,6 +175,8 @@ la_pci_init(void)
       *cmd = (uint16)(LA_PCI_CMD_IO | LA_PCI_CMD_MEMORY);
       io_fence();
 
+      // Bind the first Red Hat/QEMU VirtIO-blk PCI function (legacy 0x1001 or
+      // modern 0x1042) to DEV_ID_BLK0, exposing ECAM RO and valid BARs RW.
       if(vendor == 0x1af4U && (device == 0x1001U || device == 0x1042U)){
         if(blk_seen == 0){
           struct la_pci_dev *d = &la_pci_devs[DEV_ID_BLK0];
@@ -207,6 +210,7 @@ hal_dev_init(void)
   la_pci_init();
 }
 
+// EXTIOI routing is programmed globally.
 void
 hal_intr_inithart(void)
 {
@@ -228,6 +232,7 @@ hal_irq_complete(uint64 irq)
   extioi_complete(irq);
 }
 
+// Enable upstream (LS7A) before downstream (EXTIOI); disable in reverse order.
 void
 hal_irq_enable(int irq)
 {
@@ -274,6 +279,8 @@ hal_irq_complete_on_hart(int hart, int irq, int reenable)
 
 static int la_ncpus = 1;
 
+// Send action-0 IPI via IOCSR_IPI_SEND (bit 31: wait, bits 25:16: target CPU).
+// Bounds-checked against fw_cfg la_ncpus to avoid QEMU loongarch_ipi faults.
 void
 hal_send_ipi(int cpu)
 {
@@ -284,6 +291,7 @@ hal_send_ipi(int cpu)
                LOONGARCH_IOCSR_IPI_SEND);
 }
 
+// QEMU fw_cfg MMIO selector is big-endian; 16-bit NB_CPUS payload is little-endian.
 #define FW_CFG_DATA       ((volatile uchar *)(FW_CFG_BASE + 0x00))
 #define FW_CFG_CTL        ((volatile ushort *)(FW_CFG_BASE + 0x08))
 #define FW_CFG_SIGNATURE  0x0000U
@@ -331,6 +339,8 @@ hal_boot_secondary(void)
 
   // QEMU LoongArch virt direct-kernel boot parks secondary CPUs in
   // slave_boot_code waiting for mailbox 0 + IPI action 0.
+  // Write the 64-bit physical _entry address into mailbox 0 via two 32-bit
+  // MAIL_SEND halves (index 1 = upper 32 bits, index 0 = lower 32 bits).
   for(int cpu = 1; cpu < la_ncpus; cpu++){
     uint64 hi = (1ULL << 31) | (1ULL << 2) | ((uint64)cpu << 16) |
                 (entry_pa & 0xffffffff00000000ULL);
@@ -374,6 +384,7 @@ hal_dev_info(int dev_id, struct dev_info *out)
   return -1;
 }
 
+// UART0 MMIO and PCI BARs are RW; per-function 4 KiB ECAM is RO.
 int
 hal_dev_region(int dev_id, int region, uint64 *pa, uint64 *size, int *writable)
 {
@@ -429,6 +440,7 @@ hal_dev_set_bus_master(int dev_id, int enable)
   return ((got & (LA_PCI_CMD_MEMORY | LA_PCI_CMD_MASTER)) == exp) ? 0 : -1;
 }
 
+// Strip DMWIN0 cached direct-map bits to convert kernel VA to DMA bus PA.
 uint64
 hal_kva_to_bus_pa(void *kva)
 {

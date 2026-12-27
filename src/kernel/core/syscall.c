@@ -182,6 +182,7 @@ _Static_assert((SYSCALL_MASK_DELEGATABLE & SYSCALL_MASK_ROOT) == 0,
 _Static_assert(((SYSCALL_MASK_DELEGATABLE | SYSCALL_MASK_ROOT) & 1ULL) == 0,
                "syscall bit 0 must remain unused");
 
+// Calls outside p->priv.syscall_mask fail silently with -1.
 void
 syscall(struct proc *p)
 {

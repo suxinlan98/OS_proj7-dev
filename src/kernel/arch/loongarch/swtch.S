@@ -1,3 +1,5 @@
+# void swtch(struct context *old, struct context *new)
+# Saves/restores only LP64 callee-saved regs matching struct context in proc.h.
 .globl swtch
 swtch:
         st.d $ra, $a0, 0

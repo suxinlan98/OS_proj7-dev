@@ -1,3 +1,5 @@
+// Sequential VFS write/read microbenchmark.
+// Usage: vfsbench [path [iters [size_kb]]] (defaults: /vfsbench.tmp, 3, 1024).
 #include "kernel/include/types.h"
 #include "include/stat.h"
 #include "user/lib/user.h"

@@ -1,3 +1,5 @@
+// Copy-on-write clones kernel-supplied environ onto the heap on first mutation.
+
 #include "kernel/include/types.h"
 #include "user/lib/user.h"
 
@@ -61,6 +63,7 @@ env_ensure_owned(int need_extra)
     return 0;
   }
 
+  // First mutation: clone existing kernel-supplied env strings onto the heap.
   int n = 0;
   if(environ != 0){
     while(environ[n] != 0)
@@ -104,6 +107,7 @@ getenv(const char *name)
   return environ[idx] + nlen + 1;
 }
 
+// overwrite == 0 leaves existing entries unchanged.
 int
 setenv(const char *name, const char *value, int overwrite)
 {
@@ -159,6 +163,7 @@ unsetenv(const char *name)
   return 0;
 }
 
+// Empty PATH components and "." resolve against cwd; default PATH is "/".
 int
 execvp(const char *file, char **argv)
 {

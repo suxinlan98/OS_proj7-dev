@@ -10,6 +10,8 @@ import type {
   ServiceId,
 } from './protocol.js';
 
+// ---- Platform Profiles & Format Helpers ----
+
 export interface ArchProfile {
   id: Arch;
   shortLabel: 'RV64' | 'LA64';
@@ -82,6 +84,8 @@ export const ARCH_PROFILES: Record<Arch, ArchProfile> = {
     halQuiesceLine: 443,
   },
 };
+
+// ---- Source Links & Service Diagnostic Catalog (PID 1 init + 9 CPIO services) ----
 
 export interface SourceLink {
   label: string;
@@ -500,6 +504,8 @@ export const SERVICE_CATALOG: Record<ServiceId, ServiceMetadata> = {
   },
 };
 
+// ---- Shared Kernel & Shell Source Anchors ----
+
 export const TOPO_SOURCE_LINK: SourceLink = {
   label: 'ipc.c · EIPC_TOPO 单向拓扑截断',
   path: 'src/kernel/ipc/ipc.c',
@@ -570,6 +576,8 @@ export const KERNEL_SOURCES = (arch: Arch): SourceLink[] => [
     note: 'kexit() 严格按 irq -> DMA 静默 -> devmap/pmem -> dead_queue 非阻塞退出门铃序回收全部资源',
   },
 ];
+
+// ---- Dual-Arch Benchmark Baselines ----
 
 export interface BenchmarkBaselineRow {
   id: 'boot' | 'xv6fs' | 'ext2' | 'fat32' | 'usertests';
@@ -653,6 +661,8 @@ export const BENCHMARK_BASELINES: BenchmarkBaselineRow[] = [
   },
 ];
 
+// ---- In-Guest Invariant Verification Suites ----
+
 export interface InvariantSpec {
   id: InvariantTestId;
   title: string;
@@ -696,6 +706,7 @@ export const INVARIANT_TESTS: InvariantSpec[] = [
 // Static Least-Privilege Capability Contracts (verified against src/user/srv/init.c)
 // =========================================================================
 
+// IPC endpoint rights only (never overloaded for non-IPC kernel objects).
 export type CapRight = 'CAP_R' | 'CAP_W' | 'CAP_N' | 'CAP_GRANT_R' | 'CAP_GRANT_W';
 
 export interface CapGrantEntry {
@@ -745,6 +756,7 @@ const INIT_SPAWN_SOURCE: SourceLink = {
   note: '在 proc_create() 冻结窗内完成 ELF 装载、proc_set_tier、proc_set_priv 与 ipc_cap_grant，失败即 proc_abort 零泄漏回滚',
 };
 
+// Static least-privilege contracts for all 12 selectable topology nodes.
 export const NODE_CAPABILITY_CONTRACTS: Record<SelectableNodeId, NodeCapabilityContract> = {
   init: {
     nodeId: 'init',
@@ -1228,6 +1240,7 @@ export interface IpcLabCaseMeta {
 
 export const IPC_LAB_ORDER: IpcLabCaseId[] = ['badge', 'topo', 'grant', 'async', 'bench'];
 
+// Five live /ipcdemo mechanism demos (attack/defense and async/pipe comparisons).
 export const IPC_LAB_CATALOG: Record<IpcLabCaseId, IpcLabCaseMeta> = {
   badge: {
     id: 'badge',

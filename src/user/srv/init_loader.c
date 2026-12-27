@@ -18,6 +18,7 @@
 #define SVC_MAX_ARCHIVE      16
 #define SVC_MAX_PHDR         32
 
+// SVR4 newc/crc CPIO 110-byte header offsets; header+name and data align to 4B.
 #define CPIO_HDR_LEN         110U
 #define CPIO_S_IFMT          0170000U
 #define CPIO_S_IFREG         0100000U
@@ -28,6 +29,7 @@
 #define CPIO_FILESIZE_OFFSET 54U
 #define CPIO_NAMESIZE_OFFSET 94U
 
+// Linker-generated bounds of embedded services.cpio in .rodata.
 extern const uchar _svc_cpio_start[];
 extern const uchar _svc_cpio_end[];
 
@@ -99,6 +101,7 @@ svc_archive_lookup(const char *name, const uchar **data_out, uint64 *sz_out)
   return -1;
 }
 
+// Parses services.cpio in-place until mandatory "TRAILER!!!" record.
 int
 init_archive_init(void)
 {
@@ -163,6 +166,7 @@ init_archive_has(const char *name)
   return svc_archive_lookup(name, 0, 0) == 0;
 }
 
+// Loads ELF64 + guarded stack into CREATED task pid; caller calls proc_abort() on fail.
 int
 init_load_service(int pid, const char *name, char **sargv,
                   struct proc_exec_commit *cm_out)
@@ -187,6 +191,8 @@ init_load_service(int pid, const char *name, char **sargv,
     return -1;
   memmove(phs, img + elf.phoff, (int)ph_bytes);
 
+  // Pass 1: validate page-aligned, non-overlapping PT_LOAD below DEV_DMA_BASE
+  // and executable entry coverage before mapping any memory.
   int has_load = 0, entry_ok = 0;
   uint64 sz = 0;
   for(int i = 0; i < elf.phnum; i++){
@@ -210,6 +216,7 @@ init_load_service(int pid, const char *name, char **sargv,
   if(!has_load || !entry_ok)
     return -1;
 
+  // Reserve 1 guard page + USERSTACK writable pages below DEV_DMA_BASE.
   uint64 stack_guard_va = PGROUNDUP(sz);
   uint64 stack_bytes = (uint64)(USERSTACK + 1) * PGSIZE;
   if(stack_guard_va < sz ||
@@ -217,6 +224,7 @@ init_load_service(int pid, const char *name, char **sargv,
      stack_guard_va + stack_bytes > DEV_DMA_BASE)
     return -1;
 
+  // Pass 2: map PT_LOAD segments with exact R/W/X perms (BSS zero-filled).
   for(int i = 0; i < elf.phnum; i++){
     struct proghdr *ph = &phs[i];
     if(ph->type != ELF_PROG_LOAD || ph->memsz == 0)

@@ -113,6 +113,7 @@ vput_ext(struct vnode *vp, int send_forget)
   enum fs_type fstype = vp->mnt ? vp->mnt->fstype : FS_NONE;
   uint64 inum = vp->inum;
 
+  // Clear slot before IPC so dead-endpoint callbacks never see a half-freed vnode.
   memset(vp, 0, sizeof(*vp));
 
   if(live && nlookup > 0 && fstype != FS_NONE)
@@ -134,6 +135,7 @@ fs_attach(struct mount *mnt, uint64 inum, short type, short major, short minor)
     return 0;
   }
 
+  // Coalesce backend lookup refs in nlookup; final eviction sends one FORGET.
   if(vp->valid){
     vp->nlookup++;
     return vp;
@@ -147,6 +149,7 @@ fs_attach(struct mount *mnt, uint64 inum, short type, short major, short minor)
   return vp;
 }
 
+// ignore_aborted excludes refs owned solely by draining aborted async ops.
 static int
 vfs_mount_busy_ex(struct mount *mnt, int ignore_aborted)
 {
@@ -205,6 +208,7 @@ vfs_mount_busy_live(struct mount *mnt)
   return vfs_mount_busy_ex(mnt, 1);
 }
 
+// Post-shrink check: any ref beyond mnt->root (d_ref==1, vnode ref==1)?
 int
 vfs_mount_has_extra_refs(struct mount *mnt)
 {
@@ -225,6 +229,7 @@ vfs_mount_has_extra_refs(struct mount *mnt)
   return 0;
 }
 
+// Marks vp->mnt dead on EIPC_DEAD or FS_ERR_UNMOUNTED to trigger recovery.
 static int
 fs_dispatch(struct vnode *vp, const struct ipc_request_msg *req,
             struct ipc_reply_msg *rep, const struct ipc_grant *g,
@@ -315,6 +320,7 @@ fs_lookup_ex(struct vnode *dp, const char *name, int allow_shrink, int *status)
   g.len = nlen;
   g.flags = IPC_GRANT_R;
 
+  // Shrink idle dentries (emitting FORGET) once on NOMEM pressure.
   int st = fs_dispatch(dp, &req, &rep, &g, 1);
   if(st == FS_ERR_NOMEM && allow_shrink && d_shrink_mount(mnt, 1) > 0){
     memset(&rep, 0, sizeof(rep));
@@ -417,6 +423,7 @@ int
 fs_link(struct vnode *ip, struct vnode *dp, const char *name)
 {
   uint32 nlen = fs_namelen(name);
+  // Same-mount and same-generation checks prevent cross-volume hard links.
   if(!vp_is_live(ip) || !vp_is_live(dp) ||
      ip->mnt != dp->mnt || ip->mnt_gen != dp->mnt_gen || nlen == 0)
     return -1;

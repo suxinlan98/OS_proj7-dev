@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
+// Concurrent mount/umount vs. open/read stress test.
+// Usage: umountstress [fstype path dev probe loops]
 #include "kernel/include/types.h"
 #include "include/stat.h"
 #include "include/fcntl.h"

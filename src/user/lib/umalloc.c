@@ -8,6 +8,7 @@
 
 typedef long Align;
 
+// Address-ordered circular free list; size is in sizeof(Header) units.
 union header {
   struct {
     union header *ptr;
@@ -21,6 +22,7 @@ typedef union header Header;
 static Header base;
 static Header *freep;
 
+// Coalesces with adjacent free blocks in address order.
 void
 free(void *ap)
 {

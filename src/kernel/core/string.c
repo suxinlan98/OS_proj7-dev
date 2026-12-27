@@ -40,6 +40,7 @@ memcmp(const void *v1, const void *v2, uint n)
   return 0;
 }
 
+// Handles overlapping ranges (backward when src < dst < src+n) with 8-byte alignment.
 void*
 memmove(void *dst, const void *src, uint n)
 {
@@ -105,6 +106,7 @@ strncmp(const char *p, const char *q, uint n)
   return (uchar)*p - (uchar)*q;
 }
 
+// Zero-pads tail; does not guarantee NUL-termination (see safestrcpy).
 char*
 strncpy(char *s, const char *t, int n)
 {

@@ -2,6 +2,10 @@
 //
 // Dynamic 4 KiB page-chunked kernel object pool with static OOM reserve.
 //
+// Chunk 0 is static [0, static_cap) with top svc_reserve slots held for OOM
+// callers; chunks 1..max_chunks-1 are 4 KiB pages. *_locked helpers never call
+// kalloc()/kfree() so callers allocate/free chunk pages outside spinlocks.
+//
 
 #include "types.h"
 #include "param.h"
@@ -82,6 +86,7 @@ kpool_init(struct kpool *pool, uint obj_size,
   }
 }
 
+// Order: normal static -> dynamic chunks -> OOM reserve (if allow_reserve).
 void *
 kpool_alloc_locked(struct kpool *pool, int allow_reserve,
                    int *id_out, int *can_grow_out)
@@ -176,6 +181,7 @@ kpool_get_locked(const struct kpool *pool, int id)
   return (char *)chunk + bit * pool->obj_size;
 }
 
+// Returns emptied dynamic chunk page (c >= 1) for caller to kfree() unlocked.
 void *
 kpool_free_locked(struct kpool *pool, int id)
 {

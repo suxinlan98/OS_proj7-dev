@@ -22,6 +22,8 @@ static struct bcache bad_bc;
 static uchar         g_wbuf[4096];
 static uchar         g_rbuf[4096];
 
+// ---- Mock Backing Store & Verification Helpers ----
+
 struct mock_dev {
   uchar (*disk)[BLK_BSIZE];
   uint64 nblocks;
@@ -91,6 +93,8 @@ mock_io(void *ctx, uint64 blockno, uchar *buf, int is_write)
   }
   return 0;
 }
+
+// ---- Synchronous Unit Tests (Mock Backend) ----
 
 static void
 test_invalid_args(void)
@@ -454,6 +458,8 @@ test_byte_range_helpers(void)
   printf("bcachetest: byte_range_helpers ok\n");
 }
 
+// ---- IPC Block Backend & Multi-Block Batching ----
+
 // Mock block server process exercising real bcache_ipc_io() + ipc_call_grant().
 static void
 mock_blk_server(int srv_cap)
@@ -703,6 +709,8 @@ test_ipc_backend(void)
   printf("bcachetest: ipc_backend ok\n");
 }
 
+// ---- Dirty Writeback, Eviction & Coherency ----
+
 static void
 test_dirty_flush_and_eviction(void)
 {
@@ -814,6 +822,8 @@ test_dirty_flush_and_eviction(void)
 
   printf("bcachetest: dirty_flush_and_eviction ok\n");
 }
+
+// ---- Async Pipelined Flush, Prefetch & Try-Read ----
 
 // Pipelined mock block server that holds a batch of `hold_n` concurrent I/O
 // requests before replying in reverse order (a synchronous client would hang).
@@ -932,6 +942,7 @@ test_async_pipeline_and_try_read(void)
   }
   ipc_close(ep);
 
+  // Separate CAP_R endpoints: ev_cap takes async reads, pipe_cap drains flushes.
   int ev_ep = ipc_ep_create();
   int ev_cap = ipc_cap_mint(ev_ep, CAP_R, 0);
   ipc_close(ev_ep);
@@ -1053,6 +1064,9 @@ test_async_pipeline_and_try_read(void)
   printf("bcachetest: async_pipeline_and_try_read ok\n");
 }
 
+// ---- Block Slice-Badge Isolation ----
+
+// Mirror virtio_diskd: bit 62 set, bits 63/61 clear, count==0 => to disk end.
 static int
 mock_resolve_slice(uint64 badge, uint64 total_blocks,
                    uint64 *base_out, uint64 *size_out)

@@ -61,6 +61,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
     int pcap = procd_cap();
     int tcap = timerd_cap();
     int scap = srvd_cap();
+    // Clear temp "_fg.<idx>" names from proc_fork_cfg and drop non-requested test caps.
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);
@@ -201,6 +202,7 @@ test_sync_send_recv_eof(void)
     struct ipc_request_msg msg;
     memset(&msg, 0, sizeof(msg));
 
+    // Delay first send so parent blocks (slow path); second queues while paused.
     pause(2);
     msg.tag = 1;
     msg.data[0] = 0xAAAA;
@@ -330,6 +332,7 @@ test_chained_three_tier_rpc(void)
   int fs_ep = ipc_ep_create();
   int disk_ep = ipc_ep_create();
   int fs_client_cap = ipc_cap_mint(fs_ep, CAP_W, 0x2001);
+  // Pin disk_ep until middle FS hop spawns to avoid premature EIPC_DEAD.
   int disk_pin = ipc_cap_mint(disk_ep, CAP_W, 0);
 
   struct cap_grant_spec disk_spec = { disk_ep, CAP_R, 0 };
@@ -1648,6 +1651,7 @@ test_aud02_restart_epoch_aba(void)
   struct ipc_request_msg m;
   struct ipc_reply_msg r;
   int st = 0;
+  // Separate done_raw barrier tightens the remint vs. ipc_close(0) race.
   const int ITERS = 48;
   for(int iter = 0; iter < ITERS; iter++){
     struct pm_cap_spec wspecs[2] = {
@@ -2197,6 +2201,7 @@ test_audit_p1_regressions(void)
   int cli_w = ipc_cap_mint(ep, CAP_W, 0);
   ASSERT_EQ(cli_w >= 0, 1, "C-01 mint CAP_W");
 
+  // C-01: hammer ipc_cap_grant concurrently with proc_fork_cfg for lock-order inversion.
   int spammer = fork();
   ASSERT_EQ(spammer >= 0, 1, "C-01 fork spammer");
   if(spammer == 0){
@@ -2481,6 +2486,7 @@ test_cap_name_table_and_inheritance(void)
 
   struct ipc_request_msg req;
 
+  // Both CAP_N and badged CAP_W may arrive in either order after execve.
   int got_notify = 0, got_msg = 0;
   for(int k = 0; k < 2; k++){
     memset(&req, 0, sizeof(req));

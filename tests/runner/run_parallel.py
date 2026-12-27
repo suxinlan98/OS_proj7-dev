@@ -41,6 +41,7 @@ SUITE_CATALOG = [
 ]
 
 
+# canonical_idx preserves summary order; weight drives LPT-first dispatch.
 @dataclass(frozen=True)
 class SuiteTask:
     canonical_idx: int
@@ -81,6 +82,7 @@ class SuiteResult:
     log_path: str
 
 
+# Cap default at 6 (half CPUs) to avoid TCG oversubscription and timer timeouts.
 def default_jobs() -> int:
     env_jobs = os.environ.get("JOBS", "").strip()
     if env_jobs:
@@ -174,6 +176,7 @@ def select_tasks(arch_filter: str, suite_filters: list[str]) -> list[SuiteTask]:
     return selected
 
 
+# Strip inherited make/FSIMG env so nested make avoids jobserver/image collisions.
 def build_arch(arch: str, build_jobs: int, clean: bool) -> float:
     t0 = time.monotonic()
     build_dir = os.path.join(ROOT_DIR, "build", arch)
@@ -259,6 +262,7 @@ def run_repo_check() -> float:
     return time.monotonic() - t0
 
 
+# Terminate whole process group (wrapper + make + QEMU): SIGTERM then SIGKILL.
 def terminate_process_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -300,6 +304,7 @@ def _dump_log_tail(path: str, max_lines: int = 45) -> None:
     print("--- end log tail ---", flush=True)
 
 
+# LPT dispatch with os.setsid() and per-arch XV6_FSIMG_SOURCE master image.
 def execute_parallel(
     tasks: list[SuiteTask],
     jobs: int,
@@ -520,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"[check] check_repo.py ALL PASSED ({dt:.1f}s)", flush=True)
 
+    # Immutable per-arch master fs.img snapshot cloned by each concurrent QEMU session.
     master_dir = tempfile.mkdtemp(prefix="xv6-parallel-master-")
     try:
         master_imgs: dict[str, str] = {}

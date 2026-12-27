@@ -49,6 +49,7 @@ const ALL_SERVICES: ServiceId[] = [
   'vfsd',
 ];
 
+// Protected user-space TCB processes rejected by kernel kkill().
 const PROTECTED_SERVICES = new Set<ServiceId>(['init', 'procd']);
 
 const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init' | 'procd'>> = [
@@ -62,6 +63,7 @@ const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init' | 'procd'>> = [
   'vfsd',
 ];
 
+// Throttle UART stdin writes to avoid overflowing QEMU's 16550A RX FIFO (16 bytes).
 const UART_CHUNK_BYTES = 24;
 const UART_CHUNK_DELAY_MS = 12;
 
@@ -122,6 +124,7 @@ function makeInitialVolumes(): Record<VolumeId, VolumeState> {
   };
 }
 
+// Clone fs.img to an isolated temp file, preferring CoW reflinks.
 function copyDiskImageIsolated(srcPath: string, dstPath: string): void {
   try {
     execFileSync('cp', ['--reflink=auto', srcPath, dstPath], {
@@ -132,6 +135,7 @@ function copyDiskImageIsolated(srcPath: string, dstPath: string): void {
   }
 }
 
+// Strip echoed command line and trailing xv6 "$ " prompt from captured UART output.
 export function extractCommandBody(
   rawSegment: string,
   sentCommand: string,
@@ -169,6 +173,8 @@ interface PendingWaiter {
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
 }
+
+// ---- QemuSession State Machine ----
 
 export class QemuSession extends EventEmitter {
   private readonly repoRoot: string;
@@ -413,6 +419,7 @@ export class QemuSession extends EventEmitter {
 
     switch (ev.kind) {
       case 'procdump_row': {
+        // Skip zombie rows so exiting instances never overwrite a newly respawned PID.
         if (ev.procState === 'zombie') {
           break;
         }
@@ -458,6 +465,7 @@ export class QemuSession extends EventEmitter {
         svc.lastEventAt = Date.now();
         svc.verified = true;
 
+        // Restarting vfsd invalidates all secondary mounts in the guest mount table.
         if (ev.service === 'vfsd') {
           this.volumes.ext2.mounted = false;
           this.volumes.fat32.mounted = false;
@@ -559,6 +567,7 @@ export class QemuSession extends EventEmitter {
         break;
     }
 
+    // Reverse iteration keeps splicing matched waiters safe.
     // Dispatch waiters in order
     for (let i = this.eventWaiters.length - 1; i >= 0; i--) {
       const w = this.eventWaiters[i];
@@ -589,6 +598,7 @@ export class QemuSession extends EventEmitter {
     return { kernel, fsImg };
   }
 
+  // Serialize start()/stop() transitions via a promise chain so cold boots never overlap.
   private runLifecycle<T>(task: () => Promise<T>): Promise<T> {
     const next = this.lifecycleChain.then(task, task);
     this.lifecycleChain = next.then(
@@ -659,6 +669,7 @@ export class QemuSession extends EventEmitter {
     const srcDir = path.join(this.repoRoot, 'src');
     const bootStart = performance.now();
 
+    // Spawn detached so PGID negation (-pgid) kills make + qemu children together.
     const child = spawn(
       'make',
       ['-s', `ARCH=${arch}`, `CPUS=${this.cpus}`, `FSIMG=${tmpImg}`, 'qemu-prebuilt'],
@@ -671,6 +682,7 @@ export class QemuSession extends EventEmitter {
     this.proc = child;
 
     const onChunk = (buf: Buffer) => {
+      // Guard stdout/exit callbacks by generation so torn-down sessions cannot clobber a new boot.
       if (myGen !== this.generation) return;
       const text = this.decoder.write(buf);
       if (!text) return;
@@ -732,6 +744,7 @@ export class QemuSession extends EventEmitter {
     }
   }
 
+  // Suppress terminal echo while running `ps`; require `init` row before mutating state.
   private async silentProcdumpProbe(): Promise<boolean> {
     if (!this.proc?.stdin || this.proc.killed || this.proc.stdin.destroyed) {
       return false;
@@ -833,6 +846,7 @@ export class QemuSession extends EventEmitter {
     this.proc = null;
 
     if (child && child.pid) {
+      // Try QEMU monitor quit (\x01x), then escalate SIGTERM -> SIGKILL across -pgid.
       const pgid = child.pid;
       try {
         if (child.stdin && !child.stdin.destroyed) {
@@ -866,6 +880,8 @@ export class QemuSession extends EventEmitter {
     }
   }
 
+  // ---- Single-Flight Queue & UART Pacing ----
+
   private enqueue<T>(label: string, task: () => Promise<T>): Promise<T> {
     const enqueueGen = this.generation;
     const run = async (): Promise<T> => {
@@ -890,6 +906,7 @@ export class QemuSession extends EventEmitter {
       }
     };
 
+    // Advance the chain even on failure so later queued commands still run.
     const resultPromise = this.queue.then(run, run);
     this.queue = resultPromise.then(
       () => undefined,
@@ -916,6 +933,7 @@ export class QemuSession extends EventEmitter {
     }
   }
 
+  // Flush partial interactive input with Ctrl-U before sending programmatic commands.
   private async clearDirtyStdinLine(): Promise<void> {
     this.userLineBuf = '';
     if (!this.hasDirtyUserStdin) return;
@@ -927,6 +945,7 @@ export class QemuSession extends EventEmitter {
     await sleep(30);
   }
 
+  // Wait until output after startOffset ends with "$ " and stays idle for quietMs.
   private async waitForPromptSince(
     startOffset: number,
     timeoutMs: number,
@@ -1219,6 +1238,7 @@ export class QemuSession extends EventEmitter {
       return false;
     }
 
+    // Probe with `ps` first to detect silent console-plane fusion when init suppresses logs.
     const oldPid = knownOldPid ?? this.services[service].pid;
     const synced = await this.silentProcdumpProbe();
     if (synced) {
@@ -1419,6 +1439,7 @@ export class QemuSession extends EventEmitter {
               .catch(() => null)
           : Promise.resolve(null);
 
+      // Shorter timeout for console-plane services since init silences logs when fused.
       const isConsolePlane =
         service === 'vfsd' || service === 'consoled' || service === 'uartd';
       const waitRestartOrFuse = this.waitForEvent(
@@ -1797,6 +1818,7 @@ export class QemuSession extends EventEmitter {
           raw: this.rawLog.slice(startOff),
         };
       } catch (err) {
+        // Ensure no daemon stays stuck in `recovering` if avalanche throws.
         for (const id of DAEMON_SERVICES) {
           this.pendingKillStart.delete(id);
         }

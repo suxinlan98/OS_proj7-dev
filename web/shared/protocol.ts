@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Shared wire types between the Node.js QEMU bridge server and React console UI.
 
+// ---- Architecture & SMP Config ----
+
 export type Arch = 'riscv' | 'loongarch';
 
 export const ALLOWED_CPU_COUNTS = [1, 2, 3, 4, 6, 8] as const;
 export const MIN_CPU_COUNT = 1;
 export const MAX_CPU_COUNT = 8;
 export const DEFAULT_CPU_COUNT = 3;
+
+// ---- Service & Topology State ----
 
 export type ServiceId =
   | 'init'
@@ -22,6 +26,7 @@ export type ServiceId =
 
 export type SelectableNodeId = ServiceId | 'sh' | 'kernel';
 
+// 'protected' = unkillable TCB (init, procd); 'fused' = crash-loop breaker closed endpoint.
 export type ServiceStatus =
   | 'booting'
   | 'healthy'
@@ -40,6 +45,8 @@ export interface ServiceState {
   lastEventAt: number | null;
   verified: boolean;
 }
+
+// ---- Volumes & Offline fsck ----
 
 export type VolumeId = 'xv6' | 'ext2' | 'fat32';
 
@@ -62,6 +69,8 @@ export interface VolumeState {
   mounted: boolean;
   lastFsck: FsckResult | null;
 }
+
+// ---- Topology Relay Pulses ----
 
 export type PulseKind = 'sync' | 'notify' | 'dead' | 'dma' | 'init';
 
@@ -86,6 +95,8 @@ export interface PulseEvent {
   hops?: PulseHop[];
   ts: number;
 }
+
+// ---- Session Snapshot, Filesystem & Fault Results ----
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -151,6 +162,8 @@ export interface AvalancheResult {
   message: string;
   raw: string;
 }
+
+// ---- Benchmarks, Invariants & IPC Lab ----
 
 export interface BenchResult {
   volume: VolumeId;
@@ -219,6 +232,8 @@ export interface IpcLabCaseResult {
   at: number;
 }
 
+// ---- Source Viewer & Live Kernel Metrics ----
+
 export interface SourceResponse {
   path: string;
   totalLines: number;
@@ -283,6 +298,8 @@ export interface KernelMetrics {
   source: KernelSourceMetrics;
   elf: Record<Arch, KernelArchElfMetrics>;
 }
+
+// ---- WebSocket Wire Protocol ----
 
 export type ServerWsMessage =
   | { type: 'snapshot'; snapshot: SessionSnapshot }

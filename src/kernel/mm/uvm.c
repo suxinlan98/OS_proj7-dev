@@ -17,11 +17,14 @@
 // Per-slot ASID TLB lazy synchronization state (slot s -> ASID s + 1).
 // Keyed by monotonic 64-bit proc::mm_gen so LIFO kalloc() root-page reuse can
 // never suffer ABA collisions and teardown invalidates slots in O(1).
+// Mutations mark tlb_stale_cpus / clear icache_synced_cpus instead of sending
+// shootdown IPIs; each hart syncs lazily in uvm_prepare_user_asid().
 static uint64 next_mm_gen;
 static uint64 tlb_slot_gen[NPROC];
 static uint32 tlb_stale_cpus[NPROC];
 static uint32 icache_synced_cpus[NPROC];
 
+// Skips 0 on wraparound so 0 denotes an invalidated slot.
 uint64
 uvm_alloc_mm_gen(void)
 {
@@ -54,6 +57,8 @@ uvm_notify_exec_map(struct proc *p)
     __atomic_store_n(&icache_synced_cpus[slot], 0U, __ATOMIC_RELEASE);
 }
 
+// On mm_gen change, marks remote harts stale and flushes local I-cache/ASID;
+// otherwise drains pending local I-cache fence or stale-ASID flush.
 uint32
 uvm_prepare_user_asid(struct proc *p)
 {
@@ -126,6 +131,7 @@ uvm_tlb_flush_local_all_proc(struct proc *p)
   pop_off();
 }
 
+// Flushes locally when active with matching gen; marks remote harts stale.
 static void
 uvm_tlb_invalidate_page_proc(struct proc *p, uint64 va)
 {
@@ -214,6 +220,7 @@ uvmcreate(void)
 
 // Return pointer to the 512-entry L0 leaf page table covering va,
 // allocating intermediate directories when alloc != 0.
+// Publishes new directory PTEs with release ordering.
 static pte_t *
 uvm_walk_l0(pagetable_t pagetable, uint64 va, int alloc)
 {
@@ -235,6 +242,7 @@ uvm_walk_l0(pagetable_t pagetable, uint64 va, int alloc)
 }
 
 // Advance past the largest unallocated page-table subtree containing va.
+// Lets sparse scans skip empty 2 MiB / 1 GiB spans in O(1).
 static uint64
 uvm_skip_unmapped(pagetable_t pagetable, uint64 va)
 {
@@ -354,6 +362,7 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 
 // Share a parent's user mappings into a child page table using COW
 // with L0 512-entry leaf batching. Caller must hold src->mm_lock.
+// Defers src TLB invalidation until completion or rollback.
 int
 uvmcopy(struct proc *src, pagetable_t new_pt, uint64 sz)
 {
@@ -440,6 +449,7 @@ unlock_two_mm(struct proc *a, struct proc *b)
 }
 
 // Resolve a COW fault on pagetable at va. When p != 0, caller holds p->mm_lock.
+// Promotes kref == 1 pages in place; otherwise copies and drops shared ref.
 static uint64
 cow_alloc_locked(struct proc *p, pagetable_t pagetable, uint64 va)
 {
@@ -689,6 +699,8 @@ copyinstr(struct proc *owner, pagetable_t pagetable, char *dst, uint64 srcva, ui
   return got_null ? 0 : -1;
 }
 
+// Locks both mm_locks in canonical order per page chunk (faults/COW as needed).
+// Returns 0 on success, -2 if peer was killed mid-copy, or -1 on error.
 int
 uvm_copy_between(struct proc *dst_p, uint64 dst_va,
                  struct proc *src_p, uint64 src_va, uint64 len)
@@ -756,6 +768,7 @@ uvm_reset_user(struct proc *p)
   if(pt != 0){
     if(oldsz > 0)
       uvmunmap(p, pt, 0, PGROUNDUP(oldsz) / PGSIZE, 1);
+    // Reclaim subtrees below DEV_DMA_BASE; preserve TRAMPOLINE/TRAPFRAME slots.
     uint top_lim = PX(VM_PT_TOP_LEVEL, DEV_DMA_BASE);
     for(uint i = 0; i < top_lim; i++){
       pte_t pte = pt[i];
@@ -830,6 +843,7 @@ uvm_write_exec(struct proc *dst_p, uint64 dst_va,
   return 0;
 }
 
+// Rolls back partial mappings without freeing MMIO physical pages on error.
 int
 uvmmap_dev(struct proc *p, pagetable_t pagetable, uint64 va, uint64 pa,
            uint64 size, int writable)

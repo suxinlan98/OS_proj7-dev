@@ -10,6 +10,8 @@ interface GuideDiagramProps {
   arch: Arch;
 }
 
+// All 8 schematics share a 320x154 viewBox (10-12px margin) and gd-arr-* marker IDs
+// to avoid colliding with TopologyGraph's SVG defs; orange=IPC, green=CAP_N, red=blocked.
 export function GuideDiagram({ id, arch }: GuideDiagramProps) {
   const isRv = arch === 'riscv';
 

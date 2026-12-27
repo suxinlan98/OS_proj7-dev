@@ -20,11 +20,13 @@
 static int recv_cap;
 static int uart_cap;
 
+// Canonical ring: [r, w) committed lines, [w, e) line being edited.
 static char console_buf[INPUT_BUF_SIZE];
 static uint console_r;
 static uint console_w;
 static uint console_e;
 
+// Single-slot deferred waiters (at most one active vfsd reader/writer).
 static int    rx_pending;
 static uint64 rx_rcvid;
 static uint32 rx_target;
@@ -109,6 +111,7 @@ process_rx_char(uchar raw)
   }
 }
 
+// Flush immediately so deferred vfsd AsyncCalls wake promptly.
 static void
 reply_immediate(uint64 rcvid, int status)
 {
@@ -120,6 +123,8 @@ reply_immediate(uint64 rcvid, int status)
   ipc_loop_reply(&srv_loop, rcvid, &rep);
   ipc_loop_flush(&srv_loop);
 }
+
+// ---- Deferred RX/TX completion & backpressure ----
 
 static void
 complete_pending_rx(void)
@@ -133,6 +138,7 @@ complete_pending_rx(void)
   rx_rcvid = 0;
   rx_target = 0;
 
+  // Zero-byte grant probe verifies caller liveness before consuming console_buf.
   char stage[128];
   int probe = ipc_grant_write(rcvid, 0, 0, stage, 0);
   if(probe == EIPC_DEAD)
@@ -188,6 +194,7 @@ complete_pending_rx(void)
   console_r = cur_r;
   reply_immediate(rcvid, (int)copied);
 
+  // If the line ring was full, freeing space lets uartd resume draining RX.
   if(was_full && raw_consumed > 0)
     pull_uart_rx();
 }
@@ -233,6 +240,7 @@ pull_uart_rx(void)
     complete_pending_rx();
 }
 
+// Drops dead callers silently; retries staged chunk until done or UART_AGAIN.
 static void
 pump_pending_tx(void)
 {
@@ -284,6 +292,7 @@ pump_pending_tx(void)
   reply_immediate(rcvid, (int)off);
 }
 
+// Aborts parked write on UART_DOWN so vfsd does not hang; reads stay intact.
 static void
 fail_pending_tx(void)
 {
@@ -297,6 +306,7 @@ fail_pending_tx(void)
   reply_immediate(rcvid, -1);
 }
 
+// Parks only when UART_AGAIN occurs before any bytes were accepted (off == 0).
 static void
 handle_write(const struct ipc_request_msg *req)
 {
@@ -419,6 +429,7 @@ main(void)
   struct ipc_request_msg req;
   while(ipc_loop_next(&srv_loop, &req) == EIPC_OK){
     if(req.tag == IPC_TAG_NOTIFY){
+      // On UART_RESTART, re-pull RX and retry any parked TX against the new uartd.
       if(req.notify & CONSOLE_NOTIFY_UART_DOWN)
         fail_pending_tx();
       if(req.notify & (CONSOLE_NOTIFY_UART_RX | CONSOLE_NOTIFY_UART_RESTART))

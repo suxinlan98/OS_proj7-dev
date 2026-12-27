@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Lightweight user-space IPC mechanism & security demonstration harness.
 // Uses only existing pure-mechanism microkernel IPC syscalls (zero kernel edits).
+// Emits machine-parseable [ipcdemo] BEGIN/ACTOR/PHASE/CHECK/END records.
 
 #include "kernel/include/types.h"
 #include "kernel/include/param.h"
@@ -11,6 +12,8 @@
 #define DEMO_ASYNC_N  6
 #define DEMO_CRASH_N  3
 #define DEMO_BENCH_N  2000
+
+// ---- Shared Structures & Helpers ----
 
 struct cap_grant_spec {
   int    src_cap;
@@ -162,6 +165,7 @@ fork_with_caps_tiered(const struct cap_grant_spec *specs, int nspecs,
     int pcap = procd_cap();
     int tcap = timerd_cap();
     int scap = srvd_cap();
+    // Clear temp "_fg.<idx>" names from proc_fork_cfg and drop non-requested test caps.
     for(int i = 0; i < nspecs; i++){
       char cname[8] = { '_', 'f', 'g', '.', (char)('0' + i), '\0' };
       int s = ipc_cap_find(cname);

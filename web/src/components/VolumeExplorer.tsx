@@ -19,6 +19,7 @@ interface VolumeExplorerProps {
   onToast: (level: 'info' | 'success' | 'warn' | 'error', text: string) => void;
 }
 
+// Cap inline preview at 16 KiB to avoid pulling huge files over UART.
 const MAX_TEXT_PREVIEW_BYTES = 16384;
 
 const VOLUME_META: Array<{
@@ -51,6 +52,7 @@ const VOLUME_META: Array<{
   },
 ];
 
+// ---- Entry Classification & Sorting ----
 type FileKind = 'dir' | 'device' | 'text' | 'elf' | 'binary';
 
 function classifyEntry(entry: FsEntry, activeVol: VolumeId): FileKind {
@@ -112,6 +114,7 @@ export function VolumeExplorer({
 
   const activeServiceId: 'xv6fsd' | 'ext2d' | 'fat32d' =
     activeVol === 'xv6' ? 'xv6fsd' : activeVol === 'ext2' ? 'ext2d' : 'fat32d';
+  // Shared bus fusion (vfsd/virtio/consoled/uartd) blocks all 3 volumes and takes priority.
   const sharedFusedService: ServiceId | null =
     snapshot?.services.vfsd?.status === 'fused'
       ? 'vfsd'
@@ -159,6 +162,7 @@ export function VolumeExplorer({
 
   // Refresh listing only while View 02 is active and session is idle, avoiding
   // redundant `ls /` spam across tab switches or queueing behind running tests.
+  // Composite key invalidates only when session, volume, path, or mount flags change.
   const dirStateKey = `${snapshot?.sessionId ?? ''}|${activeVol}|${currentDir}|${snapshot?.volumes.ext2.mounted ? 1 : 0}|${snapshot?.volumes.fat32.mounted ? 1 : 0}`;
   useEffect(() => {
     if (!active || !ready) return;
@@ -907,6 +911,7 @@ export function VolumeExplorer({
                               {kind === 'elf' ? 'ELF 程序' : '二进制/大文件'}
                             </span>
                           )}
+                          {/* Protect device nodes, root ELFs, and ext2 lost+found from accidental delete */}
                           {kind !== 'device' && kind !== 'elf' && ent.name !== 'lost+found' && (
                             <button
                               type="button"
@@ -927,6 +932,7 @@ export function VolumeExplorer({
           </div>
 
           {editingPath && (() => {
+            // Measure UTF-8 bytes (not UTF-16 code units) against the 8 KiB write cap.
             const utf8Bytes = new TextEncoder().encode(editorContent).length;
             const overLimit = utf8Bytes > 8192;
             return (

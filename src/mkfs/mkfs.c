@@ -154,6 +154,7 @@ main(int argc, char *argv[])
     char dirname[DIRSIZ+1];
     char *slash = index(shortname, '/');
 
+    // At most one subdirectory level (e.g. "tests/<name>") is supported.
     if(slash != 0){
       int len = slash - shortname;
       if(len <= 0 || len > DIRSIZ || index(slash + 1, '/') != 0){
@@ -284,6 +285,7 @@ balloc(int used)
   wsect(sb.bmapstart, buf);
 }
 
+// Return inode of top-level subdir name under rootino, creating it on first use.
 uint
 getdir(uint rootino, char *name)
 {

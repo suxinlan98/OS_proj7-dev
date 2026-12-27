@@ -1,5 +1,7 @@
 #include "asm.h"
 
+# Kernel entry point for CPU 0 (direct boot) and secondary harts (woken via
+# IOCSR mailbox 0). Configures DMWIN0/DMWIN1 before enabling paged mode (PG=1).
 .section .text
 .global _entry
 _entry:
@@ -19,6 +21,7 @@ _entry:
 0:      li.w        $t0, 0xb0                 # PLV=0, IE=0, PG=1
         csrwr       $t0, LOONGARCH_CSR_CRMD
         invtlb      0x0,$zero,$zero
+        # Per-hart 4 KiB boot stack; cache 9-bit cpuid in $tp.
         la          $sp, stack0
         li.d        $a0, 1024*4
         csrrd       $a1, LOONGARCH_CSR_CPUID

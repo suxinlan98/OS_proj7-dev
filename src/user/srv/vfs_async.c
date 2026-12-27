@@ -32,6 +32,7 @@ enum vfs_async_kind {
   VFS_ASYNC_RECOVER,
 };
 
+// cookie packs (seq << 8) | slot; aborted keeps pins alive until backend replies.
 struct vfs_async_req {
   enum vfs_async_kind kind;
   uint64              cookie;
@@ -70,6 +71,7 @@ vfs_async_fsck_busy(enum fs_type fstype)
   return (fstype > FS_NONE && fstype < FS_MAX) ? fsck_busy[fstype] : 0;
 }
 
+// Count refs owned exclusively by aborted-but-draining ops (park vs EBUSY).
 int
 vfs_async_aborted_vf_refs(int vf_idx)
 {
@@ -180,6 +182,7 @@ async_pump_recover_pending(void)
     } else {
       memset(r, 0, sizeof(*r));
       r->vf_idx = -1;
+      // Keep recover_pending latched on EIPC_BUSY; clear on permanent errors.
       if(rc != EIPC_BUSY)
         mnt->recover_pending = 0;
       else
@@ -212,6 +215,7 @@ async_release(struct vfs_async_req *r, int reply_needed, int status)
       vp->io_inflight--;
   }
 
+  // Clear slot before replying/dropping refs, then wake queued mount recoveries.
   memset(r, 0, sizeof(*r));
   r->vf_idx = -1;
 
@@ -226,6 +230,7 @@ async_release(struct vfs_async_req *r, int reply_needed, int status)
   async_pump_recover_pending();
 }
 
+// reload_write==0 reuses async_bufs[slot] when retrying after NOSPC dcache shrink.
 static int
 async_submit_chunk(struct vfs_async_req *r, int slot, int reload_write)
 {
@@ -285,6 +290,7 @@ async_start_vfile_op(const struct ipc_request_msg *req, enum vfs_async_kind kind
   struct vfs_file *vf = vfile_get(vf_idx);
   if(vf == 0 || vf->vp == 0)
     return -1;
+  // Writers exclude all vnode ops; offset-mutating ops serialize per-FD via io_busy.
   int busy = (vf->vp->write_busy > 0) ||
              (kind != VFS_ASYNC_FSTAT && vf->io_busy) ||
              (kind == VFS_ASYNC_WRITE && vf->vp->io_inflight > 0);
@@ -385,6 +391,7 @@ vfs_async_start_exec_read(const struct ipc_request_msg *req,
   return VFS_DEFERRED;
 }
 
+// Reserve slot before vfs_mount_begin so exhaustion parks without a MOUNTING stub.
 int
 vfs_async_start_mount(const struct ipc_request_msg *req,
                       char *fstype_str, char *path, int dev)
@@ -490,6 +497,7 @@ vfs_async_recover_mount(struct mount *mnt, int queue_if_busy)
     mnt->recover_pending = 0;
     return 0;
   }
+  // Latch recover_pending if already inflight so a follow-up pass runs on stale ep.
   if(mnt->recover_inflight){
     if(queue_if_busy)
       mnt->recover_pending = 1;
@@ -601,6 +609,7 @@ on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *don
     return;
   }
   if(got == 0){
+    // Preserve terminal directory cookie even on 0-byte EOF readdir replies.
     if(is_dir)
       vf->off = (uint)done->reply.data[0];
     async_release(r, 1, (int)r->done);
@@ -615,6 +624,7 @@ on_read_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *don
   r->done += (uint32)got;
   r->retried_shrink = 0;
 
+  // Stop on short regular reads; GETDENTS continues until EOF/full.
   if(r->done >= r->total || (!is_dir && (uint32)got < r->cur_chunk)){
     async_release(r, 1, (int)r->done);
     return;
@@ -644,6 +654,7 @@ on_write_done(struct vfs_async_req *r, int slot, const struct ipc_async_done *do
     async_release(r, 1, (r->done > 0) ? (int)r->done : -1);
     return;
   }
+  // Advance vf->off before checking r->aborted so dup/fork siblings see committed bytes.
   if(w > 0){
     vf->off += (uint)w;
     r->done += (uint32)w;
@@ -729,6 +740,7 @@ vfs_async_pump_completions(void)
         break;
       }
       case VFS_ASYNC_UMOUNT: {
+        // Treat dead/already-unmounted replies as clean unmount completion.
         int ok = (done[i].ipc_ret == EIPC_DEAD) ||
                  (done[i].ipc_ret == EIPC_OK &&
                   (done[i].reply.status == 0 || done[i].reply.status == FS_ERR_UNMOUNTED));
@@ -745,6 +757,7 @@ vfs_async_pump_completions(void)
         break;
       }
       case VFS_ASYNC_RECOVER: {
+        // Clear recover_inflight before releasing so re-pumped callers see live state.
         struct mount *mnt = r->mnt;
         enum fs_type fstype = r->fstype;
         if(mnt != 0)
@@ -760,6 +773,7 @@ vfs_async_pump_completions(void)
   }
 }
 
+// Replay at most initial pending_q length so re-parking ops cannot spin.
 void
 vfs_async_pump_pending(void)
 {

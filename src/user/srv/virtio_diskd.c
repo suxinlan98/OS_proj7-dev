@@ -323,6 +323,7 @@ vt_set_features(uint64 f)
   io_fence();
 }
 
+// Disable MSI-X (0xffff) on PCI so legacy INTx routes via irq_bind().
 static int
 vt_setup_queue0(void)
 {
@@ -469,6 +470,7 @@ init_pci_transport(const struct dev_info *info)
       break;
     uint8 id = pci_cfg_r8(cap);
     uint next = (uint)(pci_cfg_r8(cap + 1) & ~3U);
+    // Walk PCI vendor cap chain (<= 48 hops) for COMMON/NOTIFY/ISR/DEVICE windows.
     if(id == PCI_CAP_ID_VNDR && cap + 16 <= 256){
       uint8 cfg_type = pci_cfg_r8(cap + 3);
       uint8 bar = pci_cfg_r8(cap + 4);
@@ -622,6 +624,7 @@ submit_slot(int s, uint64 rcvid, int is_write, uint64 blockno, uint64 nblocks)
     return;
   }
 
+  // Chain: [0] virtio_blk_req hdr -> [1..ndata] data pages -> [last] 1B status (0xff).
   struct virtio_blk_req *hdr = &meta_page->reqs[s];
   hdr->type = is_write ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
   hdr->reserved = 0;
@@ -671,6 +674,7 @@ submit_slot(int s, uint64 rcvid, int is_write, uint64 blockno, uint64 nblocks)
   slots[s].head_desc = (uint16)idx[0];
   desc_to_slot[idx[0]] = s;
 
+  // Publish chain head to avail ring with strict write fences before doorbell.
   vq_avail->ring[vq_avail->idx % VQ_NUM] = (uint16)idx[0];
   io_fence();
   vq_avail->idx += 1;
@@ -708,6 +712,7 @@ drain_used_ring(void)
     struct inflight_slot done = slots[s];
     uchar st = meta_page->status[s];
 
+    // Free slot/chain before replying so waiters reuse immediately.
     desc_to_slot[id] = -1;
     slots[s].active = 0;
     free_chain(done.head_desc);
@@ -727,6 +732,7 @@ drain_used_ring(void)
   }
 }
 
+// ACK device, drain used ring, ACK kernel IRQ, recheck vq_used->idx for races.
 static void
 service_blk_irq(void)
 {
@@ -832,6 +838,7 @@ init_blk_hw(void)
   if(irq_enable(blk_irq, recv_cap) != EIPC_OK)
     return -1;
 
+  // Enable PCI Bus Master only after rings, DMA pages, and IRQs are armed.
   if(bus_type == DEV_BUS_PCI){
     if(dev_ctl(dev_id, DEV_CTL_SET_BUS_MASTER, 1) < 0)
       return -1;
@@ -842,6 +849,8 @@ init_blk_hw(void)
   return 0;
 }
 
+// Badge volume isolation: BLK_VOL_RAW = full disk; BLK_BADGE_SLICE_BIT encodes
+// (base, count) with count 0 == to end; unbadged/malformed -> EIPC_PERM.
 static int
 resolve_volume(uint64 badge, uint64 *base_out, uint64 *size_out)
 {

@@ -1,3 +1,5 @@
+// Kernel RAM/MMIO use DMWIN0/1; kernel_pagetable maps lower-half kernel
+// objects (e.g. guarded per-process kernel stacks).
 #include "param.h"
 #include "types.h"
 #include "memlayout.h"
@@ -10,6 +12,7 @@
 pagetable_t kernel_pagetable;
 int la_asid_enabled = 0;
 
+// 0xc = 4 KiB page size; enable per-slot ASIDs only if HW width > NPROC.
 void
 tlbinit(void)
 {
@@ -52,6 +55,7 @@ kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, uint64 perm)
     panic("kvmmap");
 }
 
+// Publish newly zeroed directory pages with release ordering for TLB refill.
 pte_t *
 walk(pagetable_t pagetable, uint64 va, int alloc)
 {

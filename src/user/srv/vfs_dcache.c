@@ -8,6 +8,7 @@
 
 struct dentry dtable[NDENTRY];
 
+// Circular sentinel of idle (d_ref==0) leaf dentries: MRU next, victim prev.
 static struct dentry dentry_lru_head;
 static int           dcache_ready;
 
@@ -38,6 +39,7 @@ ascii_tolower(uchar c)
   return c;
 }
 
+// Case-insensitive on FAT32, exact byte match elsewhere.
 static int
 d_name_eq(enum fs_type fstype, const char *a, const char *b, uint len)
 {
@@ -89,6 +91,9 @@ d_lru_remove(struct dentry *d)
     d->d_mnt->dcache_lru_cnt--;
 }
 
+// ---- LRU list and tree-edge helpers ----
+
+// Child pins parent with one d_ref so non-leaf dirs never enter idle LRU.
 static void
 d_attach_child(struct dentry *parent, struct dentry *child)
 {
@@ -237,6 +242,7 @@ dget(struct dentry *d)
   return d;
 }
 
+// send_forget==0 suppresses FS_OP_FORGET when cleaning up a dead mount.
 void
 dput_ext(struct dentry *d, int send_forget)
 {
@@ -362,6 +368,7 @@ d_add(struct dentry *parent, const char *name, uint len, struct vnode *vp)
   return d;
 }
 
+// Unhash from tree; idle dentries free now, pinned ones die on final dput.
 void
 d_drop_ext(struct dentry *d, int send_forget)
 {
@@ -401,6 +408,7 @@ d_reparent(struct dentry *child, struct dentry *new_parent)
     dput_ext(old_parent, 0);
 }
 
+// Reclaim idle LRU leaves (cascading newly idle parents); used on umount/crash/pressure.
 int
 d_shrink_mount(struct mount *mnt, int send_forget)
 {
@@ -426,6 +434,7 @@ d_shrink_mount(struct mount *mnt, int send_forget)
   return evicted;
 }
 
+// Blocks nested mounting over active or in-progress child mounts.
 int
 d_subtree_has_mount(const struct dentry *root)
 {

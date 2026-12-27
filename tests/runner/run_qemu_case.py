@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Single-case QEMU shell test driver: boots an isolated fs.img copy and checks expect/reject rules.
 import argparse
 import os
 import re
@@ -33,6 +34,7 @@ def copy_disk_image(src_path, dst_path):
         shutil.copyfile(src_path, dst_path)
 
 
+# Trigger finally block (PGID teardown + temp cleanup) on SIGTERM.
 def _handle_sigterm(signum, _frame):
     raise SystemExit(128 + signum)
 
@@ -97,6 +99,7 @@ def main():
     failed_reason = ""
     had_background = False
 
+    # Use caller's mutable image (persist/remount) or an isolated temp copy.
     if args.fs_img:
         fs_img_path = os.path.abspath(args.fs_img)
         if not os.path.isfile(fs_img_path):
@@ -178,6 +181,7 @@ def main():
             drain_nowait()
             return False
 
+    # Wait for a settled '$' prompt; after '&' jobs, fall back to an echo sentinel probe.
     def wait_for_prompt(start_offset, timeout, allow_probe=False, probe_idx=0):
         end = time.time() + timeout
         quiet_since = None
@@ -194,6 +198,7 @@ def main():
             hit = find_rejected(current)
             if hit:
                 return False, "Rejected output: " + ", ".join(hit)
+            # Match standalone output line (or second occurrence after command echo).
             if probe_sent:
                 tail = log[probe_offset:].decode("utf-8", "replace")
                 if out_re.search(tail) or tail.count(probe_marker) >= 2:
@@ -231,6 +236,7 @@ def main():
         return False, "Command prompt timeout"
 
     try:
+        # Own process group (os.setsid) so finally can kill both make and qemu-system-*.
         qemu = subprocess.Popen(
             [
                 "make",
@@ -341,6 +347,7 @@ def main():
                 result = "FAIL"
                 failed_reason = "Output count mismatch: " + "; ".join(mismatched)
     finally:
+        # Ctrl-A x graceful quit, then PGID SIGTERM/SIGKILL and temp cleanup.
         if qemu is not None:
             try:
                 if qemu.poll() is None and qemu.stdin:

@@ -9,6 +9,9 @@
 #include "user/lib/user.h"
 #include "user/lib/bcache.h"
 
+// ---- LRU Doubly-Linked List & Hash Table Helpers ----
+// Circular sentinel bc->head keeps MRU at head.next and LRU at head.prev.
+
 static void
 list_unlink(struct bbuf *b)
 {
@@ -81,6 +84,8 @@ find_resident(struct bcache *bc, uint64 blockno)
   }
   return 0;
 }
+
+// ---- Backend Block I/O Transport (IPC & Custom Ops) ----
 
 static int
 bcache_ipc_io_batch(struct bcache *bc, uint64 blockno, uint nblocks,
@@ -172,6 +177,7 @@ bcache_init(struct bcache *bc, struct bbuf *bufs, uint nbufs, int blk_cap)
   return 0;
 }
 
+// event_cap handles async reads; pipe_cap pipelines writeback (-1 disables).
 void
 bcache_attach_async(struct bcache *bc, int event_cap, int pipe_cap)
 {
@@ -194,6 +200,10 @@ bcache_init_ops(struct bcache *bc, struct bbuf *bufs, uint nbufs,
   return 0;
 }
 
+// ---- Synchronous Lookup, Read & LRU Eviction ----
+
+// Returns a referenced slot without reading disk on miss; evicts the LRU
+// idle unreferenced slot (flushing dirty first), or 0 if all pinned/flush fails.
 struct bbuf *
 bcache_get(struct bcache *bc, uint64 blockno)
 {
@@ -236,6 +246,7 @@ bcache_get(struct bcache *bc, uint64 blockno)
   return 0;
 }
 
+// Rejects slots in async B_READING/B_ERROR so callers never see partial data.
 struct bbuf *
 bcache_read(struct bcache *bc, uint64 blockno)
 {
@@ -264,6 +275,9 @@ bcache_read(struct bcache *bc, uint64 blockno)
   return b;
 }
 
+// ---- Event-Driven Async Reads & Prefetch ----
+
+// Cookie packs (seq << 8) | slot_idx for O(1) completion and stale rejection.
 static uint64
 bcache_next_cookie(struct bcache *bc, struct bbuf *b)
 {
@@ -284,6 +298,7 @@ find_clean_evictable(struct bcache *bc)
   return 0;
 }
 
+// Pins victim with refcnt=1 in B_READING; rolls back to LRU tail on error.
 static int
 submit_async_read_slot(struct bcache *bc, struct bbuf *b, uint64 blockno)
 {
@@ -325,6 +340,7 @@ submit_async_read_slot(struct bcache *bc, struct bbuf *b, uint64 blockno)
   return EIPC_OK;
 }
 
+// *status_out: 0=hit, 1=async pending/dedup, -1=error/B_ERROR.
 struct bbuf *
 bcache_try_read(struct bcache *bc, uint64 blockno, int *status_out)
 {
@@ -367,6 +383,8 @@ bcache_try_read(struct bcache *bc, uint64 blockno, int *status_out)
     return 0;
   }
 
+  // If all slots are dirty/pinned and nothing is in flight, fall back to
+  // synchronous bcache_read() to flush a dirty victim and avoid deadlock.
   struct bbuf *victim = (b != 0 && b->refcnt == 0 && !b->dirty && b->io_state == B_IDLE)
                         ? b : find_clean_evictable(bc);
   if(victim == 0){
@@ -387,6 +405,7 @@ bcache_try_read(struct bcache *bc, uint64 blockno, int *status_out)
       *status_out = 1;
     return 0;
   }
+  // On EIPC_BUSY, wait for existing in-flight reads or fall back to sync.
   if(rc == EIPC_BUSY){
     if(bc->inflight_reads > 0){
       if(status_out)
@@ -418,6 +437,8 @@ bcache_prefetch(struct bcache *bc, uint64 blockno)
   (void)submit_async_read_slot(bc, victim, blockno);
 }
 
+// Clears B_READING pin on success; leaves slot pinned in B_ERROR on failure
+// until bcache_clear_errors() runs after waiters are notified.
 int
 bcache_complete_async(struct bcache *bc, const struct ipc_async_done *done)
 {
@@ -468,6 +489,8 @@ bcache_inflight_count(const struct bcache *bc)
   return (bc != 0) ? bc->inflight_reads : 0;
 }
 
+// ---- Write-Through, Dirty Marking & Pipelined Coalesced Writeback ----
+
 int
 bcache_write(struct bcache *bc, struct bbuf *b)
 {
@@ -488,6 +511,7 @@ bcache_write(struct bcache *bc, struct bbuf *b)
   return 0;
 }
 
+// Enforces dirty => valid so cached RAM remains authoritative.
 int
 bcache_mark_dirty(struct bcache *bc, struct bbuf *b)
 {
@@ -516,6 +540,7 @@ bcache_pipe_reap(int pipe_cap, struct ipc_async_done *done, int max_n)
   }
 }
 
+// Updates valid slots on external write success; invalidates on failure.
 static void
 bcache_apply_write_run_coherency(struct bcache *bc, uint64 blk, uint run,
                                  const uchar *payload, int ok)
@@ -546,6 +571,7 @@ bcache_apply_write_run_coherency(struct bcache *bc, uint64 blk, uint run,
   }
 }
 
+// Gathers multi-block flush runs into per-slot io_stage[] so grants stay disjoint.
 static void
 bcache_prepare_write_run(struct bcache *bc, const struct bcache_write_run *ext_runs,
                          int is_flush, uint next, uint count, uint slot_idx,
@@ -609,6 +635,8 @@ bcache_complete_write_run(struct bcache *bc, const struct bcache_write_run *ext_
   }
 }
 
+// Shared sync/pipelined executor; pipelines up to BCACHE_PIPE_SLOTS acalls
+// over pipe_cap when attached and the batch spans multiple runs.
 static int
 bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
                    uint count, int is_flush, int *flushed_any)
@@ -634,6 +662,7 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
     return 0;
   }
 
+  // Slot index s maps to 1-based ipc_acall cookie (s + 1).
   struct {
     int    active;
     uint   idx;
@@ -681,8 +710,10 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
         inflight++;
         next += is_flush ? run : 1;
       } else if(rc == EIPC_BUSY && inflight > 0){
+        // Ring full; reap in-flight completions before submitting more.
         break;
       } else if(rc == EIPC_BUSY){
+        // Nothing in flight; execute synchronously for forward progress.
         int ok = (bcache_do_io_batch(bc, start_blk, run, payload, 1) == 0);
         bcache_complete_write_run(bc, ext_runs, is_flush, next, run, ok, 0, flushed_any);
         if(!ok){
@@ -724,6 +755,7 @@ bcache_exec_writes(struct bcache *bc, const struct bcache_write_run *ext_runs,
   return had_err ? -1 : 0;
 }
 
+// Flushes dirty slots in ascending block order, coalescing contiguous runs.
 int
 bcache_flush(struct bcache *bc)
 {
@@ -811,6 +843,9 @@ bcache_write_contig(struct bcache *bc, uint64 start_blk,
   return 0;
 }
 
+// ---- Reference Counting, Pinning, Byte-Range I/O & Invalidation ----
+
+// Valid/dirty -> MRU head; invalid -> unhashed LRU tail for fast reclaim.
 void
 bcache_relse(struct bcache *bc, struct bbuf *b)
 {
@@ -920,6 +955,7 @@ bcache_write_bytes_dirty(struct bcache *bc, uint64 off, const uchar *src, uint64
   return bcache_write_bytes_common(bc, off, src, n, 0);
 }
 
+// Fails if any async read is in flight or any buffer is still pinned.
 int
 bcache_invalidate(struct bcache *bc)
 {

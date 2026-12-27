@@ -1,3 +1,5 @@
+# Kernel-mode trap vector (CSR.EENTRY in PLV0); runs on interrupted kernel
+# stack with CRMD.IE cleared by hardware.
 .section k_eentry
 .globl kerneltrap
 .globl kernelvec

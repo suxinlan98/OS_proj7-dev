@@ -31,6 +31,7 @@ state_label(uint16 st)
   }
 }
 
+// Negates via -(v + 1) + 1 to convert INT_MIN without signed overflow.
 static void
 print_padded_int(int v, int width)
 {
@@ -97,6 +98,7 @@ main(int argc, char *argv[])
   }
 
   printf("PID   PPID  ROLE  TIER  STATE   NAME\n");
+  // Both srvlist() and proclist() return records sorted by ascending PID.
   int si = 0, ui = 0;
   while(si < ns || ui < nu){
     if(ui >= nu || (si < ns && srv_infos[si].pid <= usr_infos[ui].pid))

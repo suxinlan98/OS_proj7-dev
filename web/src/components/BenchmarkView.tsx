@@ -40,6 +40,7 @@ function deltaToneClass(deltaPct: number | null): string {
   return deltaPct < 0 ? 'good' : 'warn';
 }
 
+// .rodata embeds only PID 1 init after the 9 services moved into userland CPIO.
 function formatElfTooltip(elf: KernelArchElfMetrics, baselineCommit: string): string {
   if (!elf.available || elf.textBytes === null) {
     return `${elf.elfPath}：${elf.error ?? '未构建'}`;
@@ -93,6 +94,7 @@ export function BenchmarkView({
     e.symbolGate.violations.map((v) => `${e.arch === 'riscv' ? 'RV64' : 'LA64'}:${v.symbol} (${v.category})`)
   );
   const totalRules = rvElf?.symbolGate.rulesTotal ?? 9;
+  // Stripped ELFs lack .symtab and fail closed instead of passing the symbol gate.
   const gateCheckedAll =
     builtElfs.length > 0 && builtElfs.every((e) => e.symbolGate.rulesChecked === e.symbolGate.rulesTotal);
 
@@ -152,6 +154,7 @@ export function BenchmarkView({
 
       <div className="panel-scroll">
         {/* Top Live TCB Summary (read directly from src/kernel and build/<arch>/kernel/kernel ELF) */}
+        {/* Anchors Step 07's tcb-live-grid GuideSpotlight */}
         <div className="tcb-summary-grid" data-guide-target="tcb-live-grid">
           <div className="metric-tile" title={sourceTooltip}>
             <span className="metric-label">纯内核源码 (src/kernel)</span>
@@ -326,6 +329,7 @@ export function BenchmarkView({
                 ticks: string | undefined,
                 live?: { wallMs: number; writeTicks?: number; readTicks?: number }
               ) => {
+                // Stretch track ceiling if a live run exceeds baseline; floor/cap keeps markers visible.
                 const maxRef = Math.max(
                   monoSec,
                   live ? live.wallMs / 1000 : 0
@@ -449,6 +453,7 @@ export function BenchmarkView({
           </div>
           <div className="invariant-grid">
             {INVARIANT_TESTS.map((spec) => {
+              // Cache invariant results per arch so switching RV64 <-> LA64 preserves runs.
               const res = invariantResults[`${arch}:${spec.id}`];
               const isRunning = runningInvariant === spec.id;
               return (

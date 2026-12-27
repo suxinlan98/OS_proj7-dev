@@ -35,6 +35,7 @@ _Static_assert(REQ_QUEUE_PAGE_SLOTS == 42U, "REQ_QUEUE_PAGE_SLOTS must be 42");
 _Static_assert(sizeof(struct req_queue_page) <= UPAGE_SIZE,
                "req_queue_page must fit in one 4 KiB page");
 
+// Hybrid FIFO: static_buf serves front; overflow spills to 4 KiB pages.
 struct req_queue {
   struct req_queue_page *p_head;
   struct req_queue_page *p_tail;
@@ -68,6 +69,7 @@ req_queue_empty(const struct req_queue *q)
   return q == 0 || q->cnt == 0;
 }
 
+// Uses static_buf only when no dynamic pages exist to preserve FIFO order.
 static inline int
 req_queue_push(struct req_queue *q, const struct ipc_request_msg *req)
 {
@@ -108,6 +110,7 @@ req_queue_push(struct req_queue *q, const struct ipc_request_msg *req)
   return 0;
 }
 
+// Drains static_buf first and frees empty overflow pages immediately.
 static inline int
 req_queue_pop(struct req_queue *q, struct ipc_request_msg *out)
 {
@@ -167,6 +170,7 @@ req_queue_drop_pid(struct req_queue *q, int pid)
   if(q->s_cnt == 0)
     q->s_head = 0;
 
+  // Compact surviving entries forward, refilling static_buf so trailing pages free.
   struct req_queue_page *wp = q->p_head;
   uint wp_cnt = 0;
   for(struct req_queue_page *rp = q->p_head; rp != 0; rp = rp->next){

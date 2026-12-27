@@ -23,6 +23,8 @@ export function SourceDrawer({ open, title, links, onClose }: SourceDrawerProps)
   const [error, setError] = useState<string | null>(null);
   const firstHlRef = useRef<HTMLDivElement | null>(null);
 
+  // Composite drawerKey resets tab selection to 0 on topic change without an effect;
+  // includes link identities so reused titles with new anchors still reset.
   const drawerKey = `${title}|${links.map((l) => `${l.path}:${l.label}`).join(',')}`;
   const activeIdx = selection.key === drawerKey ? selection.idx : 0;
   const setActiveIdx = (idx: number) => setSelection({ key: drawerKey, idx });
@@ -37,6 +39,7 @@ export function SourceDrawer({ open, title, links, onClose }: SourceDrawerProps)
 
   useEffect(() => {
     if (!open || !currentLink) return;
+    // Discard stale responses if the user switches tabs mid-flight.
     let cancelled = false;
     setLoading(true);
     setError(null);

@@ -56,12 +56,14 @@ export type TelemetryEvent =
   | { kind: 'vfsbench_write'; iters: number; bytes: number; ticks: number }
   | { kind: 'vfsbench_read'; iters: number; bytes: number; ticks: number };
 
+// Unanchored /g patterns catch init logs printed mid-line without a preceding newline.
 const RE_RESTARTED_GLOBAL = /init:\s+restarted\s+([a-z0-9_]+)\s+\(pid\s+(\d+)\)/g;
 const RE_CRASH_LOOP_GLOBAL =
   /init:\s+([a-z0-9_]+)\s+crash loop detected,\s*endpoint closed/g;
 const RE_FAILED_RESTART_GLOBAL =
   /init:\s+failed to restart\s+([a-z0-9_]+),\s*endpoint closed/g;
 const RE_SH_STARTED_GLOBAL = /init:\s+starting sh(?:\b|$)/g;
+// `ps` columns: PID, PPID, class (svc|user), tier, state, name.
 const RE_PS_ROW =
   /^\s*(\d+)\s+\d+\s+(?:svc|user)\s+\d+\s+(live|wait|exit|zombie)\s+([a-zA-Z0-9_]+)\s*$/;
 const RE_MOUNT = /^mount:\s+(xv6|ext2|fat32)\s+on\s+(\S+)\s+dev\s+(\d+)\s*$/;
@@ -81,6 +83,7 @@ export function parseTelemetryLineEvents(rawLine: string): TelemetryEvent[] {
 
   const events: TelemetryEvent[] = [];
 
+  // Use matchAll() so /g regexes never leak lastIndex; sort by offset and preempt tools.
   // Scan init supervision events anywhere on the line so inline outputs like
   // "[2/9] testing fat32d... init: restarted fat32d (pid 12)" are never missed.
   const initMatches: Array<{ index: number; ev: TelemetryEvent }> = [];
@@ -211,6 +214,7 @@ export function parseTelemetryLine(rawLine: string): TelemetryEvent | null {
   return parseTelemetryLineEvents(rawLine)[0] ?? null;
 }
 
+// Buffers trailing partial lines across arbitrary UART chunk boundaries.
 export class TelemetryStreamParser {
   private remainder = '';
 
@@ -230,6 +234,8 @@ export class TelemetryStreamParser {
     this.remainder = '';
   }
 }
+
+// ---- Utility Output Parsers (ls, vfsbench, invariant suites) ----
 
 export function parseLsOutput(rawBody: string, dirPath: string): FsEntry[] {
   const base = dirPath === '/' ? '' : dirPath.replace(/\/+$/, '');
@@ -349,6 +355,8 @@ export function parseInvariantOutput(
     }
   }
 }
+
+// ---- Topology Relay Hop Builders & Command Inference ----
 
 export interface InferredCommandPulse {
   edges: string[];
@@ -667,6 +675,7 @@ function makeTimerRelayHops(): PulseHop[] {
   ];
 }
 
+// Multi-volume commands emit separate pulses merged later by QemuSession.
 export function inferCommandPulses(command: string): InferredCommandPulse[] {
   const pulses: InferredCommandPulse[] = [];
   const lower = command.trim();
@@ -763,6 +772,8 @@ export function inferCommandPulses(command: string): InferredCommandPulse[] {
   }
   return pulses;
 }
+
+// ---- Structured ipcdemo Parser & Streaming Phase Timings ----
 
 const IPC_LAB_CASE_SET = new Set<string>(['badge', 'topo', 'grant', 'async', 'bench']);
 
@@ -892,6 +903,7 @@ export function parseIpcDemoOutput(
       });
     } else if (tag === 'PHASE') {
       const pname = kv.name ?? '';
+      // Missing host arrival stamps default wallMs to 0 while keeping guest ticks.
       if (cid === 'async' && pname === 'sync_end') {
         const t0 = timings?.phaseMs.get('async:sync_start');
         const t1 = timings?.phaseMs.get('async:sync_end');

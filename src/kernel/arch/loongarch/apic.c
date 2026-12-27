@@ -1,3 +1,4 @@
+// Loongson 7A PCH-PIC (LS7A) interrupt controller; forwards HTMSI to EXTIOI.
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -18,6 +19,7 @@ apicinit(void)
 
   *(volatile uint64*)(LS7A_INT_MASK_REG) = ~apic_enabled_mask;
 
+  // UART0 is edge-triggered (VirtIO-PCI level); identity-map HTMSI, active-high.
   *(volatile uint64*)(LS7A_INT_EDGE_REG) = (0x1UL << UART0_IRQ);
 
   *(volatile uint8*)(LS7A_INT_HTMSI_VEC_REG + UART0_IRQ) = UART0_IRQ;
@@ -26,6 +28,7 @@ apicinit(void)
   *(volatile uint64*)(LS7A_INT_POL_REG) = 0x0UL;
 }
 
+// LS7A_INT_MASK_REG uses 1 = masked.
 void
 apic_enable_irq(int irq)
 {
@@ -51,6 +54,7 @@ apic_disable_irq(int irq)
   release(&apic_lock);
 }
 
+// W1C in LS7A_INT_CLEAR_REG.
 void
 apic_complete(uint64 irq)
 {

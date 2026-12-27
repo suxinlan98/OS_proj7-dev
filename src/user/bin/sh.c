@@ -99,6 +99,7 @@ runcmd(struct cmd *cmd)
     break;
 
   case PIPE:
+    // Close parent pipe ends before waiting so downstream sees EOF.
     pcmd = (struct pipecmd*)cmd;
     if(pipe(p) < 0)
       panic("pipe");
@@ -174,6 +175,7 @@ trim_eol(char *s)
     s[--n] = '\0';
 }
 
+// Expand $NAME and ${NAME} via getenv(); unknown syntax stays verbatim.
 static void
 expand_vars(const char *src, char *dst, int dst_sz)
 {
@@ -262,6 +264,7 @@ try_builtin(char *cmd)
     return 1;
   }
 
+  // Bare "KEY=VAL" assignment (only when no shell metacharacters follow).
   if(is_env_start(cmd[0])){
     char *p = cmd;
     while(is_env_char(*p))
@@ -416,6 +419,7 @@ backcmd(struct cmd *subcmd)
 char whitespace[] = " \t\r\n\v";
 char symbols[] = "<|>&;()";
 
+// Returns 'a' (word), '+' (">>"), symbol char, or 0 (EOF); fills [q, eq).
 int
 gettoken(char **ps, char *es, char **q, char **eq)
 {
@@ -473,6 +477,9 @@ peek(char **ps, char *es, char *toks)
   return *s && strchr(toks, *s);
 }
 
+// Grammar: line := pipe ('&')* (';' line)?
+//          pipe := exec ('|' pipe)?
+//          exec := '(' line ')' redirs | (redirs | word)+
 struct cmd *parseline(char**, char*);
 struct cmd *parsepipe(char**, char*);
 struct cmd *parseexec(char**, char*);

@@ -21,6 +21,7 @@ read_grant_cstr_slot(uint64 rcvid, int gslot, char *dst, uint32 max_len)
   if(max_len == 0)
     return -1;
 
+  // Halve step on boundary faults so reads stop at NUL without probing past grant.
   uint32 off = 0;
   uint32 step = 64;
   while(off < max_len){
@@ -115,6 +116,7 @@ handle_open(const struct ipc_request_msg *req)
     return -1;
   }
 
+  // Enforce ETXTBSY: block write/trunc opens while procd streams ELF.
   if(vn->type == T_FILE &&
      ((omode & O_WRONLY) || (omode & O_RDWR) || (omode & O_TRUNC)) &&
      vn->exec_refs > 0){
@@ -124,6 +126,7 @@ handle_open(const struct ipc_request_msg *req)
     return -1;
   }
 
+  // Park O_TRUNC until inflight async I/O on the target vnode finishes.
   if((omode & O_TRUNC) && vn->type == T_FILE){
     if(vn->io_inflight > 0){
       vput(vn);
@@ -149,6 +152,7 @@ handle_open(const struct ipc_request_msg *req)
   vf->readable = !(omode & O_WRONLY);
   vf->writable = (omode & O_WRONLY) || (omode & O_RDWR);
   if(vn->type == T_DEVICE){
+    // Detach console FDs from rootfs vnodes so they survive xv6fsd restarts.
     vf->type = VF_CONSOLE;
     vf->vp = 0;
     vf->mnt_gen = 0;
@@ -159,6 +163,7 @@ handle_open(const struct ipc_request_msg *req)
     vf->type = VF_INODE;
     vf->vp = vn;
     vf->mnt_gen = vn->mnt_gen;
+    // Track writable regular opens so handle_exec_open enforces ETXTBSY.
     if(vn->type == T_FILE && vf->writable)
       vn->write_vfiles++;
   }
@@ -216,6 +221,7 @@ handle_read(const struct ipc_request_msg *req)
     struct vfs_pipe *pi = pipe_get(vf->pipe_id);
     if(pi == 0)
       return -1;
+    // Serve directly only when no older reader is parked (FIFO order).
     if(oldest_waiter(WAIT_PIPE_READ, vf->pipe_id) == 0 &&
        pipe_step_read(pi, req->rcvid, (uint32)n)){
       pump_pipe(vf->pipe_id);
@@ -229,6 +235,7 @@ handle_read(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
+    // Zero-byte grant probe catches dead callers before consuming console input.
     int probe = ipc_grant_write(req->rcvid, 0, 0, vfs_stage, 0);
     if(probe == EIPC_DEAD)
       return VFS_DEFERRED;
@@ -300,6 +307,7 @@ handle_write(const struct ipc_request_msg *req)
   }
 
   if(vf->type == VF_CONSOLE){
+    // Always enqueue console writes so concurrent writers serialize FIFO.
     if(park_waiter(WAIT_CONSOLE_WRITE, req->sender_pid, -1,
                    req->rcvid, (uint32)n, 0) < 0)
       return -1;
@@ -371,6 +379,7 @@ handle_stat(const struct ipc_request_msg *req)
   struct vnode *vn = vfs_namei(req->sender_pid, path, &defer);
   if(vn == 0)
     return defer ? ((vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1) : -1;
+  // Park stat while write_busy so callers never see torn size/block counts.
   if(vn->write_busy > 0){
     vput(vn);
     return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
@@ -625,6 +634,7 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_o
       return (vfs_async_park_req(req) == 0) ? VFS_DEFERRED : -1;
     return -1;
   }
+  // Reject binaries with open writable FDs (ETXTBSY).
   if(vn->write_vfiles > 0){
     vput(vn);
     return -1;
@@ -640,6 +650,7 @@ handle_exec_open(const struct ipc_request_msg *req, uint64 *d0_out, uint64 *d1_o
     return -1;
   }
 
+  // Stamp monotonic gen to reject stale handles after slot reuse.
   uint64 gen = ++exec_gen_seq;
   exec_slots[slot].used = 1;
   exec_slots[slot].gen = gen;
@@ -661,6 +672,7 @@ handle_exec_read(const struct ipc_request_msg *req)
   uint64 off = req->data[2];
   uint64 n = req->data[3];
 
+  // Overflow-safe check keeping [off, off + n) within 32 bits and STAGE_SZ.
   if(slot < 0 || slot >= NEXEC_SLOT ||
      !exec_slots[slot].used || exec_slots[slot].gen != gen ||
      off > 0xffffffffULL || n > STAGE_SZ || off > 0xffffffffULL - n)
@@ -701,6 +713,7 @@ vfs_dispatch_request(const struct ipc_request_msg *req)
   int status;
   uint64 d0 = 0, d1 = 0;
 
+  // VFS_BADGE_PM grants access strictly to PM hooks, ELF loading, and PING.
   if(req->badge == VFS_BADGE_PM){
     switch(req->tag){
     case VFS_OP_PING:
@@ -785,6 +798,7 @@ vfs_dispatch_request(const struct ipc_request_msg *req)
   case VFS_OP_STAT:
     status = handle_stat(req);
     break;
+  // Reject privileged procd-only opcodes arriving on non-PM capabilities.
   case VFS_OP_PM_EXEC_OPEN:
   case VFS_OP_PM_EXEC_READ:
   case VFS_OP_PM_EXEC_CLOSE:
@@ -831,6 +845,7 @@ main(void)
       continue;
     }
     if(req.tag == IPC_TAG_NOTIFY){
+      // Drain ready async completions before DOWN/RESTART schedules recovery.
       vfs_async_pump_completions();
       if(req.notify & VFS_NOTIFY_ROOT_DOWN)
         vfs_notify_fs_down(FS_XV6);

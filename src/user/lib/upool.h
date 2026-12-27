@@ -17,6 +17,7 @@
 #include "kernel/include/types.h"
 #include "user/lib/upage.h"
 
+// Single uint64 bitmap caps slots per chunk at 64.
 #define UPOOL_MAX_SLOTS_PER_CHUNK 64U
 
 #define UPOOL_SLOTS_PER_PAGE(obj_sz) \
@@ -36,6 +37,7 @@
 #define UPOOL_TOTAL_SLOTS(max_objs, static_cap, obj_sz) \
   ((static_cap) + UPOOL_DYN_CHUNKS(max_objs, static_cap, obj_sz) * UPOOL_SLOTS_PER_PAGE(obj_sz))
 
+// Optional hook invoked on init, alloc, and free to set slot invariants.
 typedef void (*upool_init_slot_fn)(void *obj, int id);
 
 struct upool {
@@ -121,6 +123,7 @@ upool_init(struct upool *pool, uint obj_size,
   }
 }
 
+// Allocates from chunk 0, then mapped chunks, else demand-maps a 4 KiB page.
 static inline void *
 upool_alloc(struct upool *pool, int *id_out)
 {
@@ -212,6 +215,7 @@ upool_get(const struct upool *pool, int id)
   return (char *)chunk + bit * pool->obj_size;
 }
 
+// Unmaps dynamic chunks immediately once empty; chunk 0 is never freed.
 static inline void
 upool_free(struct upool *pool, int id)
 {
@@ -246,6 +250,7 @@ upool_free(struct upool *pool, int id)
   }
 }
 
+// Advances *cursor_io past the returned slot ID; returns 0 at end.
 static inline void *
 upool_next_used(const struct upool *pool, int *cursor_io)
 {

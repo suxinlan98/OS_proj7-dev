@@ -84,6 +84,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+// Stream and parse JSON bodies capped at 64 KiB; empty body defaults to {}.
 async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -108,6 +109,7 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
   return parsed as T;
 }
 
+// Serve static files with HEAD, Accept-Ranges, and RFC 9110 single-range 206/416.
 function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: string): boolean {
   if (!fs.existsSync(filePath)) return false;
   const st = fs.statSync(filePath);
@@ -121,6 +123,7 @@ function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: st
 
   if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
     const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    // Reject malformed or empty `bytes=-` headers with RFC 9110 416.
     if (!m || (m[1] === '' && m[2] === '')) {
       res.writeHead(416, { 'Content-Range': `bytes */${size}` });
       res.end();
@@ -128,6 +131,7 @@ function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: st
     }
     let start: number;
     let end: number;
+    // Clamp suffix ranges at byte 0 and open-ended ranges at EOF (`size - 1`).
     if (m[1] === '') {
       const suffix = Number(m[2]);
       start = Math.max(0, size - suffix);
@@ -159,6 +163,7 @@ function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: st
       return true;
     }
     const stream = fs.createReadStream(filePath, { start, end });
+    // End cleanly if a disk read error occurs after 200/206 headers are flushed.
     stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500);
       res.end();
@@ -227,6 +232,8 @@ export function createConsoleServer(opts?: {
   session.on('recovery_step', (step) => broadcast({ type: 'recovery_step', ...step }));
   session.on('service_event', (ev) => broadcast({ type: 'service_event', ...ev }));
   session.on('avalanche_event', (ev) => broadcast({ type: 'avalanche_event', ...ev }));
+
+  // ---- Guest Workflow Orchestrators ----
 
   async function runBenchVolume(volume: VolumeId): Promise<BenchResult> {
     const snap = session.getSnapshot();
@@ -322,6 +329,7 @@ export function createConsoleServer(opts?: {
     const res = await session.execCommand(spec.cmd, {
       label: `运行 ${spec.title}`,
       timeoutMs,
+      // Refresh live PIDs after fault tests and clear stale secondary mount flags.
       quietMs: 120,
       syncProcsAfter: true,
       resetNonRootMountsAfter: testId === 'svcrecovertest' || testId === 'fscktest',
@@ -337,6 +345,7 @@ export function createConsoleServer(opts?: {
     };
   }
 
+  // Captures per-line host timestamps so async/bench phases report wallMs alongside guest ticks.
   async function runIpcLab(target: IpcLabCaseId | 'all'): Promise<IpcLabCaseResult[]> {
     const snap = session.getSnapshot();
     const required: ServiceId[] = [
@@ -376,6 +385,8 @@ export function createConsoleServer(opts?: {
     }
     return parsed;
   }
+
+  // ---- HTTP Router & WebSocket Bridge ----
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -440,6 +451,7 @@ export function createConsoleServer(opts?: {
           return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
+        // Interactive `sh` is handled separately: it is a respawned user process, not a ServiceId.
         if (method === 'POST' && pathname === '/api/service/kill') {
           const body = await readJsonBody<{ service?: string }>(req);
           if (body.service === 'sh') {
@@ -472,6 +484,7 @@ export function createConsoleServer(opts?: {
           if (!body.command || typeof body.command !== 'string') {
             return sendJson(res, 400, { error: 'Missing command' });
           }
+          // Cap commands at 480 bytes to fit consoled's 512-byte canonical input line buffer.
           if (Buffer.byteLength(body.command, 'utf8') > 480) {
             return sendJson(res, 400, { error: 'Command exceeds 480-byte UART line limit' });
           }
@@ -590,6 +603,7 @@ export function createConsoleServer(opts?: {
         if (method === 'POST' && pathname === '/api/bench/run') {
           const body = await readJsonBody<{ volume?: VolumeId | 'all' }>(req);
           const target = body.volume ?? 'ext2';
+          // Run volumes sequentially over the single-flight QEMU UART queue.
           if (target === 'all') {
             const results: BenchResult[] = [];
             for (const v of ['xv6', 'ext2', 'fat32'] as VolumeId[]) {
@@ -664,6 +678,7 @@ export function createConsoleServer(opts?: {
       if (!safeRel.startsWith('..')) {
         const distFile = path.join(distDir, safeRel);
         if (serveStaticFile(req, res, distFile)) return;
+        // Fall back to index.html for extensionless SPA routes; 404 missing assets.
         const distIndex = path.join(distDir, 'index.html');
         if (!pathname.includes('.') && serveStaticFile(req, res, distIndex)) return;
       }
@@ -671,6 +686,7 @@ export function createConsoleServer(opts?: {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not found. Run `npm run build` in web/ or open Vite dev server on :5173.');
     } catch (err) {
+      // Translate typed HTTP/sandbox errors to 4xx and unexpected failures to 500 JSON.
       if (err instanceof HttpError || err instanceof SourceAccessError) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
@@ -681,6 +697,7 @@ export function createConsoleServer(opts?: {
 
   const wss = new WebSocketServer({ server, path: '/ws' });
   wss.on('connection', (ws) => {
+    // Push snapshot, live metrics, and terminal scrollback immediately on reconnect.
     clients.add(ws);
     ws.send(JSON.stringify({ type: 'snapshot', snapshot: session.getSnapshot() } satisfies ServerWsMessage));
     ws.send(JSON.stringify({ type: 'metrics', metrics: getKernelMetrics() } satisfies ServerWsMessage));
@@ -707,6 +724,7 @@ export function createConsoleServer(opts?: {
     });
   });
 
+  // Close listeners and tear down the child QEMU process group cleanly.
   const shutdown = async () => {
     wss.close();
     server.close();
@@ -772,6 +790,7 @@ if (isMain) {
     // Server error listener above already reports bind failures cleanly.
   });
 
+  // Bind HTTP before booting QEMU so clients can watch live boot output.
   app.server.listen(port, host, () => {
     console.log(`[web-console] server listening on http://${host}:${port}`);
     app.boot().then(

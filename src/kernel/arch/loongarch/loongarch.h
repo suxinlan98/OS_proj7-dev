@@ -35,6 +35,8 @@ r_tp()
   return x;
 }
 
+// Per-hart CSR accessors; ASID 0 is reserved for kernel_pagetable and
+// PWCL/PWCH encode 4-level 4 KiB walks (9 bits/level, 8-byte PTEs).
 static inline uint32
 r_csr_crmd()
 {
@@ -289,6 +291,7 @@ static inline void iocsr_writeq(uint64 val, uint32 reg)
 	__iocsrwr_d(val, reg);
 }
 
+// intr_save_off() atomically clears CRMD.IE via csrxchg and returns prior IE.
 static inline int
 intr_get()
 {
@@ -323,6 +326,7 @@ cpu_idle()
   asm volatile("idle 0");
 }
 
+// invtlb ops: 0x0 = all, 0x4 = matching ASID, 0x5 = matching VA + ASID.
 static inline void
 invtlb_all(void)
 {
@@ -370,6 +374,8 @@ icache_fence(void)
 #define PGROUNDUP(sz)  (((sz)+PGSIZE-1) & ~(PGSIZE-1))
 #define PGROUNDDOWN(a) (((a)) & ~(PGSIZE-1))
 
+// Writes require both PTE_W and PTE_D (else PME fault). PTE_MAT=1 is cached
+// coherent RAM; MAT=0 is uncached MMIO. Read/exec allow unless PTE_NR/PTE_NX.
 #define PTE_V (1L << 0) // valid
 #define PTE_D (1L << 1) // dirty
 #define PTE_PLV (3L << 2) //privilege level
@@ -396,6 +402,8 @@ icache_fence(void)
 
 #define MAXVA (1L << (9 + 9 + 9 + 9 + 12 - 1)) // Lower half virtual address
 
+// Shared uvm.c/devmap.c hooks: DMWIN0 PA<->KVA, PTE_D paired with PTE_W,
+// uncached MMIO (no PTE_MAT), and DMWIN-stripped DMA bus PAs.
 #define VM_PA2KVA(pa)           (((uint64)(pa)) | DMWIN_MASK)
 #define VM_KVA2PA(kva)          (((uint64)(kva)) & ~DMWIN_MASK)
 #define VM_PTE_IS_READABLE(pte) (((pte) & PTE_NR) == 0)

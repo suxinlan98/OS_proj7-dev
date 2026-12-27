@@ -1,3 +1,4 @@
+// EXTIOI IOCSR controller: routes LS7A IRQs 0..63 to CPU core pins.
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -8,6 +9,8 @@
 static struct spinlock extioi_lock;
 static uint64 extioi_enabled_mask;
 
+// Keep all IRQs masked until user drivers enable them: map 0..31 to IP0,
+// pre-route UART0/VIRTIO0 to core 0 (1 byte/IRQ in 8-IRQ regs), node 0.
 void extioi_init(void)
 {
     initlock(&extioi_lock, "extioi");
@@ -66,6 +69,7 @@ extioi_claim(void)
     return iocsr_readq(LOONGARCH_IOCSR_EXTIOI_ISR_BASE);
 }
 
+// W1C in local core COREISR.
 void extioi_complete(uint64 irq)
 {
     iocsr_writeq(irq, LOONGARCH_IOCSR_EXTIOI_ISR_BASE);

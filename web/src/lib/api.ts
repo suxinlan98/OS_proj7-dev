@@ -22,6 +22,7 @@ import type {
   VolumeId,
 } from '../../shared/protocol';
 
+// Falls back to {} when non-JSON error bodies arrive from the server.
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
@@ -34,6 +35,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+// --- Session, Fault Injection, Shell, Volumes, Labs & Source Drawer ---
 export const consoleApi = {
   getState: () =>
     apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/state'),
@@ -201,6 +203,7 @@ export const consoleApi = {
   },
 };
 
+// Fixed 1.2s reconnect loop; funnel transport errors through onclose.
 export function connectConsoleWs(
   onMessage: (msg: ServerWsMessage) => void,
   onStatusChange?: (connected: boolean) => void
@@ -241,6 +244,7 @@ export function connectConsoleWs(
   open();
 
   return {
+    // Drop outbound frames while disconnected instead of queueing stale keystrokes.
     send(msg: ClientWsMessage) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(msg));

@@ -8,6 +8,7 @@
 struct mount mtable[NMOUNT];
 static uint64 mount_gen_seq;
 
+// Scoped staging context building a fresh root/skeleton on new_gen before commit.
 struct vfs_recover_ctx {
   int            active;
   struct mount  *mnt;
@@ -16,6 +17,7 @@ struct vfs_recover_ctx {
 
 static struct vfs_recover_ctx recover_ctx;
 
+// BFS staging plan re-resolving live child mountpoint chains before mutating dcache.
 struct vfs_skel_plan {
   struct dentry *nodes[NDENTRY];
   struct vnode *fresh[NDENTRY];
@@ -188,6 +190,7 @@ vfs_skel_plan_build(struct mount *mnt, struct dentry *old_root,
         if(vp->type == T_DIR){
           plan->fresh[i] = vp;
         } else {
+          // Non-directory replaced old dir; keep unbacked so child mounts stay reachable.
           vput(vp);
           plan->unbacked[i] = 1;
         }
@@ -234,6 +237,8 @@ vfs_skel_plan_release(struct vfs_skel_plan *plan)
   }
 }
 
+// Prune leaf subtrees, reparent mountpoints, swap skeleton vnodes (no FORGET),
+// migrate root cwds, and drop old_root.
 static void
 vfs_skel_plan_commit(struct mount *mnt, struct dentry *old_root,
                      struct dentry *new_root, uint64 new_gen,
@@ -392,6 +397,7 @@ vfs_recover_finish(struct mount *mnt, enum fs_type fstype,
     vfs_mark_mount_dead(mnt);
     return -1;
   }
+  // FS_ERR_BUSY means backend never lost the mount (raced notification).
   if(rep->status == FS_ERR_BUSY && mnt->root->d_mnt_gen == mnt->gen){
     mnt->dead = 0;
     mnt->recover_pending = 0;
@@ -427,10 +433,12 @@ vfs_recover_finish(struct mount *mnt, enum fs_type fstype,
     return -1;
   }
 
+  // Root recovery tolerates WAL-rolled-back dirs (strict=0) and shrinks dcache.
   int strict = is_root ? 0 : 1;
   int allow_shrink = is_root ? 1 : 0;
   if(vfs_skel_plan_build(mnt, old_root, new_root, strict, allow_shrink,
                          &skel_plan) < 0){
+    // Roll back staging: release fresh vnodes, forget new_root, unmount backend.
     int err = skel_plan.err;
     int queued = skel_plan.count;
     int fresh = 0;
@@ -650,6 +658,7 @@ namex_dentry(int pid, char *path, int nameiparent, char *name,
     }
     if(is_dotdot){
       last_dot = 1;
+      // Climb out of mount roots onto parent mountpoint before stepping up.
       while(cur == cur->d_mnt->root && cur->d_mnt->mountpoint != 0){
         struct dentry *mp = dget(cur->d_mnt->mountpoint);
         dput(cur);
@@ -710,6 +719,7 @@ namex_dentry(int pid, char *path, int nameiparent, char *name,
       }
     }
 
+    // Cross child mounts (defer if recovering unless allow_dead_final).
     while(next->d_mounted != 0 && next->d_mounted->state == MOUNTED &&
           next->d_mounted->root != 0){
       if(vfs_mount_recovering(next->d_mounted) &&
@@ -766,6 +776,7 @@ vfs_namei(int pid, char *path, int *defer_out)
   return vp;
 }
 
+// Crosses stacked mounts so O_CREATE on a mountpoint cannot open hidden dir.
 struct vnode *
 vfs_create_path(int pid, char *path, short type,
                 short major, short minor, int open_existing, int *defer_out)
@@ -852,6 +863,7 @@ vfs_unlink_path(int pid, char *path)
   // Enforce mountpoint and non-empty dcache conflicts directly in vfsd without
   // crossing down into child mounts on the target component. Do NOT reject
   // target->d_ref > 1 so POSIX rmdir of a process's empty cwd remains allowed.
+  // Populate dcache on miss so mountpoint/root/non-empty checks run uniformly.
   struct dentry *target = d_lookup_child(dp, name, nlen);
   if(target == 0){
     struct vnode *tvp = fs_lookup(dp->d_vnode, name);
@@ -1006,6 +1018,7 @@ vfs_mount_begin(int pid, char *fstype_str, char *path, int dev,
     return -1;
   }
 
+  // Reserve MOUNTING with mp->d_mounted==0 so lookups still see underlying dir.
   struct mount *mnt = &mtable[free_idx];
   memset(mnt, 0, sizeof(*mnt));
   mnt->fstype = type;
@@ -1076,6 +1089,7 @@ vfs_mount_finish(struct mount *mnt, int ipc_ret,
   return 0;
 }
 
+// Return 0=async unmount, 1=dead detached sync, -2=park while draining, -1=error.
 int
 vfs_umount_prepare(int pid, char *path, struct mount **mnt_out)
 {
@@ -1098,6 +1112,7 @@ vfs_umount_prepare(int pid, char *path, struct mount **mnt_out)
   if(!valid_target)
     return -1;
 
+  // Fail on live pins (EBUSY); park (-2) only for recovery/aborted draining ops.
   if(mnt->recover_inflight)
     return -2;
   if(vfs_mount_busy_live(mnt))

@@ -15,6 +15,7 @@
 #include "abi/pm_abi.h"
 #include "user/lib/user.h"
 
+// Exceeds uartd's 4096-byte TX ring to force asynchronous backpressure.
 #define BULK_TX_SZ    6000
 
 static char bulk_tx_buf[BULK_TX_SZ];

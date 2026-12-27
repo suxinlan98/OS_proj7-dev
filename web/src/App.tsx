@@ -59,6 +59,7 @@ interface ToastState {
 }
 
 export function App() {
+  // ---- State & Stale-Closure-Safe Refs ----
   const [activeTab, setActiveTab] = useState<ActiveTab>('topology');
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [kernelMetrics, setKernelMetrics] = useState<KernelMetrics | null>(null);
@@ -67,6 +68,7 @@ export function App() {
   const [selectedNode, setSelectedNode] =
     useState<SelectableNodeId>(GUIDE_STEPS[0].focusNode);
   const [pulses, setPulses] = useState<PulseEvent[]>([]);
+  // Separate state for multi-hop relays so instant fault pulses do not restart them.
   const [latestRelayPulse, setLatestRelayPulse] = useState<PulseEvent | null>(null);
   const [latestRelayReceivedAt, setLatestRelayReceivedAt] = useState<number | null>(null);
   const [recoverySteps, setRecoverySteps] = useState<
@@ -81,6 +83,7 @@ export function App() {
     links: SourceLink[];
   } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  // Composite `${arch}:${id}` keys isolate results across RV64/LA64 switches.
   const [liveBench, setLiveBench] = useState<
     Partial<Record<`${Arch}:${VolumeId}`, BenchResult>>
   >({});
@@ -109,6 +112,7 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const stepClearTimersRef = useRef<Partial<Record<ServiceId, number[]>>>({});
   const stepQueueDepthRef = useRef<Partial<Record<ServiceId, number>>>({});
+  // Mirror fast-changing flags into refs so the WS effect stays mounted.
   const slowMotionRef = useRef(slowMotion);
   slowMotionRef.current = slowMotion;
   const runningInvariantRef = useRef<InvariantTestId | null>(null);
@@ -157,6 +161,7 @@ export function App() {
     }, lifetimeMs);
   }, []);
 
+  // ---- WebSocket Lifecycle & Event Router ----
   useEffect(() => {
     const conn = connectConsoleWs(
       (msg: ServerWsMessage) => {
@@ -234,6 +239,7 @@ export function App() {
             break;
           }
           case 'service_event':
+            // Drop queued recovery-step badges immediately once a service fuses.
             if (msg.event === 'fused' && msg.service !== 'sh') {
               const svc = msg.service;
               clearServiceStepTimers(svc);
@@ -385,6 +391,7 @@ export function App() {
       : `${archElf?.error ?? '内核 ELF 尚未构建'} · 纯内核源码 ${kernelMetrics.source.lines.toLocaleString('en-US')} LOC (${kernelMetrics.source.files} 文件) · ${profile.fullName}`
     : `${profile.fullName} · ${profile.mmu} · ${profile.blkBus} · ${profile.irqCtrl}`;
 
+  // ---- Session, Fault, Lab & Guided Tour Handlers ----
   const handleSwitchArch = async (nextArch: Arch) => {
     if (nextArch === arch && snapshot?.ready) return;
     try {
@@ -509,6 +516,7 @@ export function App() {
 
   const handleRunInvariant = async (test: InvariantTestId) => {
     setRunningInvariant(test);
+    // Snapshot arch up front so mid-run switches cannot misfile async outcomes.
     const runArch = arch;
     try {
       showToast('info', `正在实机执行 ${test}...`);
@@ -977,6 +985,7 @@ export function App() {
                 }}
               />
 
+              {/* Replaced by GuidedTourDeck while the walkthrough is open */}
               {!guideOpen && (
                 <NodeDeck
                   arch={arch}
@@ -1012,6 +1021,7 @@ export function App() {
             </>
           )}
 
+          {/* Kept mounted via display:none so directory listing and editor draft survive tab switches */}
           <div
             style={{
               display: activeTab === 'volumes' ? 'flex' : 'none',

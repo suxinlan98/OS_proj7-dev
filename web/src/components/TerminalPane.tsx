@@ -51,6 +51,7 @@ const COMMAND_CATEGORIES: Array<{ id: CommandCategoryId; label: string }> = [
   { id: 'bench', label: '性能回归' },
 ];
 
+// ---- Quick Command Palette ----
 const QUICK_COMMANDS: QuickCommandItem[] = [
   // 系统与进程
   {
@@ -356,6 +357,7 @@ function colorizeCompleteLine(line: string): string {
   return line;
 }
 
+// Structured log prefixes held briefly (18 ms) so fragmented PTY writes still colorize.
 const COALESCE_PREFIX_RE =
   /^(?:\$\s*)?(?:init:|vfsbench:|fsck:|mount:|===|svcrecovertest|fscktest|dvmmaptest|pmemtest)/;
 
@@ -372,6 +374,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const fitRef = useRef<FitAddon | null>(null);
     const pendingLineRef = useRef('');
     const flushTimerRef = useRef<number | null>(null);
+    // Latest-ref lets onData call fresh stdin handlers without remounting xterm.
     const stdinCallbackRef = useRef(onUserStdin);
     stdinCallbackRef.current = onUserStdin;
 
@@ -448,6 +451,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       };
     }, []);
 
+    // Imperative PTY bridge bypasses React reconciliation for high-throughput serial output.
     useImperativeHandle(ref, () => ({
       write(chunk: string) {
         const term = termRef.current;
@@ -468,6 +472,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           term.write(colored);
         }
 
+        // Hold structured tails briefly; flush unknown tails (like prompts) immediately.
         if (tail.length > 0) {
           if (COALESCE_PREFIX_RE.test(tail)) {
             pendingLineRef.current = tail;
@@ -505,6 +510,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         : '启动中…';
     const busy = Boolean(snapshot?.busy);
     const ready = Boolean(snapshot?.ready);
+    // Console-path fusion blocks all commands until RESET; avalanche needs zero fused daemons.
     const consoleFused =
       snapshot?.services.vfsd?.status === 'fused' ||
       snapshot?.services.consoled?.status === 'fused' ||
@@ -660,6 +666,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               ps
             </button>
           </div>
+          {/* Only lock RESET during an active cold boot to avoid overlapping spawns */}
           <button
             type="button"
             className="keycap reset"

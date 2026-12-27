@@ -110,6 +110,7 @@ read_name_grant(struct fs_server *srv, const struct ipc_request_msg *req,
   return FS_OK;
 }
 
+// Returns FS_ERR_UNMOUNTED after backend restart so vfsd triggers recovery.
 static int
 check_session(const struct fs_server *srv, const struct ipc_request_msg *req)
 {
@@ -140,6 +141,7 @@ fs_server_query_blk(int blk_cap, uint64 *vol_blocks_out)
   return FS_OK;
 }
 
+// Mints private CAP_R pipe_cap so bcache pipelines writes off recv_cap.
 int
 fs_server_init(struct fs_server *srv, int recv_cap, int blk_cap,
                const struct fs_ops *ops, void *ctx)
@@ -178,6 +180,9 @@ fs_server_has_inflight(const struct fs_server *srv)
          (srv->bc != 0 && bcache_inflight_count(srv->bc) > 0);
 }
 
+// ---- Async waiter pool & read/write concurrency barrier ----
+
+// Read-only ops overlap async reads; mutating ops/unmount/forget wait for barrier.
 static int
 fs_op_is_readonly_concurrent(uint64 tag)
 {
@@ -208,6 +213,7 @@ fs_free_waiter(struct fs_server *srv, struct fs_waiter *w)
     srv->nwaiters--;
 }
 
+// Non-readonly ops serialize behind active I/O; READ/LOOKUP barrier when waiter pool full.
 static int
 fs_server_should_barrier(const struct fs_server *srv, uint64 tag)
 {
@@ -221,6 +227,7 @@ fs_server_should_barrier(const struct fs_server *srv, uint64 tag)
   return 0;
 }
 
+// Monotonic session-badge gate: reject stale/dup; higher badge tears down old session.
 static void
 dispatch_mount(struct fs_server *srv, const struct ipc_request_msg *req)
 {
@@ -385,6 +392,9 @@ dispatch_write(struct fs_server *srv, const struct ipc_request_msg *req)
   reply_status(srv, req->rcvid, rc);
 }
 
+// ---- Main opcode switch & async event loop ----
+
+// Stale FORGET replies FS_OK so cleanup stays idempotent.
 static void
 fs_server_dispatch_one(struct fs_server *srv, const struct ipc_request_msg *req)
 {
@@ -414,6 +424,7 @@ fs_server_dispatch_one(struct fs_server *srv, const struct ipc_request_msg *req)
       break;
     }
     int rc = srv->ops->unmount(srv->ctx);
+    // Keep mounted state when unmount returns BUSY or NOSYS.
     if(rc != FS_ERR_BUSY && rc != FS_ERR_NOSYS)
       srv->mounted = 0;
     reply_status(srv, req->rcvid, rc);
@@ -629,6 +640,7 @@ fs_server_try_dispatch_barrier(struct fs_server *srv)
   fs_server_dispatch_one(srv, &breq);
 }
 
+// While barrier_req is pending, polls IPC_RECV_EVENTS_ONLY so new RPCs stay queued.
 void
 fs_server_run(struct fs_server *srv)
 {
@@ -657,6 +669,7 @@ fs_server_run(struct fs_server *srv)
     if(req.rcvid == 0)
       continue;
 
+    // Health probes bypass session gating and async barriers.
     if(req.tag == FS_OP_PING){
       reply_status(srv, req.rcvid, FS_OK);
       continue;

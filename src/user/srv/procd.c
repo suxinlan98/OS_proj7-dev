@@ -30,6 +30,11 @@ _Static_assert(PM_MAX_PHDR * sizeof(struct proghdr) <= STAGE_SZ,
 
 _Static_assert(PM_CAP_NAME_MAX == NCAPNAME, "PM_CAP_NAME_MAX must match NCAPNAME");
 
+// User process lifecycle states:
+//   FORKING     - frozen child awaiting VFS_OP_PM_FORK FD clone before resume
+//   LIVE        - runnable user task
+//   EXITING_VFS - exited in kernel, awaiting VFS_OP_PM_EXIT FD teardown
+//   ZOMBIE      - VFS cleaned, awaiting parent wait()/wait_nohang()
 enum pm_pstate {
   PM_P_UNUSED = 0,
   PM_P_FORKING,
@@ -69,6 +74,7 @@ struct pm_async_slot {
   int                exec_idx;
 };
 
+// Streaming ELF64 exec phases (pre-PONR open/parse -> stream -> close).
 enum exec_phase {
   EX_NONE = 0,
   EX_OPEN,
@@ -178,6 +184,7 @@ pm_reply_status(uint64 rcvid, int status, uint64 d0)
   ipc_loop_reply(&pm_loop, rcvid, &rep);
 }
 
+// Flush batched replies before ipc_reply() so parent EIPC_DEAD is observed reliably.
 static int
 pm_reply_direct(uint64 rcvid, int status, uint64 d0)
 {
@@ -191,6 +198,7 @@ pm_reply_direct(uint64 rcvid, int status, uint64 d0)
   return ipc_reply(rcvid, &rep);
 }
 
+// Adaptive chunk halving avoids faulting past page ends for short names.
 static int
 read_grant_cstr_slot(uint64 rcvid, int gslot, char *dst, uint32 max_len)
 {
@@ -256,6 +264,7 @@ alloc_pm_proc(enum pm_pstate init_state)
   return 0;
 }
 
+// Exit teardown defers until in-flight fork/exec VFS RPCs for pid settle.
 static int
 pm_proc_has_inflight_ops(int pid)
 {
@@ -286,6 +295,7 @@ pm_purge_pending_for(int pid)
   (void)req_queue_drop_pid(&pending_q, pid);
 }
 
+// Unique cookie ((seq << 8) | idx) prevents stale completion collisions.
 static struct pm_async_slot *
 pm_async_alloc(enum pm_async_kind kind)
 {
@@ -353,6 +363,7 @@ pm_submit_vfs_exit_proc(struct pm_proc *pp)
 
 // ---- Kernel exit reaping & zombie / waiter coordination ----
 
+// Preserves zombie intact on parent EIPC_DEAD so reparenting never loses it.
 static void
 pm_try_wake_waiter(int ppid)
 {
@@ -402,6 +413,7 @@ pm_begin_exit(struct pm_proc *pp, int exit_code)
   pp->wait_rcvid = 0;
   pp->wait_has_grant = 0;
 
+  // Reparent surviving and zombie children to PID 1 (skipping uncommitted forks).
   int woke_init_zombie = 0;
   for(int i = 0; i < NPROC; i++){
     if(procs[i].state != PM_P_UNUSED &&
@@ -443,6 +455,7 @@ procd_drain_exits(void)
           exec_pool[e].aborted = 1;
       }
 
+      // Defer exit teardown while fork/exec vfsd RPCs remain in flight.
       if(pm_proc_has_inflight_ops(pid)){
         pp->exit_pending = 1;
         pp->pending_exit_code = exit_code;
@@ -491,6 +504,7 @@ exec_finalize_sess(struct pm_exec_sess *s, int ok)
 
   memset(s, 0, sizeof(*s));
 
+  // Post-PONR failures cannot return to caller (old VM is gone); abort instead.
   if(ok && !aborted){
     struct pm_proc *pp = find_pm_proc(pid);
     if(pp != 0)
@@ -895,6 +909,7 @@ on_exec_async_done(int idx, const struct ipc_async_done *done)
       exec_begin_close(s, idx, 0);
       return;
     }
+    // Fast path: phdr table fits inside initial STAGE_SZ read; keep stage warm.
     if(s->elf.phoff + ph_bytes <= (uint64)s->init_len){
       memmove(s->phs, s->stage + s->elf.phoff, (int)ph_bytes);
       exec_enter_ponr(s, idx);
@@ -987,6 +1002,8 @@ pm_pump_async_completions(void)
         int parent_ok = (parent != 0 && parent->state == PM_P_LIVE &&
                          !parent->exit_pending);
 
+        // Resume frozen child only if parent is live and VFS cloned FDs (or vfsd
+        // is down); otherwise roll back cloned FDs and abort child.
         if(child != 0 && parent_ok && vfs_ok && proc_resume(cur.cpid, 0) == 0){
           child->state = PM_P_LIVE;
           (void)pm_reply_direct(cur.rcvid, cur.cpid, 0);
@@ -1027,6 +1044,7 @@ pm_pump_async_completions(void)
   }
 }
 
+// Drain exits first so process slots reclaim ahead of bursts.
 static void
 pm_pump_pending(void)
 {
@@ -1067,6 +1085,7 @@ handle_fork(const struct ipc_request_msg *req)
     return -1;
   if(tier < PROC_TIER_FREE || tier > PROC_TIER_USER_MAX)
     return -1;
+  // Enforce DAG tier monotonicity: non-free child cannot move above parent tier.
   if(tier > PROC_TIER_FREE && tier < parent->tier)
     return -1;
   if(ncaps < 0 || ncaps > NOIPC)
@@ -1154,6 +1173,7 @@ handle_fork(const struct ipc_request_msg *req)
   if(rc == EIPC_OK)
     return PM_DEFERRED;
 
+  // If vfsd is dead, resume directly without FD cloning; on EIPC_BUSY, roll back & park.
   pm_async_free(a);
   if(rc == EIPC_DEAD){
     if(proc_resume(cpid, 0) == 0){
@@ -1190,6 +1210,7 @@ handle_exec(const struct ipc_request_msg *req)
   if(s == 0)
     return (pm_park_req(req) == 0) ? PM_DEFERRED : -1;
 
+  // Block direct user exec of /boot/ service images.
   if(extract_cstr_grant(req, 0, s->path, MAXPATH) < 0 ||
      s->path[0] == '\0' ||
      pm_strncmp(s->path, "/boot/", 6) == 0){
@@ -1233,6 +1254,7 @@ handle_exec(const struct ipc_request_msg *req)
   if(rc == EIPC_OK)
     return PM_DEFERRED;
 
+  // On transient vfsd EIPC_BUSY, free the exec session and park for retry.
   pm_async_free(a);
   memset(s, 0, sizeof(*s));
   if(rc == EIPC_BUSY && pm_park_req(req) == 0)
@@ -1273,6 +1295,7 @@ handle_wait(const struct ipc_request_msg *req, uint64 *d0_out)
 
     havekids = 1;
     if(c->state == PM_P_ZOMBIE){
+      // Keep zombie intact if parent died while writing exit status or replying.
       if(has_grant){
         int grc = ipc_grant_write(req->rcvid, 0, 0, &c->exit_code, sizeof(int));
         if(grc == EIPC_DEAD)

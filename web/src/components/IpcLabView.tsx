@@ -41,6 +41,7 @@ const EIPC_NAMES: Record<number, string> = {
   [-8]: 'EIPC_NOENT',
 };
 
+// Tier/fork-config guards return raw -1 rather than an EIPC_* code.
 function fmtRc(rc: number, op?: string): string {
   if (
     op &&
@@ -423,6 +424,8 @@ function buildSwimlaneSpec(
   }
 }
 
+// ---- 3-Lifeline Swimlane Renderer ----
+// Widen advance estimate for CJK chars so pills stay centered inside the 560px viewBox.
 function measureSvgBadgeWidth(text: string): number {
   let w = 0;
   for (const ch of text) {
@@ -442,6 +445,7 @@ function IpcSwimlaneSvg({
   const laneX: [number, number, number] = [86, 280, 474];
   const rowStart = 84;
   const rowStep = 52;
+  // Dynamic viewBox height scales to 4-, 5-, and 6-step scenarios.
   const svgHeight = rowStart + spec.steps.length * rowStep + 14;
 
   const toneColor = (tone: SwimlaneStep['tone']) => {
@@ -727,6 +731,7 @@ export function IpcLabView({
     if (res.metrics.length < 2) return null;
     const [a, b] = res.metrics;
     const maxWall = Math.max(1, a.wallMs, b.wallMs);
+    // In 'async', index 1 (pipelined) is faster; in 'bench', index 0 (direct IPC) is faster.
     const ratio =
       res.id === 'async'
         ? a.wallMs > 0 && b.wallMs > 0
@@ -747,6 +752,7 @@ export function IpcLabView({
           )}
         </div>
         {res.metrics.map((m, idx) => {
+          // Floor bar width at 4% so fast paths stay visible next to slow baselines.
           const pct = Math.max(4, Math.round((m.wallMs / maxWall) * 100));
           const isFastBar =
             (res.id === 'async' && idx === 1) || (res.id === 'bench' && idx === 0);

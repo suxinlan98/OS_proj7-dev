@@ -22,10 +22,13 @@
 
 #define STAGE_SZ                     16384
 #define VFS_DEFERRED                 (-0x40000000)
+// Reserved low-byte cookie tags demultiplexing console completions from FS slots.
 #define VFS_ASYNC_COOKIE_CONSOLE_RX  0xfeULL
 #define VFS_ASYNC_COOKIE_CONSOLE_TX  0xffULL
 
+// Skeleton dentry anchoring a live submount without a backend vnode.
 #define DFLAGS_UNBACKED        0x01
+// Marks a mount root so dput treats it as attached without a parent edge.
 #define DFLAGS_ROOT            0x02
 
 _Static_assert(MAXPATH >= FS_MAXNAME + 2, "MAXPATH must accommodate '/' + FS_MAXNAME");
@@ -52,6 +55,7 @@ enum mount_state {
 struct mount;
 struct dentry;
 
+// ref counts VFS holders; nlookup batches backend pins flushed via FORGET on ref==0.
 struct vnode {
   uint          dev;
   uint64        inum;
@@ -69,6 +73,7 @@ struct vnode {
   short         minor;
 };
 
+// Attached children pin d_parent, so only leaf dentries reach d_ref==0 and enter LRU.
 struct dentry {
   uint8          d_valid;
   uint8          d_namelen;
@@ -91,6 +96,7 @@ struct dentry {
   char           d_name[FS_MAXNAME + 1];
 };
 
+// mtable[0] is root; gen invalidates stale handles across mount/recovery.
 struct mount {
   enum mount_state state;
   enum fs_type     fstype;
@@ -112,6 +118,7 @@ enum vf_type {
   VF_PIPE
 };
 
+// io_busy serializes multi-chunk async I/O to preserve shared-offset order.
 struct vfs_file {
   enum vf_type  type;
   int           refcnt;
@@ -160,6 +167,7 @@ struct io_waiter {
   uint64         seq;
 };
 
+// procd-owned ELF stream handle pinning a T_FILE vnode via exec_refs.
 struct exec_handle {
   int           used;
   uint64        gen;

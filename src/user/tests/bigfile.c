@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
+// 1 MiB file integrity test; modes: "full" (default), "keep", "verify", "parallel".
 #include "kernel/include/types.h"
 #include "include/stat.h"
 #include "user/lib/user.h"

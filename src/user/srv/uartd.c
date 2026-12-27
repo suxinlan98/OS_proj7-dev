@@ -23,6 +23,7 @@
 #define LSR_RX_READY    (1 << 0)
 #define LSR_TX_IDLE     (1 << 5)
 
+// TX_LOW_WM adds hysteresis before re-notifying consoled after UART_AGAIN.
 #define UART_IRQ_NOTIFY_BIT (1ULL << 1)
 #define RX_BUF_SZ           1024
 #define TX_BUF_SZ           4096
@@ -33,6 +34,7 @@ static int uart_irq;
 static int recv_cap;
 static int console_notify_cap;
 
+// Unsigned wrap-around ring indices (used bytes == w - r).
 static uchar rx_buf[RX_BUF_SZ];
 static uint rx_r;
 static uint rx_w;
@@ -40,6 +42,7 @@ static uint rx_w;
 static uchar tx_buf[TX_BUF_SZ];
 static uint tx_r;
 static uint tx_w;
+// Armed on UART_AGAIN so consoled is notified once TX drains to TX_LOW_WM.
 static int tx_notify_armed;
 
 static inline uchar
@@ -68,6 +71,7 @@ drain_hw_rx(void)
   return got;
 }
 
+// Enable THRE IRQ only while tx_buf is non-empty to prevent IRQ storms.
 static void
 update_tx_ier(void)
 {
@@ -88,6 +92,7 @@ pump_hw_tx(void)
 
 static struct ipc_loop srv_loop;
 
+// Clear ISR, drain RX, pump TX, ACK kernel IRQ, and notify consoled.
 static void
 service_uart_hw(int ack_irq)
 {
@@ -116,6 +121,7 @@ service_uart_hw(int ack_irq)
     ipc_notify(console_notify_cap, notify_bits);
 }
 
+// Returns UART_AGAIN (arming TX low-watermark notify) when tx_buf is full.
 static void
 handle_write(const struct ipc_request_msg *req)
 {
@@ -231,6 +237,7 @@ handle_read_poll(const struct ipc_request_msg *req)
   ipc_loop_reply(&srv_loop, req->rcvid, &rep);
 }
 
+// Map UART0 MMIO, verify isolation, clear stale state, and bind/enable IRQ.
 static int
 init_uart_hw(void)
 {

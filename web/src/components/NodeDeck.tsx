@@ -88,6 +88,7 @@ export function NodeDeck({
   const contract = NODE_CAPABILITY_CONTRACTS[selectedNode];
   const profile = ARCH_PROFILES[arch];
 
+  // Normalize kernel, sh, and supervised services into one display identity.
   // Live runtime identity (PID + generation / restart count) for the selected node
   const isService = selectedNode !== 'sh' && selectedNode !== 'kernel';
   const serviceState = isService ? snapshot?.services[selectedNode] : undefined;
@@ -119,6 +120,7 @@ export function NodeDeck({
         ? (snapshot?.shPid ? 'alive' : 'restarting')
         : (serviceState?.procState ?? 'boot');
 
+  // Suppress premature Gen 1 badges until the initial PID probe completes.
   const isBootingNode =
     !snapshot ||
     (isService && serviceState?.status === 'booting') ||
@@ -200,6 +202,7 @@ export function NodeDeck({
         <div className="cap-summary-items">
           <span className="cap-summary-label">最小权限契约:</span>
           {contract.caps.map((c) => {
+            // Optional secondary FS slots (ext2d/fat32d) dim once their endpoint is fused.
             const isOptFused =
               c.optional &&
               ((c.capName === 'ext2d' && snapshot?.services.ext2d.status === 'fused') ||
@@ -595,6 +598,7 @@ export function NodeDeck({
     return <span className="status-pill">PID {pid ?? '?'}</span>;
   };
 
+  // Gate crash-loop fusing on non-leaf daemons behind an inline warning banner.
   const handleFuseClick = () => {
     if (isProtectedTcb) return;
     if (!meta.crashLoopSafe) {
@@ -758,6 +762,7 @@ export function NodeDeck({
               ) : (
                 <div className="steps-chain">
                   {meta.recoverySteps.map((step, idx) => {
+                    // Highlight live recovery stage while running; mark all steps done once verified.
                     const cls =
                       activeStepIndex === null
                         ? serviceState?.verified

@@ -45,6 +45,7 @@ static uint64 claimed_timer;
 static uint64 claimed_irqs;
 static uint32 claimed_devs;
 
+// Acquire two distinct proc->locks in ascending pointer order.
 static void
 lock_proc_pair(struct proc *a, struct proc *b)
 {
@@ -97,6 +98,8 @@ priv_release_locked(struct proc *p, uint32 failed_devs)
   memset(&p->priv, 0, sizeof(p->priv));
 }
 
+// Bind supervisor death-notification endpoint (CAP_R); immediately notifies if
+// dead_head is non-empty. Returns EIPC_BUSY if already bound.
 int
 pm_bind_ep(int cap, uint64 bit)
 {
@@ -224,6 +227,7 @@ myproc(void)
   return p;
 }
 
+// Acquire-loaded for PID wraparound safety.
 static int
 pid_in_use(int pid)
 {
@@ -488,6 +492,7 @@ load_root_init(struct proc *p)
   if(!has_load || !entry_ok)
     panic("userinit: invalid entry");
 
+  // Guard page at stack_va precedes USERSTACK writable pages.
   uint64 stack_va = PGROUNDUP(sz);
   uint64 stack_bytes = (uint64)(USERSTACK + 1) * PGSIZE;
   if(stack_va + stack_bytes < stack_va || stack_va + stack_bytes > DEV_DMA_BASE ||
@@ -616,6 +621,7 @@ kfork_frozen(uint64 rcvid, int flags)
     release(&np->lock);
     return -1;
   }
+  // Pin src->ipc_grant_in_use while uvmcopy/ipc_proc_fork run unlocked.
   *(np->trapframe) = *(src->trapframe);
   src->ipc_grant_in_use++;
   unlock_proc_pair(self, src);
@@ -649,6 +655,7 @@ kfork_frozen(uint64 rcvid, int flags)
 
   ipc_proc_fork(src, np, copy_caps);
 
+  // Wake drain_and_clear_grants_locked() if src was killed mid-fork.
   int need_wake = 0;
   acquire(&src->lock);
   src->ipc_grant_in_use--;
@@ -764,6 +771,7 @@ kproc_resume(int pid, uint64 ucommit)
     p->trapframe->a1 = cm.argv_sp;
     p->trapframe->a2 = cm.envp_sp;
   }
+  // Freeze initial image+stack end as lower bound for sbrk() shrinks.
   if(p->state == CREATED || p->state == EXEC_WIP)
     p->heap_base = p->sz;
   p->frozen_owner = 0;
@@ -833,6 +841,7 @@ kproc_set_priv(int pid, uint64 upriv)
      req.irq_mask == 0 && req.dev_mask == 0)
     return -1;
 
+  // PM and timer are exclusive singletons, disjoint from IRQ/MMIO access.
   int want_pm = (req.syscall_mask & SYSCALL_MASK_PM) != 0;
   int want_timer = (req.syscall_mask & SYSCALL_MASK_TIMER) != 0;
   if(want_pm){
@@ -865,6 +874,7 @@ kproc_set_priv(int pid, uint64 upriv)
     }
   }
 
+  // Write-once: reject if target already has non-base privileges.
   struct proc *p = proc_resolve_owned(self, pid, PSTATE_PRESTART, 1, 1);
   if(p == 0)
     return -1;
@@ -911,6 +921,7 @@ kproc_reap(uint64 uout, int max_n)
     struct proc *d = 0;
     struct proc_exit_event ev;
 
+    // Two-phase peek-copyout-pop so a faulting user buffer never drops an event.
     acquire(&pm_lock);
     d = self->dead_head;
     if(d == 0){
@@ -939,6 +950,7 @@ kproc_reap(uint64 uout, int max_n)
     }
     release(&pm_lock);
 
+    // Spin briefly until kexit() finishes setting ZOMBIE after releasing pm_lock.
     if(popped){
       for(;;){
         acquire(&d->lock);
@@ -953,6 +965,7 @@ kproc_reap(uint64 uout, int max_n)
     reaped++;
   }
 
+  // Level-triggered re-notify for remaining queued events.
   acquire(&pm_lock);
   if(self->dead_head != 0 && self->pm_ep != 0)
     ipc_ep_notify(self->pm_ep, self->pm_ep_gen, self->pm_notify_bit);
@@ -977,6 +990,7 @@ kproc_abort(int pid)
   if(p == 0)
     return -1;
 
+  // Transition to USED before unlocking so concurrent callers cannot observe p.
   if(proc_is_prestart(p->state)){
     p->state = USED;
     p->frozen_owner = 0;
@@ -994,6 +1008,7 @@ kproc_abort(int pid)
     release(&p->lock);
     return 0;
   }
+  // Post-point-of-no-return: mark killed and schedule forkret for clean kexit(-1).
   if(p->state == EXEC_WIP){
     __atomic_store_n(&p->killed, 1, __ATOMIC_RELEASE);
     p->frozen_owner = 0;
@@ -1016,6 +1031,8 @@ kproc_kill(int pid)
   return kkill(pid);
 }
 
+// Exec point-of-no-return: detach BLOCKED_REPLY caller (zero active grants,
+// no delegated devices), reset to EXEC_WIP/forkret, and wipe old VM/IPC image.
 int
 kproc_vm_reset(uint64 rcvid)
 {
@@ -1060,6 +1077,7 @@ kproc_vm_reset(uint64 rcvid)
   return 0;
 }
 
+// Ascending allocations only; PROC_VM_MAP_GUARD leaves va unmapped (>= 2 pages).
 int
 kproc_vm_alloc(int pid, uint64 va, uint64 memsz, uint32 vm_flags)
 {
@@ -1131,6 +1149,7 @@ kexit(int status)
   ipc_proc_clear_image(p);
   ipc_proc_close_caps(p);
 
+  // Quiesce IRQs/DMA before freeing memory; failed devices stay in claimed_devs.
   irq_proc_exit(p);
   uint32 failed_devs = devmap_exit_cleanup(p);
 
@@ -1212,6 +1231,7 @@ scheduler(void)
     intr_on();
     intr_off();
 
+    // Preempt speculative handoffs for ready initproc (crash recovery).
     struct proc *hp = c->next_proc;
     c->next_proc = 0;
     int init_idx = (initproc != 0) ? (int)(initproc - proc) : -1;
@@ -1274,6 +1294,7 @@ scheduler(void)
     if(hp != 0 && READ_ONCE(hp->state) == RUNNABLE)
       wakeup_one_idle_cpu();
 
+    // SEQ_CST idle=1 + rescan prevents lost wakeup_n_idle_cpus() IPIs.
     if(found == 0) {
       __atomic_store_n(&c->idle, 1, __ATOMIC_RELAXED);
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -1291,6 +1312,7 @@ scheduler(void)
   }
 }
 
+// Caller holds only p->lock (noff == 1), intr off, state != RUNNING.
 void
 sched(void)
 {
@@ -1321,6 +1343,7 @@ yield(void)
   release(&p->lock);
 }
 
+// Releases p->lock held by scheduler(); exits immediately if aborted pre-start.
 void
 forkret(void)
 {
@@ -1347,6 +1370,7 @@ forkret(void)
 #endif
 }
 
+// Acquiring p->lock before releasing lk prevents missed wakeups.
 void
 sleep(void *chan, struct spinlock *lk)
 {
@@ -1365,6 +1389,7 @@ sleep(void *chan, struct spinlock *lk)
   acquire(lk);
 }
 
+// Pairs SEQ_CST clear of idle with scheduler()'s idle-entry rescan.
 void
 wakeup_n_idle_cpus(int n)
 {

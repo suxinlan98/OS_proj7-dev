@@ -10,6 +10,7 @@
 #include "user/lib/bcache.h"
 #include "user/srv/xv6fs_log.h"
 
+// When invalidate is set (abort/failed commit), clear valid to force disk reload.
 static void
 unpin_range(struct xv6_log *lg, int from_idx, int invalidate)
 {
@@ -63,6 +64,7 @@ read_head(struct xv6_log *lg)
   return 0;
 }
 
+// Writing n > 0 is the atomic commit point; n == 0 checkpoints and clears log.
 static int
 write_head(struct xv6_log *lg)
 {
@@ -108,6 +110,7 @@ write_log(struct xv6_log *lg)
   return 0;
 }
 
+// Normal commits install resident pinned buffers; recovery reloads from on-disk log.
 static int
 install_trans(struct xv6_log *lg, int recovering)
 {
@@ -226,6 +229,7 @@ xv6_log_begin(struct xv6_log *lg)
   return 0;
 }
 
+// Pins b in bcache so LRU eviction cannot flush uncommitted data to home.
 int
 xv6_log_write(struct xv6_log *lg, struct bbuf *b)
 {
@@ -254,6 +258,8 @@ xv6_log_write(struct xv6_log *lg, struct bbuf *b)
   return 0;
 }
 
+// 4-step commit: write_log -> write_head -> install_trans -> clear header;
+// marks needs_recover on post-commit I/O failure.
 int
 xv6_log_end(struct xv6_log *lg)
 {

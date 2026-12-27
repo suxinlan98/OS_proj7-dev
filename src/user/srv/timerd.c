@@ -14,6 +14,8 @@
 #include "user/lib/user.h"
 #include "user/lib/ipc_loop.h"
 
+// Static reserve avoids sbrk() in steady state; dynamic growth GC-sweeps
+// dead sleepers every TIMER_HEAP_GC_TICKS ticks.
 #define TIMER_HEAP_STATIC_CAP  32U
 #define TIMER_HEAP_GROW_MIN    128U
 #define TIMER_HEAP_PAGE_SZ     4096U
@@ -32,9 +34,11 @@ static uint               heap_cap = TIMER_HEAP_STATIC_CAP;
 static uint               heap_cnt;
 static uint               alloc_bytes;
 static uint64             next_seq;
+// Cached deadline armed in SYS_timer_ctl (or TIMER_DEADLINE_NONE).
 static uint64             armed_deadline = TIMER_DEADLINE_NONE;
 static struct ipc_loop    timer_loop;
 
+// Earliest deadline first; FIFO tie-break via seq.
 static inline int
 node_less(const struct timer_node *a, const struct timer_node *b)
 {
@@ -77,6 +81,7 @@ heap_sift_down(uint idx)
   }
 }
 
+// Shrinks dynamic pages once occupancy < 25% of static cap and buffer is at brk.
 static void
 heap_try_shrink(void)
 {
@@ -109,6 +114,7 @@ heap_gc_dead(void)
   if(kept == heap_cnt)
     return;
   heap_cnt = kept;
+  // Bottom-up Floyd heapify after GC compaction.
   if(heap_cnt > 1){
     for(int i = (int)(heap_cnt / 2U) - 1; i >= 0; i--)
       heap_sift_down((uint)i);
@@ -139,6 +145,7 @@ heap_push(uint64 deadline, uint64 rcvid)
     if(brk == SBRK_ERROR)
       return -1;
 
+    // Extend in-place if buffer still abuts brk; else allocate and migrate.
     if(heap_buf != static_buf && (char *)heap_buf + alloc_bytes == brk){
       uint add_bytes = new_bytes - alloc_bytes;
       if(sbrk((int)add_bytes) == SBRK_ERROR)
@@ -188,6 +195,8 @@ heap_pop(struct timer_node *out)
   return 0;
 }
 
+// Clamps wakeup horizon to TIMER_HEAP_GC_TICKS while dynamically grown so
+// cancelled long sleepers cannot pin sbrk pages indefinitely.
 static void
 arm_kernel_deadline(int recv_cap, uint64 now)
 {
@@ -288,6 +297,7 @@ main(void)
       if(armed_deadline != TIMER_DEADLINE_NONE && armed_deadline <= now)
         armed_deadline = TIMER_DEADLINE_NONE;
 
+      // Clamp deadline below TIMER_DEADLINE_NONE (disarm sentinel) on overflow.
       uint64 max_dl = TIMER_DEADLINE_NONE - 1ULL;
       uint64 dl = (delta > max_dl - now) ? max_dl : (now + delta);
       if(heap_push(dl, req.rcvid) < 0){

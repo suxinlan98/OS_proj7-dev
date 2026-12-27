@@ -123,6 +123,7 @@ threetest()
   printf("ok\n");
 }
 
+// Keep fds and buf on separate pages so pipe copyout faults only on buf.
 char junk1[4096];
 int fds[2];
 char junk2[4096];

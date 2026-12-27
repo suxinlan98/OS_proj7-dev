@@ -1,3 +1,5 @@
+// End-to-end tests for environ, execve/execvp PATH lookup, procd exec bounds, and sh env builtins.
+// Re-invokes itself with --marker, --check-argc, --check-empty, and --check-env[-mark].
 #include "kernel/include/types.h"
 #include "kernel/include/ipc.h"
 #include "abi/pm_abi.h"

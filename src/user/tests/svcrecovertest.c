@@ -22,6 +22,8 @@ _Static_assert(NVNODE == 3 * NINODE,
 _Static_assert(NDENTRY == NVNODE,
                "svcrecovertest saturation assumes NDENTRY == NVNODE");
 
+// ---- Path, Readiness & Stale-FD Helpers ----
+
 static void
 fail(const char *msg)
 {
@@ -203,6 +205,8 @@ cleanup_startup_probes(void)
   unlink("/av_root");
   unlink("/av_root2");
 }
+
+// ---- Single-Service Crash & Auto-Recovery Tests ----
 
 static int
 test_ext2d_recovery(void)
@@ -491,6 +495,7 @@ test_consoled_recovery(void)
   return new_pid;
 }
 
+// Unlike consoled death, uartd restart must keep the blocked read(0) waiter alive.
 static int
 test_uartd_recovery(void)
 {
@@ -857,6 +862,8 @@ test_timerd_recovery(void)
   return new_pid;
 }
 
+// ---- Staging Failure Rollback & Backoff Races ----
+
 static int
 test_recovery_failure_rollback(void)
 {
@@ -904,6 +911,7 @@ test_recovery_failure_rollback(void)
       fail("failure test: mkdir fat32 saturation chain failed");
   }
 
+  // Pin deepest fat32 dir via cwd so dcache eviction cannot reclaim saturation slots.
   int p2c[2], c2p[2];
   if(pipe(p2c) < 0 || pipe(c2p) < 0)
     fail("failure test: pipe for fat32 leaf pin failed");
@@ -1010,6 +1018,7 @@ test_recovery_failure_rollback(void)
   return new_pid2;
 }
 
+// Leave exactly 2 free VFS slots so recovery fails mid-way in vfs_skel_plan_build().
 static int
 test_plan_build_failure_rollback(void)
 {
@@ -1270,6 +1279,8 @@ test_delayed_restart_after_umount(void)
   return new_pid;
 }
 
+// ---- VFS Edge Cases & Multi-Service Avalanche Recovery ----
+
 static void
 test_vfs_mount_getdents_and_concurrent_recovery(int *ext2_pid_io, int *blk_pid_io)
 {
@@ -1298,6 +1309,7 @@ test_vfs_mount_getdents_and_concurrent_recovery(int *ext2_pid_io, int *blk_pid_i
   if(umount("/ov/sub") < 0)
     fail("[8b] umount /ov/sub failed");
 
+  // Park child in /ov/sub before mounting ext2 on /ov to test ".." across mount.
   int p2c[2], c2p[2];
   if(pipe(p2c) < 0 || pipe(c2p) < 0)
     fail("[8b] pipe failed");
@@ -1496,6 +1508,7 @@ test_multi_service_avalanche_recovery(int *ext2_pid_io, int *fat32_pid_io,
   if(unlink("/av_root") < 0 || unlink("/av_root2") < 0)
     fail("[8c] cleanup root probes failed");
 
+  // Wait one full restart-streak window to confirm no post-avalanche flaps.
   pause(55);
   if(must_findsrvpid("virtio_diskd") != fin_blk ||
      must_findsrvpid("uartd") != fin_uart ||
@@ -1513,6 +1526,8 @@ test_multi_service_avalanche_recovery(int *ext2_pid_io, int *fat32_pid_io,
   *xv6_pid_io = fin_xv6;
   printf("[8c] multi-service avalanche recovery OK (waves=4 svcs=6)\n");
 }
+
+// ---- Post-Recovery Clean-State Audit ----
 
 static void
 verify_post_recovery_clean_state(int vfsd_pid, int ext2_pid, int fat32_pid,

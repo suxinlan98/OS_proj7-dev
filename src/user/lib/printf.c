@@ -6,6 +6,7 @@
 
 static char digits[] = "0123456789ABCDEF";
 
+// Stack buffer batches bytes into fewer VFS_OP_WRITE IPC calls.
 struct printbuf {
   int fd;
   int len;
@@ -29,6 +30,7 @@ putc(struct printbuf *pb, char c)
     flushbuf(pb);
 }
 
+// Uses uint64 magnitude to format INT64_MIN without signed overflow.
 static void
 printint(struct printbuf *pb, long long xx, int base, int sgn)
 {
@@ -65,6 +67,7 @@ printptr(struct printbuf *pb, uint64 x) {
 }
 
 // Print to the given fd. Only understands %d, %x, %p, %c, %s.
+// Also supports %u, l/ll width modifiers, and %%.
 void
 vprintf(int fd, const char *fmt, va_list ap)
 {

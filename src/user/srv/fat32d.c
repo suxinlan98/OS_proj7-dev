@@ -37,6 +37,7 @@
 #define FAT32_ATTR_ARCH      0x20U
 #define FAT32_ATTR_LFN       0x0fU
 
+// FAT[1]: both CLN_SHUT_BIT and HRD_ERR_BIT must be set in all copies to skip fsck.
 #define FAT32_CLN_SHUT_BIT   0x08000000U
 #define FAT32_HRD_ERR_BIT    0x04000000U
 #define FAT32_CLEAN_MASK     (FAT32_CLN_SHUT_BIT | FAT32_HRD_ERR_BIT)
@@ -101,6 +102,8 @@ struct fat32_lfn_dirent {
   ushort name3[2];
 } __attribute__((packed));
 
+// Dirs use inum=first_clus; files use bit-63 synthetic inum from dirent_off.
+// unlinked detaches dirent_off so open FDs never clobber reused dir slots.
 struct fat32_node {
   int    used;
   int    unlinked;
@@ -115,6 +118,7 @@ struct fat32_node {
   uint   cache_clus_no;
 };
 
+// Assembles descending LFN slots (0x40|N..1) bound to following 8.3 via cksum.
 struct fat32_lfn {
   int    expect;
   int    ready;
@@ -460,6 +464,7 @@ fat32_set_clean_state(int clean, int io_ok)
   return 0;
 }
 
+// One-way latch: clears FAT[1] clean/err bits for fsck and forces ROFS.
 static void
 fat32_fail_metadata_io(void)
 {
@@ -592,6 +597,7 @@ fat32_link_fat_pair(uint prev_clus, uint newclus)
         return -1;
       }
     } else {
+      // Cross-block path marks newclus EOC before linking prev_clus.
       uchar b_eoc[4], b_lnk[4];
       if(bcache_read_bytes(&bc, off_new, b_eoc, 4) != 4 ||
          bcache_read_bytes(&bc, off_prev, b_lnk, 4) != 4){
@@ -648,6 +654,7 @@ fat32_free_after(uint first)
     fat32_fail_metadata_io();
     return -1;
   }
+  // Seal first with EOC before freeing tail so crash leaves a valid chain.
   if(fat32_write_fat(first, FAT32_EOC) < 0){
     fat32_fail_metadata_io();
     return -1;
@@ -720,6 +727,7 @@ fat32_cluster_at_opt(struct fat32_node *fn, uint index, int alloc,
     if(fat32_is_eoc(next)){
       if(!alloc)
         return FS_OK;
+      // Always zero intermediate gap clusters; only target index may skip zeroing.
       int arc = fat32_append_cluster_opt(clus,
                                          (cur + 1 == index) ? zero_data : 1,
                                          &next);
@@ -864,6 +872,7 @@ fat32_lfn_reset(struct fat32_lfn *st)
   st->slot_cnt = 0;
 }
 
+// Descending ordinals (0x40|N..1) with matching cksum; resets on any break.
 static void
 fat32_lfn_feed(struct fat32_lfn *st, const struct fat32_dirent *de, uint64 slot_off)
 {
@@ -888,6 +897,7 @@ fat32_lfn_feed(struct fat32_lfn *st, const struct fat32_dirent *de, uint64 slot_
   if(st->slot_cnt < FAT32_MAX_LFN_SLOTS)
     st->slot_offs[st->slot_cnt++] = slot_off;
 
+  // Narrow UCS-2 Latin-1 code units; map others to '?'.
   for(int i = 0; i < 13; i++){
     int pos = (seq - 1) * 13 + i;
     ushort w = fat32_lfn_char(lde, i);
@@ -1298,6 +1308,7 @@ fat32_add_named_entry(uint dir_clus, const char *name, uint nlen,
   if(src != FS_OK)
     return src;
 
+  // Emit LFN slots descending, then commit 8.3 alias last (rolling back on error).
   uchar cksum = fat32_lfn_checksum(name83_out);
   for(uint idx = 0; idx < lfn_slots; idx++){
     uint seq = lfn_slots - idx;
@@ -1442,6 +1453,7 @@ fat32_parse_bpb(const uchar *boot, uint64 vol_blocks, struct fat32_fs *fs)
 
 // ---- FAT32 cluster-chain fsck & repair engine ----
 
+// ---- FAT32 cluster-chain fsck & repair engine ----
 static uchar fsck_reach[FAT32_FSCK_BMAP_SZ];
 static uchar fsck_dir_todo[FAT32_FSCK_BMAP_SZ];
 static uchar fsck_dir_done[FAT32_FSCK_BMAP_SZ];
@@ -1502,6 +1514,7 @@ fat32_fsck_clear_lfn_slots(const uint64 *offs, int cnt, uint *repairs)
   return 0;
 }
 
+// Terminates chain with EOC on loops, cross-links, or invalid links.
 static int
 fat32_fsck_walk_chain(uint first_clus, uint *len_out, uint *repairs)
 {
@@ -1715,6 +1728,7 @@ fat32_fsck_volume(uint *repairs_out)
           continue;
         }
 
+        // Delete orphan/broken LFN runs and mismatched checksums before checking 8.3.
         if(fsck_lfn.slot_cnt > 0 &&
            (!fsck_lfn.ready || fsck_lfn.cksum != fat32_lfn_checksum(de.name))){
           if(fat32_fsck_clear_lfn_slots(fsck_lfn.slot_offs, fsck_lfn.slot_cnt, &repairs) < 0)
@@ -1770,6 +1784,7 @@ fat32_fsck_volume(uint *repairs_out)
           if(!fat32_bmap_test(fsck_dir_done, fclus))
             fat32_bmap_set(fsck_dir_todo, fclus);
         } else {
+          // Enforce fclus==0 <-> size==0, drop bad/cross-linked chains, trim excess tails.
           fat32_lfn_reset(&fsck_lfn);
           if(fclus == 0){
             if(de.size != 0){
@@ -2002,6 +2017,7 @@ fat32_op_mount(void *ctx, uint dev, uint64 vol_blocks, struct fs_node_info *root
   root->first_clus = fat32fs.root_clus;
   root->dirent_off = 0;
 
+  // Clear CLN_SHUT_BIT while mounted so unclean reboot triggers fsck.
   if(fat32_set_clean_state(0, 1) < 0 || bcache_flush(&bc) < 0){
     fn_free_slot(root);
     bcache_invalidate(&bc);
@@ -2034,6 +2050,7 @@ fat32_op_unmount(void *ctx)
           fat32_fail_metadata_io();
       }
     }
+    // Preserve earlier fault, but surface FS_ERR_IO if unmount itself fails.
     if(!fat32fs.faulted){
       if(fat32_set_clean_state(1, 1) < 0 || fat32_commit_flush() < 0)
         rc = FS_ERR_IO;
@@ -2101,6 +2118,7 @@ fat32_op_lookup(void *ctx, uint64 dir_inum, const char *name, uint nlen,
     return FS_OK;
   }
 
+  // Per FAT32 spec, ".." pointing to root stores cluster 0 on disk.
   if(nlen == 2 && name[0] == '.' && name[1] == '.'){
     uchar dotdot[11];
     memset(dotdot, ' ', sizeof(dotdot));
@@ -2305,6 +2323,7 @@ fat32_op_unlink(void *ctx, uint64 dir_inum, const char *name, uint nlen)
       fat32_fail_metadata_io();
   }
 
+  // Detach dirent_off so unlinked-while-open FDs never clobber a reused slot.
   target->dirent_off = 0;
   target->nlink = 0;
   target->unlinked = 1;
@@ -2502,6 +2521,7 @@ fat32_op_read(void *ctx, uint64 rcvid, uint64 inum,
       struct bbuf *bp = bcache_try_read(&bc, blk, &st);
       if(bp == 0){
         if(st > 0){
+          // Prefetch remaining blocks in cluster (<= BCACHE_PIPE_SLOTS) before FS_ERR_AGAIN.
           uint clus_rem = fat32_min(end_tot - tot, fat32fs.cluster_size - coff);
           uint64 last_blk = (byte_off + clus_rem - 1) / BLK_BSIZE;
           for(uint64 pblk = blk + 1;
@@ -2571,6 +2591,7 @@ fat32_op_write(void *ctx, uint64 rcvid, uint64 inum, uint off, uint n)
       err = FS_ERR_INVAL;
       break;
     }
+    // Full-cluster overwrites skip zeroing; fault if alloc preceded 0B error.
     int full_clus = ((off % fat32fs.cluster_size) == 0 &&
                      m == fat32fs.cluster_size);
     if(fn->first_clus == 0){
@@ -2668,6 +2689,7 @@ fat32_op_trunc(void *ctx, uint64 inum)
   return FS_OK;
 }
 
+// Free cluster chain of unlinked-while-open node when vfs_refs hits 0.
 static void
 fat32_op_forget(void *ctx, uint64 inum, uint64 nlookup)
 {

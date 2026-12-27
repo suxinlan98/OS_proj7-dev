@@ -143,6 +143,7 @@ uint64 pmem_alloc(uint64 npages, uint64 *pas_out);
 int pmem_free(uint64 va, uint64 npages);
 int devinfo(int dev_id, struct dev_info *out);
 int dev_ctl(int dev_id, int cmd, uint64 arg);
+// Privileged task/VM lifecycle syscalls reserved for init and procd.
 int fork_frozen(uint64 rcvid, int flags);
 int proc_create(void);
 int proc_resume(int pid, const struct proc_exec_commit *commit);

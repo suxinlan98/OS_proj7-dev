@@ -38,6 +38,10 @@ interface TopologyGraphProps {
 const HOP_DURATION_MS = 280;
 const HOP_DURATION_SLOW_MS = 900;
 
+// ---- SVG Grid (viewBox 0 0 920 546) ----
+// Tiers: T0 y=18..76, T105/110 y=124..182, T120 y=234..300, T130/135 y=352..418,
+// boundary y=459, Kernel TCB y=474..536. Rails: USER x=10..36, cards x=126..852,
+// init supervision corridor x=873, EIPC_TOPO rail x=886..912.
 const EDGE_PATHS: Record<string, string> = {
   // Tier 0: sh -> init (read-only CAP_NAME_SRVD) & Tier 0 -> Tier 105 / 110 / 135
   'sh-init': 'M 560 47 L 631 47',
@@ -87,6 +91,7 @@ interface PolylineGeom {
   totalLen: number;
 }
 
+// Memoized polyline arc-length sampler for RAF packet motion (reverse=true for return hops).
 const POLYLINE_CACHE = new Map<string, PolylineGeom>();
 
 function parsePolyline(pathD: string): PolylineGeom {
@@ -246,6 +251,7 @@ export function TopologyGraph({
     running: boolean;
   } | null>(null);
   const rafRef = useRef<number | null>(null);
+  // Mirror slowMotion in a ref so toggling 0.3× updates mid-flight without resetting progress.
   const slowMotionRef = useRef(slowMotion);
   slowMotionRef.current = slowMotion;
   const lastPlayedKeyRef = useRef<string | null>(null);
@@ -269,6 +275,7 @@ export function TopologyGraph({
       return;
     }
 
+    // Only auto-play pulses received within 3s unless the user clicked Replay.
     const playKey = `${latestRelayPulse.id}:${replayNonce}`;
     const refTs = latestRelayReceivedAt ?? Date.now();
     const isFresh = Date.now() - refTs < 3000;
@@ -285,6 +292,7 @@ export function TopologyGraph({
     }
     lastPlayedKeyRef.current = playKey;
 
+    // Respect OS reduced-motion by centering a static marker per hop.
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -293,6 +301,7 @@ export function TopologyGraph({
     let hopIndex = 0;
     let hopProgress = 0;
 
+    // Clamp frame dt (<=120ms) to survive background-tab throttling; carry remainder across hops.
     const tick = (now: number) => {
       const dt = Math.max(0, Math.min(120, now - lastTs));
       lastTs = now;
@@ -430,6 +439,7 @@ export function TopologyGraph({
   const ext2Mounted = snapshot?.volumes.ext2.mounted ?? false;
   const fatMounted = snapshot?.volumes.fat32.mounted ?? false;
 
+  // Priority: active relay hop > emerald CAP_N base > selected node edge > neutral.
   const pillToneFor = (
     edges: string[],
     base: 'neutral' | 'emerald' = 'neutral'
