@@ -9,11 +9,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { StringDecoder } from 'node:string_decoder';
 import {
+  DEFAULT_CPU_COUNT,
+  MAX_CPU_COUNT,
+  MIN_CPU_COUNT,
   type Arch,
+  type AvalancheResult,
+  type AvalancheServiceDelta,
   type CrashLoopResult,
+  type FsckResult,
   type KillResult,
   type PulseEvent,
+  type PulseHop,
   type PulseKind,
   type ServiceId,
   type ServiceState,
@@ -30,6 +38,21 @@ import {
 
 const ALL_SERVICES: ServiceId[] = [
   'init',
+  'procd',
+  'timerd',
+  'uartd',
+  'consoled',
+  'virtio_diskd',
+  'xv6fsd',
+  'ext2d',
+  'fat32d',
+  'vfsd',
+];
+
+const PROTECTED_SERVICES = new Set<ServiceId>(['init', 'procd']);
+
+const DAEMON_SERVICES: Array<Exclude<ServiceId, 'init' | 'procd'>> = [
+  'timerd',
   'uartd',
   'consoled',
   'virtio_diskd',
@@ -109,7 +132,11 @@ function copyDiskImageIsolated(srcPath: string, dstPath: string): void {
   }
 }
 
-export function extractCommandBody(rawSegment: string, sentCommand: string): string {
+export function extractCommandBody(
+  rawSegment: string,
+  sentCommand: string,
+  opts?: { preserveTrailingNewline?: boolean }
+): string {
   let text = rawSegment.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const trimmedCmd = sentCommand.trim();
   const firstNl = text.indexOf('\n');
@@ -119,8 +146,14 @@ export function extractCommandBody(rawSegment: string, sentCommand: string): str
       text = text.slice(firstNl + 1);
     }
   }
-  // Strip trailing xv6 shell prompt `$ ` (possibly prefixed by a newline)
-  text = text.replace(/\n?\$\s*$/, '');
+  if (opts?.preserveTrailingNewline) {
+    // xv6 sh.c writes exact 2-byte prompt "$ "; strip only the prompt so
+    // files ending with '\n', '$', or '$ ' round-trip byte-for-byte.
+    text = text.replace(/\$ $/, '');
+  } else {
+    // Strip trailing xv6 shell prompt `$ ` (possibly prefixed by a newline)
+    text = text.replace(/\n?\$ $/, '').replace(/\n?\$\s*$/, '');
+  }
   return text;
 }
 
@@ -140,10 +173,12 @@ interface PendingWaiter {
 export class QemuSession extends EventEmitter {
   private readonly repoRoot: string;
   private arch: Arch = 'riscv';
+  private cpus: number = DEFAULT_CPU_COUNT;
   private sessionId = '';
   private proc: ChildProcess | null = null;
   private tmpFsImg: string | null = null;
   private parser = new TelemetryStreamParser();
+  private decoder = new StringDecoder('utf8');
   private rawLog = '';
   private terminalHistory = '';
   private readonly maxTerminalHistory = 64 * 1024;
@@ -152,14 +187,20 @@ export class QemuSession extends EventEmitter {
   private shPid: number | null = null;
   private shPrevPid: number | null = null;
   private shRecoveryMs: number | null = null;
+  private shRestartCount = 0;
   private shVerified = false;
   private ready = false;
   private bootMs: number | null = null;
   private bootedAt = Date.now();
   private suppressTerminal = false;
+  private hasDirtyUserStdin = false;
+  private userLineBuf = '';
+  private streamLineRem = '';
+  private activeLineListener: ((line: string, nowMs: number) => void) | null = null;
   private busy = false;
   private busyLabel: string | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private lifecycleChain: Promise<void> = Promise.resolve();
   private pulseSeq = 0;
   private eventWaiters: PendingWaiter[] = [];
   private outputWaiters: Array<() => void> = [];
@@ -179,6 +220,7 @@ export class QemuSession extends EventEmitter {
     return {
       sessionId: this.sessionId,
       arch: this.arch,
+      cpus: this.cpus,
       ready: this.ready,
       busy: this.busy,
       busyLabel: this.busyLabel,
@@ -186,6 +228,7 @@ export class QemuSession extends EventEmitter {
       shPid: this.shPid,
       shPrevPid: this.shPrevPid,
       shRecoveryMs: this.shRecoveryMs,
+      shRestartCount: this.shRestartCount,
       shVerified: this.shVerified,
       services: structuredClone(this.services),
       volumes: structuredClone(this.volumes),
@@ -201,6 +244,15 @@ export class QemuSession extends EventEmitter {
     return this.arch;
   }
 
+  getCpus(): number {
+    return this.cpus;
+  }
+
+  recordFsckResult(volume: 'ext2' | 'fat32', result: FsckResult): void {
+    this.volumes[volume].lastFsck = result;
+    this.emitSnapshot();
+  }
+
   /**
    * Wait until init's SVC_RAPID_WINDOW_TICKS (50 ticks ≈ 5s) rapid-restart window
    * has expired for the specified services so tests like svcrecovertest (which
@@ -208,7 +260,15 @@ export class QemuSession extends EventEmitter {
    * not inherit prior crash streaks and trip the crash-loop circuit breaker.
    */
   async waitCrashWindowCooldown(
-    services: ServiceId[] = ['ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'consoled', 'uartd'],
+    services: ServiceId[] = [
+      'ext2d',
+      'fat32d',
+      'xv6fsd',
+      'virtio_diskd',
+      'consoled',
+      'uartd',
+      'timerd',
+    ],
     windowMs = 5600
   ): Promise<number> {
     let latest = 0;
@@ -232,15 +292,44 @@ export class QemuSession extends EventEmitter {
     this.emit('snapshot', this.getSnapshot());
   }
 
-  emitPulse(edges: string[], kind: PulseKind, label?: string): void {
+  emitPulse(
+    edges: string[],
+    kind: PulseKind,
+    label?: string,
+    extra?: { command?: string; hops?: PulseHop[] }
+  ): void {
     const pulse: PulseEvent = {
       id: `p-${++this.pulseSeq}`,
       edges,
       kind,
       label,
+      ...(extra?.command ? { command: extra.command } : {}),
+      ...(extra?.hops && extra.hops.length > 0 ? { hops: extra.hops } : {}),
       ts: Date.now(),
     };
     this.emit('pulse', pulse);
+  }
+
+  private emitCommandRelay(command: string): void {
+    const pulses = inferCommandPulses(command);
+    if (pulses.length === 0) return;
+    if (pulses.length === 1) {
+      const p = pulses[0];
+      this.emitPulse(p.edges, p.kind, p.label, {
+        command: p.command,
+        hops: p.hops,
+      });
+      return;
+    }
+    // Merge multi-volume commands (e.g. `cat /mnt/a > /fat/b`) into one unbroken
+    // sequential relay chain so the second volume does not preempt the first.
+    const mergedEdges = Array.from(new Set(pulses.flatMap((p) => p.edges)));
+    const mergedHops = pulses.flatMap((p) => p.hops);
+    const mergedLabel = pulses.map((p) => p.label).filter(Boolean).join(' → ');
+    this.emitPulse(mergedEdges, pulses[0].kind, mergedLabel, {
+      command: pulses[0].command,
+      hops: mergedHops,
+    });
   }
 
   private emitRecoveryStep(
@@ -324,6 +413,9 @@ export class QemuSession extends EventEmitter {
 
     switch (ev.kind) {
       case 'procdump_row': {
+        if (ev.procState === 'zombie') {
+          break;
+        }
         if (this.probeCollector) {
           if (ev.name === 'sh') {
             this.probeCollector.shPid = ev.pid;
@@ -359,7 +451,7 @@ export class QemuSession extends EventEmitter {
 
         svc.prevPid = oldPid;
         svc.pid = ev.pid;
-        svc.procState = 'brecv';
+        svc.procState = 'live';
         svc.status = 'healthy';
         svc.restartCount += 1;
         svc.lastRecoveryMs = recoveryMs;
@@ -412,9 +504,12 @@ export class QemuSession extends EventEmitter {
       }
 
       case 'sh_started': {
+        if (this.ready) {
+          this.shRestartCount += 1;
+        }
         this.emit('service_event', {
           event: 'sh_started',
-          service: 'vfsd',
+          service: 'sh',
           oldPid: null,
           newPid: null,
           recoveryMs: null,
@@ -425,10 +520,10 @@ export class QemuSession extends EventEmitter {
       }
 
       case 'mount': {
-        if (ev.mountPoint === '/mnt' || ev.fstype === 'ext2') {
+        if (ev.mountPoint === '/mnt') {
           this.volumes.ext2.mounted = true;
           snapshotDirty = true;
-        } else if (ev.mountPoint === '/fat' || ev.fstype === 'fat32') {
+        } else if (ev.mountPoint === '/fat') {
           this.volumes.fat32.mounted = true;
           snapshotDirty = true;
         }
@@ -494,12 +589,40 @@ export class QemuSession extends EventEmitter {
     return { kernel, fsImg };
   }
 
-  async start(arch: Arch = 'riscv', reason = 'boot'): Promise<SessionSnapshot> {
-    await this.stop();
+  private runLifecycle<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.lifecycleChain.then(task, task);
+    this.lifecycleChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  async start(
+    arch: Arch = 'riscv',
+    reason = 'boot',
+    cpus?: number
+  ): Promise<SessionSnapshot> {
+    return this.runLifecycle(() => this.startLocked(arch, reason, cpus));
+  }
+
+  private async startLocked(
+    arch: Arch = 'riscv',
+    reason = 'boot',
+    cpus?: number
+  ): Promise<SessionSnapshot> {
+    await this.stopLocked();
     const myGen = ++this.generation;
     this.arch = arch;
-    this.sessionId = `${arch}-${Date.now().toString(36)}`;
+    if (cpus !== undefined) {
+      if (!Number.isInteger(cpus) || cpus < MIN_CPU_COUNT || cpus > MAX_CPU_COUNT) {
+        throw new Error(`Invalid CPU count: ${cpus} (expected integer ${MIN_CPU_COUNT}..${MAX_CPU_COUNT})`);
+      }
+      this.cpus = cpus;
+    }
+    this.sessionId = `${arch}-${this.cpus}c-${Date.now().toString(36)}`;
     this.parser.reset();
+    this.decoder = new StringDecoder('utf8');
     this.rawLog = '';
     this.terminalHistory = '';
     this.services = makeInitialServices();
@@ -507,14 +630,19 @@ export class QemuSession extends EventEmitter {
     this.shPid = null;
     this.shPrevPid = null;
     this.shRecoveryMs = null;
+    this.shRestartCount = 0;
     this.shVerified = false;
     this.ready = false;
     this.bootMs = null;
     this.bootedAt = Date.now();
     this.busy = true;
-    this.busyLabel = `启动 ${arch === 'riscv' ? 'RV64' : 'LA64'} QEMU...`;
+    this.busyLabel = `启动 ${arch === 'riscv' ? 'RV64' : 'LA64'} (${this.cpus} 核) QEMU...`;
     this.queue = Promise.resolve();
     this.suppressTerminal = false;
+    this.hasDirtyUserStdin = false;
+    this.userLineBuf = '';
+    this.streamLineRem = '';
+    this.activeLineListener = null;
     this.pendingKillStart.clear();
 
     this.emit('terminal_reset', { arch, reason });
@@ -523,7 +651,7 @@ export class QemuSession extends EventEmitter {
     const { fsImg } = this.checkPrebuiltExists(arch);
     const tmpImg = path.join(
       os.tmpdir(),
-      `xv6-web-${arch}-${process.pid}-${Date.now()}.img`
+      `xv6-web-${arch}-${process.pid}-${Date.now()}-${myGen}.img`
     );
     copyDiskImageIsolated(fsImg, tmpImg);
     this.tmpFsImg = tmpImg;
@@ -533,7 +661,7 @@ export class QemuSession extends EventEmitter {
 
     const child = spawn(
       'make',
-      ['-s', `ARCH=${arch}`, 'CPUS=3', `FSIMG=${tmpImg}`, 'qemu-prebuilt'],
+      ['-s', `ARCH=${arch}`, `CPUS=${this.cpus}`, `FSIMG=${tmpImg}`, 'qemu-prebuilt'],
       {
         cwd: srcDir,
         detached: true,
@@ -544,8 +672,20 @@ export class QemuSession extends EventEmitter {
 
     const onChunk = (buf: Buffer) => {
       if (myGen !== this.generation) return;
-      const text = buf.toString('utf8');
+      const text = this.decoder.write(buf);
+      if (!text) return;
+      const nowMs = performance.now();
       this.rawLog += text;
+      if (this.activeLineListener) {
+        const combined = (this.streamLineRem + text)
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n');
+        const lines = combined.split('\n');
+        this.streamLineRem = lines.pop() ?? '';
+        for (const ln of lines) {
+          this.activeLineListener(ln, nowMs);
+        }
+      }
       const events = this.parser.feed(text);
       for (const ev of events) {
         this.handleTelemetryEvent(ev);
@@ -596,10 +736,13 @@ export class QemuSession extends EventEmitter {
     if (!this.proc?.stdin || this.proc.killed || this.proc.stdin.destroyed) {
       return false;
     }
-    // If consoled or uartd has already been fused, Ctrl-P cannot reach procdump().
+    // `ps` runs in userland via sh -> vfsd/consoled/uartd + procd/init; if any
+    // console-plane service is fused, `ps` cannot be executed over the UART.
     if (
+      this.services.vfsd.status === 'fused' ||
       this.services.consoled.status === 'fused' ||
-      this.services.uartd.status === 'fused'
+      this.services.uartd.status === 'fused' ||
+      this.services.procd.status === 'fused'
     ) {
       return false;
     }
@@ -613,22 +756,26 @@ export class QemuSession extends EventEmitter {
     this.suppressTerminal = true;
     try {
       this.proc.stdin.write('ps\n');
-      const deadline = Date.now() + 1200;
+      const deadline = Date.now() + 2000;
       let lastLen = beforeLen;
       let quietSince: number | null = null;
       while (Date.now() < deadline) {
-        await this.waitForOutputTick(35);
-        if (this.rawLog.length !== lastLen) {
-          lastLen = this.rawLog.length;
+        await this.waitForOutputTick(30);
+        const curLen = this.rawLog.length;
+        if (curLen !== lastLen) {
+          lastLen = curLen;
           quietSince = null;
           continue;
         }
         const hasInit = collector.services.has('init');
+        const tail = this.rawLog.slice(beforeLen);
+        const hasPrompt = hasInit && /\$ $/.test(tail);
         if (lastLen > beforeLen) {
           if (quietSince === null) quietSince = Date.now();
           if (
-            (hasInit && Date.now() - quietSince >= 75) ||
-            Date.now() - quietSince >= 200
+            (hasPrompt && Date.now() - quietSince >= 35) ||
+            (hasInit && Date.now() - quietSince >= 220) ||
+            (!hasInit && Date.now() - quietSince >= 350)
           ) {
             break;
           }
@@ -639,14 +786,14 @@ export class QemuSession extends EventEmitter {
         return false;
       }
 
-      // Reconcile every service against the authoritative kernel proc[] dump.
+      // Reconcile every service against the authoritative init/procd `ps` listing.
       for (const id of ALL_SERVICES) {
         const seen = collector.services.get(id);
         const svc = this.services[id];
         if (seen) {
           svc.pid = seen.pid;
           svc.procState = seen.procState;
-          if (id === 'init') {
+          if (PROTECTED_SERVICES.has(id)) {
             svc.status = svc.verified ? 'protected' : 'healthy';
           } else {
             svc.status = 'healthy';
@@ -669,8 +816,17 @@ export class QemuSession extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    return this.runLifecycle(() => this.stopLocked());
+  }
+
+  private async stopLocked(): Promise<void> {
     this.generation += 1;
     this.ready = false;
+    this.hasDirtyUserStdin = false;
+    this.userLineBuf = '';
+    this.streamLineRem = '';
+    this.activeLineListener = null;
+    this.decoder = new StringDecoder('utf8');
     this.rejectAllWaiters('Session stopped');
 
     const child = this.proc;
@@ -725,6 +881,10 @@ export class QemuSession extends EventEmitter {
         if (this.generation === enqueueGen) {
           this.busy = false;
           this.busyLabel = null;
+          // Trim rawLog safely when completely idle so long-running sessions never grow unboundedly.
+          if (this.eventWaiters.length === 0 && this.rawLog.length > 256 * 1024) {
+            this.rawLog = this.rawLog.slice(-32 * 1024);
+          }
           this.emitSnapshot();
         }
       }
@@ -743,7 +903,10 @@ export class QemuSession extends EventEmitter {
     if (!stdin || stdin.destroyed) {
       throw new Error('QEMU stdin is closed');
     }
-    const buf = Buffer.from(text, 'utf8');
+    // Strip Ctrl-A (\x01) so neither /api/exec nor /api/fs/write can ever
+    // trigger QEMU's monitor escape sequence (\x01 x).
+    const safeText = text.replace(/\x01/g, '');
+    const buf = Buffer.from(safeText, 'utf8');
     for (let off = 0; off < buf.length; off += UART_CHUNK_BYTES) {
       const slice = buf.subarray(off, Math.min(buf.length, off + UART_CHUNK_BYTES));
       stdin.write(slice);
@@ -751,6 +914,17 @@ export class QemuSession extends EventEmitter {
         await sleep(UART_CHUNK_DELAY_MS);
       }
     }
+  }
+
+  private async clearDirtyStdinLine(): Promise<void> {
+    this.userLineBuf = '';
+    if (!this.hasDirtyUserStdin) return;
+    this.hasDirtyUserStdin = false;
+    const stdin = this.proc?.stdin;
+    if (!stdin || stdin.destroyed) return;
+    // Ctrl-U clears uncommitted canonical input in consoled without executing it.
+    stdin.write('\x15');
+    await sleep(30);
   }
 
   private async waitForPromptSince(
@@ -775,7 +949,9 @@ export class QemuSession extends EventEmitter {
         continue;
       }
 
-      if (slice.length > 0 && /\$\s*$/.test(slice)) {
+      // xv6 sh.c writes exact 2-byte prompt "$ "; requiring the trailing space
+      // prevents false prompt matches on command output ending with '$'.
+      if (slice.length > 0 && /\$ $/.test(slice)) {
         if (quietSince === null) quietSince = Date.now();
         if (Date.now() - quietSince >= quietMs) {
           return slice;
@@ -787,6 +963,17 @@ export class QemuSession extends EventEmitter {
     throw new Error(`Timed out waiting for xv6 shell prompt (${timeoutMs}ms)`);
   }
 
+  private assertConsolePlaneAlive(): void {
+    const dead = (['vfsd', 'consoled', 'uartd'] as const).filter(
+      (id) => this.services[id].status === 'fused'
+    );
+    if (dead.length > 0) {
+      throw new Error(
+        `${dead.join(', ')} 端点已熔断关闭，终端会话不可用，请点击右下角 RESET 恢复`
+      );
+    }
+  }
+
   async execCommand(
     command: string,
     opts?: {
@@ -795,25 +982,38 @@ export class QemuSession extends EventEmitter {
       quietMs?: number;
       syncProcsAfter?: boolean;
       resetNonRootMountsAfter?: boolean;
+      preserveTrailingNewline?: boolean;
+      onLine?: (line: string, nowMs: number) => void;
     }
   ): Promise<ExecCommandResult> {
-    const cleanCmd = command.replace(/[\r\n]+/g, ' ').trim();
+    const cleanCmd = command.replace(/[\r\n\x01]+/g, ' ').trim();
     if (!cleanCmd) {
       throw new Error('Empty command');
     }
     return this.enqueue(opts?.label ?? cleanCmd, async () => {
-      const pulses = inferCommandPulses(cleanCmd);
-      for (const p of pulses) {
-        this.emitPulse(p.edges, p.kind, p.label);
-      }
+      this.assertConsolePlaneAlive();
+      await this.clearDirtyStdinLine();
+      this.emitCommandRelay(cleanCmd);
       const t0 = performance.now();
       const startOff = this.rawLog.length;
-      await this.writeChunked(cleanCmd + '\n');
-      const raw = await this.waitForPromptSince(
-        startOff,
-        opts?.timeoutMs ?? 20000,
-        opts?.quietMs ?? 90
-      );
+      if (opts?.onLine) {
+        this.streamLineRem = '';
+        this.activeLineListener = opts.onLine;
+      }
+      let raw: string;
+      try {
+        await this.writeChunked(cleanCmd + '\n');
+        raw = await this.waitForPromptSince(
+          startOff,
+          opts?.timeoutMs ?? 20000,
+          opts?.quietMs ?? 90
+        );
+      } finally {
+        if (opts?.onLine) {
+          this.activeLineListener = null;
+          this.streamLineRem = '';
+        }
+      }
       const wallMs = Math.round(performance.now() - t0);
 
       if (opts?.resetNonRootMountsAfter) {
@@ -832,27 +1032,45 @@ export class QemuSession extends EventEmitter {
 
       return {
         raw,
-        body: extractCommandBody(raw, cleanCmd),
+        body: extractCommandBody(raw, cleanCmd, {
+          preserveTrailingNewline: opts?.preserveTrailingNewline,
+        }),
         wallMs,
       };
     });
   }
 
   async writeFileViaCat(pathStr: string, content: string): Promise<ExecCommandResult> {
+    // Reject control bytes intercepted by consoled line discipline (\x00, \x04 EOF,
+    // \x08/\x7f BS, \x10 Ctrl-P, \x15 Ctrl-U) or QEMU monitor (\x01) before touching stdin.
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) {
+      throw new Error('文本内容包含不可写入终端行规程的控制字符（如 NUL/Ctrl-A/Ctrl-D/Ctrl-P/Ctrl-U）');
+    }
+
     return this.enqueue(`写入 ${pathStr}`, async () => {
-      const pulses = inferCommandPulses(`cat > ${pathStr}`);
-      for (const p of pulses) {
-        this.emitPulse(p.edges, p.kind, p.label);
-      }
+      this.assertConsolePlaneAlive();
+      await this.clearDirtyStdinLine();
+      this.emitCommandRelay(`cat > ${pathStr}`);
       const t0 = performance.now();
       const startOff = this.rawLog.length;
       const cmd = `cat > ${pathStr}`;
       await this.writeChunked(cmd + '\n');
-      await sleep(140);
+      await sleep(160);
 
-      // Stream payload line-by-line / chunked to respect 128B UART FIFO
-      // and consoled's 512B canonical line buffer.
-      const normalized = content.replace(/\r\n/g, '\n');
+      // Abort BEFORE streaming file content if sh failed to open target path
+      // or failed to exec cat, preventing file content from running as shell commands.
+      const afterStart = this.rawLog.slice(startOff);
+      if (
+        /(?:open .+ failed|exec cat failed)/.test(afterStart) ||
+        /\$ $/.test(afterStart)
+      ) {
+        const errBody = extractCommandBody(afterStart, cmd).trim();
+        throw new Error(errBody || `无法打开目标路径写入：${pathStr}`);
+      }
+
+      // Stream payload line-by-line / chunked to respect UART FIFO and consoled's
+      // 512B canonical line buffer.
+      const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       if (normalized.length > 0) {
         const lines = normalized.split('\n');
         for (let i = 0; i < lines.length; i++) {
@@ -865,18 +1083,22 @@ export class QemuSession extends EventEmitter {
         }
       }
 
-      // If payload did not end with '\n' and is non-empty, consoled requires
-      // a first Ctrl-D to flush the partial line and a second Ctrl-D for 0-byte EOF.
-      if (normalized.length > 0 && !normalized.endsWith('\n')) {
-        this.proc?.stdin?.write('\x04');
-        await sleep(50);
-      }
+      // consoled.c keeps a single Ctrl-D in console_buf after flushing any partial
+      // line so cat's subsequent read(0) immediately observes 0-byte EOF and exits.
+      // Sending a second Ctrl-D would leak into sh's getcmd() and kill the shell.
       this.proc?.stdin?.write('\x04');
 
       const raw = await this.waitForPromptSince(startOff, 15000, 100);
+      if (raw.includes('init: starting sh')) {
+        await this.silentProcdumpProbe();
+      }
+      const body = extractCommandBody(raw, cmd);
+      if (/(?:open .+ failed|cat: (?:write|read) error|exec cat failed)/.test(body)) {
+        throw new Error(body.trim());
+      }
       return {
         raw,
-        body: extractCommandBody(raw, cmd),
+        body,
         wallMs: Math.round(performance.now() - t0),
       };
     });
@@ -885,9 +1107,13 @@ export class QemuSession extends EventEmitter {
   private inboundEdgesFor(service: ServiceId): string[] {
     switch (service) {
       case 'init':
-        return ['init-vfsd'];
+        return ['init-procd', 'init-vfsd'];
+      case 'procd':
+        return ['sh-procd', 'init-procd'];
+      case 'timerd':
+        return ['sh-timerd', 'timerd-kernel'];
       case 'vfsd':
-        return ['sh-vfsd'];
+        return ['sh-vfsd', 'procd-vfsd'];
       case 'xv6fsd':
         return ['vfsd-xv6fsd'];
       case 'ext2d':
@@ -941,8 +1167,87 @@ export class QemuSession extends EventEmitter {
     await sleep(100);
   }
 
+  private markServiceFused(
+    service: ServiceId,
+    raw: string,
+    knownOldPid?: number | null
+  ): void {
+    const svc = this.services[service];
+    const oldPid = knownOldPid ?? svc.pid ?? svc.prevPid;
+    this.pendingKillStart.delete(service);
+    svc.prevPid = oldPid;
+    svc.pid = null;
+    svc.procState = 'closed';
+    svc.status = 'fused';
+    svc.lastEventAt = Date.now();
+    svc.verified = true;
+
+    if (service === 'ext2d' || service === 'vfsd') this.volumes.ext2.mounted = false;
+    if (service === 'fat32d' || service === 'vfsd') this.volumes.fat32.mounted = false;
+
+    this.emitPulse([`init-${service}`], 'dead', 'crash loop 熔断');
+    this.emit('service_event', {
+      event: 'fused',
+      service,
+      oldPid,
+      newPid: null,
+      recoveryMs: null,
+      raw,
+    });
+    this.emitSnapshot();
+  }
+
+  /**
+   * init.c suppresses the "crash loop detected, endpoint closed" printf when
+   * console_alive() becomes false (i.e. when vfsd, consoled, or uartd itself
+   * is the service being circuit-broken). Probe kernel proc[] via Ctrl-P to
+   * detect vfsd absence authoritatively, or infer consoled/uartd fusion when
+   * Ctrl-P produces zero UART output while QEMU remains alive.
+   */
+  private async detectSilentConsoleFuse(
+    service: ServiceId,
+    knownOldPid?: number | null
+  ): Promise<boolean> {
+    if (
+      service !== 'vfsd' &&
+      service !== 'consoled' &&
+      service !== 'uartd'
+    ) {
+      return false;
+    }
+    if (!this.proc || this.proc.exitCode !== null) {
+      return false;
+    }
+
+    const oldPid = knownOldPid ?? this.services[service].pid;
+    const synced = await this.silentProcdumpProbe();
+    if (synced) {
+      if (this.services[service].status === 'fused') {
+        this.markServiceFused(
+          service,
+          `init: ${service} crash loop detected, endpoint closed (confirmed via ps)`,
+          oldPid
+        );
+        return true;
+      }
+      return false;
+    }
+
+    if (service === 'vfsd' || service === 'consoled' || service === 'uartd') {
+      this.markServiceFused(
+        service,
+        `init: ${service} crash loop detected, endpoint closed (console_alive=0)`,
+        oldPid
+      );
+      return true;
+    }
+    return false;
+  }
+
   async killShell(): Promise<KillResult> {
     return this.enqueue('终止 sh (用户态 Shell)', async () => {
+      this.assertConsolePlaneAlive();
+      await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
       const oldPid = this.shPid;
       if (oldPid === null) {
@@ -1004,40 +1309,66 @@ export class QemuSession extends EventEmitter {
 
   async killService(service: ServiceId): Promise<KillResult> {
     return this.enqueue(`终止 ${service}`, async () => {
+      if (service !== 'init' && this.services[service].status === 'fused') {
+        return {
+          service,
+          outcome: 'fused',
+          oldPid: this.services[service].prevPid,
+          newPid: null,
+          recoveryMs: null,
+          message: `${service} 端点已熔断关闭，请点击 RESET 恢复`,
+          raw: '',
+        };
+      }
+      this.assertConsolePlaneAlive();
+      await this.clearDirtyStdinLine();
       // Reconcile PIDs directly from kernel proc[] before killing so prior tests
       // or manual terminal commands can never cause a stale-PID kill.
       await this.silentProcdumpProbe();
 
       const svc = this.services[service];
-      if (service === 'init') {
+      if (PROTECTED_SERVICES.has(service)) {
+        const targetPid = service === 'init' ? 1 : (svc.pid ?? 2);
         const startOff = this.rawLog.length;
-        this.emitRecoveryStep('init', 0, 3, '收到 kill 1');
-        await this.writeChunked('kill 1\n');
+        this.emitRecoveryStep(service, 0, 3, `收到 kill ${targetPid}`);
+        await this.writeChunked(`kill ${targetPid}\n`);
         const raw = await this.waitForPromptSince(startOff, 5000, 80);
-        this.emitRecoveryStep('init', 1, 3, 'kkill() 判据拦截');
+        this.emitRecoveryStep(service, 1, 3, 'kkill() TCB 判据拦截');
         await sleep(80);
-        this.emitRecoveryStep('init', 2, 3, '返回 -1 保持原 PID 1');
+        this.emitRecoveryStep(
+          service,
+          2,
+          3,
+          `返回 -1 保持原 PID ${targetPid}`
+        );
 
         svc.status = 'protected';
         svc.verified = true;
         svc.lastEventAt = Date.now();
-        this.emitPulse(['init-vfsd'], 'init', 'PID 1 防杀保护');
+        this.emitPulse(
+          service === 'init' ? ['init-procd'] : ['sh-procd', 'procd-init'],
+          'init',
+          service === 'init' ? 'PID 1 防杀保护' : `procd #${targetPid} 防杀保护`
+        );
         this.emit('service_event', {
           event: 'protected',
-          service: 'init',
-          oldPid: 1,
-          newPid: 1,
+          service,
+          oldPid: targetPid,
+          newPid: targetPid,
           recoveryMs: null,
-          raw: 'kkill(1) rejected by kernel',
+          raw: `kkill(${targetPid}) rejected by kernel`,
         });
         this.emitSnapshot();
         return {
-          service: 'init',
+          service,
           outcome: 'protected',
-          oldPid: 1,
-          newPid: 1,
+          oldPid: targetPid,
+          newPid: targetPid,
           recoveryMs: null,
-          message: '内核 kkill() 显式拒绝终止 PID 1，监管进程纹丝不动',
+          message:
+            service === 'init'
+              ? '内核 kkill() 显式拒绝终止 PID 1，监管根进程纹丝不动'
+              : `内核 kkill() 显式拒绝终止 procd (PID ${targetPid} · SYSCALL_MASK_PM)，守护用户态控制面 TCB`,
           raw,
         };
       }
@@ -1060,14 +1391,18 @@ export class QemuSession extends EventEmitter {
       this.pendingKillStart.set(service, performance.now());
       this.emitSnapshot();
 
+      const totalSteps = service === 'vfsd' || service === 'xv6fsd' ? 5 : 4;
       this.emitPulse(this.inboundEdgesFor(service), 'dead', 'EIPC_DEAD');
-      this.emitRecoveryStep(service, 0, 4, 'EIPC_DEAD');
+      this.emitRecoveryStep(service, 0, totalSteps, 'EIPC_DEAD');
       if (service === 'virtio_diskd') {
         this.emitPulse(['virtio-kernel'], 'dma', 'DMA 静默 ✓');
-        this.emitRecoveryStep(service, 1, 4, 'DMA 静默');
+        this.emitRecoveryStep(service, 1, totalSteps, 'DMA 静默');
       } else if (service === 'uartd') {
         this.emitPulse(['uartd-kernel'], 'dma', '回收 UART0_IRQ');
-        this.emitRecoveryStep(service, 1, 4, '回收 IRQ & MMIO');
+        this.emitRecoveryStep(service, 1, totalSteps, '回收 IRQ & MMIO');
+      } else if (service === 'timerd') {
+        this.emitPulse(['timerd-kernel'], 'dma', '解绑 SYS_timer_ctl');
+        this.emitRecoveryStep(service, 1, totalSteps, '0-tick 即刻重启');
       }
 
       const shStartedPromise: Promise<number | null> =
@@ -1084,11 +1419,13 @@ export class QemuSession extends EventEmitter {
               .catch(() => null)
           : Promise.resolve(null);
 
+      const isConsolePlane =
+        service === 'vfsd' || service === 'consoled' || service === 'uartd';
       const waitRestartOrFuse = this.waitForEvent(
         (ev) =>
           (ev.kind === 'service_restarted' && ev.service === service) ||
           (ev.kind === 'service_fused' && ev.service === service),
-        8000,
+        isConsolePlane ? 4000 : 8000,
         `Timed out waiting for ${service} recovery`
       );
 
@@ -1109,12 +1446,12 @@ export class QemuSession extends EventEmitter {
           };
         }
 
-        this.emitRecoveryStep(service, 2, 4, 'init 原位重启');
+        this.emitRecoveryStep(service, 2, totalSteps, 'init 原位重启');
         await this.waitForConsoleShellSettle(service, startOff, shStartedPromise);
         this.emitRecoveryStep(
           service,
-          3,
-          4,
+          totalSteps - 1,
+          totalSteps,
           service === 'vfsd' ? '拉起新 sh' : 'PING 上线就绪'
         );
 
@@ -1129,6 +1466,18 @@ export class QemuSession extends EventEmitter {
           raw: this.rawLog.slice(startOff),
         };
       } catch (err) {
+        // init.c suppresses the crash-loop log when console_alive() turns false.
+        if (await this.detectSilentConsoleFuse(service, targetPid)) {
+          return {
+            service,
+            outcome: 'fused',
+            oldPid: targetPid,
+            newPid: null,
+            recoveryMs: null,
+            message: `${service} 触发崩溃循环熔断，监管端点已关闭（终端链路已断开，请点击 RESET 恢复）`,
+            raw: this.rawLog.slice(startOff),
+          };
+        }
         // Never leave a service stuck in `recovering` if anything timed out.
         this.pendingKillStart.delete(service);
         const synced = await this.silentProcdumpProbe();
@@ -1144,16 +1493,34 @@ export class QemuSession extends EventEmitter {
 
   async crashLoopService(service: ServiceId): Promise<CrashLoopResult> {
     if (service === 'init') {
-      throw new Error('PID 1 (/boot/init) 受内核 kkill() 硬保护，无法触发崩溃循环熔断');
+      throw new Error('PID 1 (init) 受内核 kkill() 硬保护，无法触发崩溃循环熔断');
+    }
+    if (service === 'procd') {
+      throw new Error('procd (Tier 105 · SYSCALL_MASK_PM) 受内核 kkill() 防杀保护，无法触发崩溃循环熔断');
     }
 
     return this.enqueue(`连杀熔断 ${service}`, async () => {
+      if (this.services[service].status === 'fused') {
+        return {
+          service,
+          fused: true,
+          attempts: 0,
+          pids: [],
+          elapsedMs: 0,
+          message: `${service} 端点已熔断关闭，请点击 RESET 恢复`,
+          raw: '',
+        };
+      }
+      this.assertConsolePlaneAlive();
+      await this.clearDirtyStdinLine();
       await this.silentProcdumpProbe();
 
       const t0 = performance.now();
       const startOff = this.rawLog.length;
       const pids: number[] = [];
       let attempts = 0;
+      const isConsolePlane =
+        service === 'vfsd' || service === 'consoled' || service === 'uartd';
 
       try {
         for (let round = 0; round < 7; round++) {
@@ -1177,30 +1544,46 @@ export class QemuSession extends EventEmitter {
           this.emitPulse(this.inboundEdgesFor(service), 'dead', `连杀 #${attempts}`);
 
           const roundOff = this.rawLog.length;
-          const shStartedPromise: Promise<number | null> =
-            service === 'vfsd' || service === 'consoled' || service === 'uartd'
-              ? this.waitForEvent(
-                  (e) => e.kind === 'sh_started',
-                  service === 'vfsd' ? 6000 : 2500,
-                  `Timed out waiting for sh during ${service} crash-loop`
-                )
-                  .then(() => {
-                    const idx = this.rawLog.lastIndexOf('init: starting sh');
-                    return idx >= roundOff ? idx : roundOff;
-                  })
-                  .catch(() => null)
-              : Promise.resolve(null);
+          const shStartedPromise: Promise<number | null> = isConsolePlane
+            ? this.waitForEvent(
+                (e) => e.kind === 'sh_started',
+                service === 'vfsd' ? 6000 : 2500,
+                `Timed out waiting for sh during ${service} crash-loop`
+              )
+                .then(() => {
+                  const idx = this.rawLog.lastIndexOf('init: starting sh');
+                  return idx >= roundOff ? idx : roundOff;
+                })
+                .catch(() => null)
+            : Promise.resolve(null);
 
           const waiter = this.waitForEvent(
             (ev) =>
               (ev.kind === 'service_restarted' && ev.service === service) ||
               (ev.kind === 'service_fused' && ev.service === service),
-            6000,
+            isConsolePlane ? 3200 : 6000,
             `Crash-loop round ${attempts} timed out for ${service}`
           );
 
           await this.writeChunked(`kill ${pid}\n`);
-          const ev = await waiter;
+          let ev: TelemetryEvent;
+          try {
+            ev = await waiter;
+          } catch (roundErr) {
+            if (await this.detectSilentConsoleFuse(service, pid)) {
+              return {
+                service,
+                fused: true,
+                attempts,
+                pids,
+                elapsedMs: Math.round(performance.now() - t0),
+                message: `${service} 5秒窗连杀 ${attempts} 次触发熔断（端点已关闭，终端链路断开，请点击 RESET 恢复）`,
+                raw: this.rawLog.slice(startOff),
+              };
+            }
+            throw roundErr;
+          }
+
           if (ev.kind === 'service_fused') {
             await sleep(100);
             return {
@@ -1214,7 +1597,7 @@ export class QemuSession extends EventEmitter {
             };
           }
 
-          if (service === 'vfsd' || service === 'consoled' || service === 'uartd') {
+          if (isConsolePlane) {
             const shOff = await Promise.race([
               shStartedPromise,
               sleep(service === 'vfsd' ? 6000 : 400).then(() => null),
@@ -1231,15 +1614,203 @@ export class QemuSession extends EventEmitter {
 
         return {
           service,
-          fused: this.services[service].status === 'fused',
+          fused: this.getSnapshot().services[service].status === 'fused',
           attempts,
           pids,
           elapsedMs: Math.round(performance.now() - t0),
           message: `已完成 ${attempts} 次连续强杀`,
           raw: this.rawLog.slice(startOff),
         };
+      } catch (err) {
+        await this.silentProcdumpProbe();
+        throw err;
       } finally {
         this.pendingKillStart.delete(service);
+      }
+    });
+  }
+
+  /**
+   * Kill all 8 restartable user-space daemon services in a single `kill <p1> ... <p8>`
+   * command, leaving only the pure microkernel, PID 1 (init), and procd (user-space TCB),
+   * then wait for init to respawn the full 8-daemon stack and a fresh interactive shell.
+   */
+  async avalancheKillAll(): Promise<AvalancheResult> {
+    return this.enqueue('全服务雪崩自愈 (kill 全 8 可重启服务)', async () => {
+      await this.clearDirtyStdinLine();
+      await this.silentProcdumpProbe();
+
+      const fusedOrMissing = DAEMON_SERVICES.filter(
+        (id) => this.services[id].status === 'fused' || this.services[id].pid === null
+      );
+      if (fusedOrMissing.length > 0) {
+        throw new Error(
+          `${fusedOrMissing.join(', ')} 处于熔断/未运行态，请先点击 RESET 恢复 8/8 可重启服务后再执行全服务雪崩自愈`
+        );
+      }
+
+      const oldPids = new Map<Exclude<ServiceId, 'init' | 'procd'>, number>();
+      const oldRestarts = new Map<Exclude<ServiceId, 'init' | 'procd'>, number>();
+      const pidList: number[] = [];
+      for (const id of DAEMON_SERVICES) {
+        const pid = this.services[id].pid!;
+        oldPids.set(id, pid);
+        oldRestarts.set(id, this.services[id].restartCount);
+        pidList.push(pid);
+      }
+      const oldShPid = this.shPid;
+      const command = `kill ${pidList.join(' ')}`;
+
+      const t0 = performance.now();
+      const startOff = this.rawLog.length;
+
+      for (const id of DAEMON_SERVICES) {
+        this.services[id].status = 'recovering';
+        this.pendingKillStart.set(id, t0);
+      }
+      this.emitSnapshot();
+
+      this.emitPulse(
+        [
+          'sh-vfsd',
+          'sh-timerd',
+          'vfsd-xv6fsd',
+          'vfsd-ext2d',
+          'vfsd-fat32d',
+          'vfsd-consoled',
+          'xv6fsd-virtio',
+          'ext2d-virtio',
+          'fat32d-virtio',
+          'consoled-uartd',
+        ],
+        'dead',
+        '8 服务同时强杀'
+      );
+      this.emitPulse(
+        ['virtio-kernel', 'uartd-kernel', 'timerd-kernel'],
+        'dma',
+        'DMA 静默 + IRQ/Timer 回收 ✓'
+      );
+      this.emit('avalanche_event', {
+        phase: 'started',
+        killedCount: DAEMON_SERVICES.length,
+        recoveredCount: 0,
+        elapsedMs: null,
+        command,
+      });
+
+      const waitSh = this.waitForEvent(
+        (ev) => ev.kind === 'sh_started',
+        18000,
+        'Timed out waiting for init to respawn all 8 services and sh'
+      ).then(() => {
+        const idx = this.rawLog.lastIndexOf('init: starting sh');
+        return idx >= startOff ? idx : startOff;
+      });
+
+      try {
+        await this.writeChunked(command + '\n');
+        const shOff = await waitSh;
+        await this.waitForPromptSince(shOff, 10000, 100);
+        const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+
+        await this.silentProcdumpProbe();
+
+        // Because init.c suppresses per-service restart logs while console_alive()
+        // is false (until vfsd returns), reconcile all 8 daemons' prevPid,
+        // restartCount, lastRecoveryMs, and verified state directly from `ps`.
+        const nowTs = Date.now();
+        const deltas: AvalancheServiceDelta[] = [];
+        let recoveredCount = 0;
+
+        for (const id of DAEMON_SERVICES) {
+          this.pendingKillStart.delete(id);
+          const svc = this.services[id];
+          const oldPid = oldPids.get(id) ?? null;
+          const newPid = svc.pid;
+          if (newPid !== null && newPid !== oldPid && svc.status !== 'fused') {
+            recoveredCount += 1;
+            svc.prevPid = oldPid;
+            svc.status = 'healthy';
+            svc.lastRecoveryMs = elapsedMs;
+            svc.lastEventAt = nowTs;
+            svc.verified = true;
+            if (svc.restartCount === (oldRestarts.get(id) ?? 0)) {
+              svc.restartCount += 1;
+            }
+          }
+          deltas.push({
+            service: id,
+            oldPid,
+            newPid,
+            status: svc.status,
+          });
+        }
+
+        if (this.shPid !== null && this.shPid !== oldShPid) {
+          this.shPrevPid = oldShPid;
+          this.shRecoveryMs = elapsedMs;
+          this.shVerified = true;
+        }
+        this.volumes.ext2.mounted = false;
+        this.volumes.fat32.mounted = false;
+
+        this.emitPulse(
+          [
+            'init-vfsd',
+            'init-xv6fsd',
+            'init-ext2d',
+            'init-fat32d',
+            'init-consoled',
+            'init-virtio_diskd',
+            'init-uartd',
+            'init-timerd',
+            'sh-vfsd',
+          ],
+          'init',
+          `PID 1 全员拉起 ${recoveredCount}/${DAEMON_SERVICES.length} ✓`
+        );
+        this.emit('avalanche_event', {
+          phase: 'recovered',
+          killedCount: DAEMON_SERVICES.length,
+          recoveredCount,
+          elapsedMs,
+          command,
+        });
+        this.emitSnapshot();
+
+        const newShPid = this.shPid;
+        const message =
+          recoveredCount === DAEMON_SERVICES.length
+            ? `全服务雪崩自愈完成：8/8 可重启服务 + sh (${oldShPid ?? '?'} → ${newShPid ?? '?'}) 全部由 PID 1 自动重建（${elapsedMs} ms，init + procd TCB 全程在线）`
+            : `雪崩自愈结束：已恢复 ${recoveredCount}/${DAEMON_SERVICES.length} 服务（${elapsedMs} ms）`;
+
+        return {
+          command,
+          killedCount: DAEMON_SERVICES.length,
+          recoveredCount,
+          elapsedMs,
+          oldShPid,
+          newShPid,
+          services: deltas,
+          message,
+          raw: this.rawLog.slice(startOff),
+        };
+      } catch (err) {
+        for (const id of DAEMON_SERVICES) {
+          this.pendingKillStart.delete(id);
+        }
+        const synced = await this.silentProcdumpProbe();
+        if (!synced) {
+          for (const id of DAEMON_SERVICES) {
+            if (this.services[id].status === 'recovering') {
+              this.services[id].status =
+                this.services[id].pid !== null ? 'healthy' : 'fused';
+            }
+          }
+          this.emitSnapshot();
+        }
+        throw err;
       }
     });
   }
@@ -1250,13 +1821,51 @@ export class QemuSession extends EventEmitter {
     // invoke QEMU's monitor escape sequence (\x01 x).
     const safe = data.replace(/\x01/g, '');
     if (!safe) return;
+
+    let submittedCmd: string | null = null;
+    // Strip ANSI CSI/SS3 escape sequences (e.g. arrow keys `\x1b[A`) only from
+    // our local command-tracking buffer so they do not pollute relay inference.
+    const cleanedForBuf = safe.replace(/\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z])/g, '');
+    for (const ch of cleanedForBuf) {
+      if (ch === '\r' || ch === '\n') {
+        const cmd = this.userLineBuf.trim();
+        this.userLineBuf = '';
+        if (cmd) submittedCmd = cmd;
+      } else if (ch === '\x15' || ch === '\x04' || ch === '\x03') {
+        this.userLineBuf = '';
+      } else if (ch === '\x7f' || ch === '\x08') {
+        this.userLineBuf = this.userLineBuf.slice(0, -1);
+      } else if (ch >= ' ') {
+        if (this.userLineBuf.length < 480) {
+          this.userLineBuf += ch;
+        }
+      }
+    }
+
+    if (/[\r\n\x15\x04]$/.test(safe)) {
+      this.hasDirtyUserStdin = false;
+    } else if (safe !== '\x10') {
+      this.hasDirtyUserStdin = true;
+    }
     this.proc.stdin.write(safe);
-    this.emitPulse(['uartd-consoled', 'consoled-vfsd'], 'notify', 'CAP_N RX ↑');
+
+    if (submittedCmd) {
+      this.emitCommandRelay(submittedCmd);
+    } else {
+      this.emitPulse(['uartd-consoled'], 'notify', 'CAP_N RX ↑');
+    }
   }
 
   sendCtrlP(): void {
     if (!this.proc?.stdin || this.proc.stdin.destroyed || this.busy) return;
+    if (
+      this.services.vfsd.status === 'fused' ||
+      this.services.consoled.status === 'fused' ||
+      this.services.uartd.status === 'fused'
+    ) {
+      return;
+    }
     this.proc.stdin.write('ps\n');
-    this.emitPulse(['sh-vfsd', 'vfsd-consoled'], 'call', 'ps -> procd');
+    this.emitCommandRelay('ps');
   }
 }

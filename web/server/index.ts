@@ -11,23 +11,33 @@ import {
   BENCHMARK_BASELINES,
   INVARIANT_TESTS,
 } from '../shared/catalog.js';
-import type {
-  Arch,
-  BenchResult,
-  ClientWsMessage,
-  InvariantResult,
-  InvariantTestId,
-  ServerWsMessage,
-  ServiceId,
-  VolumeId,
+import {
+  DEFAULT_CPU_COUNT,
+  MAX_CPU_COUNT,
+  MIN_CPU_COUNT,
+  type Arch,
+  type BenchResult,
+  type ClientWsMessage,
+  type InvariantResult,
+  type InvariantTestId,
+  type IpcLabCaseId,
+  type IpcLabCaseResult,
+  type ServerWsMessage,
+  type ServiceId,
+  type VolumeId,
 } from '../shared/protocol.js';
 import { FsBridge } from './fs-bridge.js';
+import { readKernelMetrics } from './kernel-metrics.js';
 import { QemuSession } from './qemu-session.js';
 import { readRepoSource, SourceAccessError } from './source-reader.js';
 import {
+  createIpcDemoLineTimings,
+  isIpcLabCaseId,
   isServiceId,
   parseInvariantOutput,
+  parseIpcDemoOutput,
   parseVfsBenchOutput,
+  recordIpcDemoTimingLine,
 } from './telemetry-parser.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,10 +63,17 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
   '.ico': 'image/x-icon',
 };
+
+class HttpError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+  }
+}
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -74,20 +91,98 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > 64 * 1024) {
-      throw new Error('Request payload too large');
+      throw new HttpError(413, 'Request payload too large');
     }
     chunks.push(buf);
   }
   if (chunks.length === 0) return {} as T;
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'Invalid JSON request body');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new HttpError(400, 'JSON request body must be an object');
+  }
+  return parsed as T;
 }
 
-function serveStaticFile(res: ServerResponse, filePath: string): boolean {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+function serveStaticFile(req: IncomingMessage, res: ServerResponse, filePath: string): boolean {
+  if (!fs.existsSync(filePath)) return false;
+  const st = fs.statSync(filePath);
+  if (!st.isFile()) return false;
+
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': mime });
-  fs.createReadStream(filePath).pipe(res);
+  const size = st.size;
+  const isHead = req.method === 'HEAD';
+  const rangeHeader = req.headers.range;
+
+  if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      res.end();
+      return true;
+    }
+    let start: number;
+    let end: number;
+    if (m[1] === '') {
+      const suffix = Number(m[2]);
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? size - 1 : Math.min(size - 1, Number(m[2]));
+    }
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start >= size ||
+      start > end
+    ) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      res.end();
+      return true;
+    }
+
+    res.writeHead(206, {
+      'Content-Type': mime,
+      'Content-Length': String(end - start + 1),
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Accept-Ranges': 'bytes',
+    });
+    if (isHead) {
+      res.end();
+      return true;
+    }
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    stream.pipe(res);
+    return true;
+  }
+
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Content-Length': String(size),
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+  });
+  if (isHead) {
+    res.end();
+    return true;
+  }
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+  stream.pipe(res);
   return true;
 }
 
@@ -95,17 +190,18 @@ export function createConsoleServer(opts?: {
   repoRoot?: string;
   webRoot?: string;
   initialArch?: Arch;
+  initialCpus?: number;
   autoBoot?: boolean;
 }) {
   const resolved = resolvePaths();
   const repoRoot = opts?.repoRoot ?? resolved.repoRoot;
   const webRoot = opts?.webRoot ?? resolved.webRoot;
   const distDir = path.join(webRoot, 'dist');
-  const publicDir = path.join(webRoot, 'public');
 
   const session = new QemuSession(repoRoot);
   const fsBridge = new FsBridge(session);
   const clients = new Set<WebSocket>();
+  const getKernelMetrics = () => readKernelMetrics(repoRoot);
 
   const broadcast = (msg: ServerWsMessage) => {
     const raw = JSON.stringify(msg);
@@ -116,6 +212,12 @@ export function createConsoleServer(opts?: {
     }
   };
 
+  const broadcastMetrics = () => {
+    const metrics = getKernelMetrics();
+    broadcast({ type: 'metrics', metrics });
+    return metrics;
+  };
+
   session.on('snapshot', (snapshot) => broadcast({ type: 'snapshot', snapshot }));
   session.on('terminal', (data: string) => broadcast({ type: 'terminal', data }));
   session.on('terminal_reset', (info: { arch: Arch; reason: string }) =>
@@ -124,18 +226,23 @@ export function createConsoleServer(opts?: {
   session.on('pulse', (pulse) => broadcast({ type: 'pulse', pulse }));
   session.on('recovery_step', (step) => broadcast({ type: 'recovery_step', ...step }));
   session.on('service_event', (ev) => broadcast({ type: 'service_event', ...ev }));
+  session.on('avalanche_event', (ev) => broadcast({ type: 'avalanche_event', ...ev }));
 
   async function runBenchVolume(volume: VolumeId): Promise<BenchResult> {
     const snap = session.getSnapshot();
     const volSvc = volume === 'xv6' ? 'xv6fsd' : volume === 'ext2' ? 'ext2d' : 'fat32d';
-    const fused = (['vfsd', 'virtio_diskd', volSvc] as ServiceId[]).filter(
-      (s) => snap.services[s].status === 'fused'
+    const required = Array.from(
+      new Set<ServiceId>(['vfsd', 'virtio_diskd', 'xv6fsd', 'consoled', 'uartd', volSvc])
     );
+    const fused = required.filter((s) => snap.services[s].status === 'fused');
     if (fused.length > 0) {
       throw new Error(`${fused.join(', ')} 处于熔断关闭态，请先点击 RESET 恢复后再运行 vfsbench`);
     }
     if (volume !== 'xv6') {
-      await fsBridge.mountVolume(volume);
+      const m = await fsBridge.mountVolume(volume);
+      if (!m.mounted) {
+        throw new Error(`挂载 ${volume} 失败，已中止 vfsbench：${m.raw.trim() || 'mount failed'}`);
+      }
     }
     const cfg =
       volume === 'xv6'
@@ -173,19 +280,33 @@ export function createConsoleServer(opts?: {
       throw new Error(`Unknown invariant test: ${testId}`);
     }
     const snap = session.getSnapshot();
+    const required: ServiceId[] =
+      testId === 'svcrecovertest'
+        ? [
+            'procd',
+            'timerd',
+            'uartd',
+            'consoled',
+            'virtio_diskd',
+            'xv6fsd',
+            'ext2d',
+            'fat32d',
+            'vfsd',
+          ]
+        : testId === 'fscktest'
+          ? ['procd', 'ext2d', 'fat32d', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
+          : testId === 'ipctest'
+            ? ['procd', 'timerd', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd']
+            : ['procd', 'xv6fsd', 'virtio_diskd', 'vfsd', 'consoled', 'uartd'];
+    const fusedList = required.filter((s) => snap.services[s].status === 'fused');
+    if (fusedList.length > 0) {
+      throw new Error(
+        `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 ${spec.title}`
+      );
+    }
     if (testId === 'svcrecovertest' || testId === 'fscktest') {
-      const required: ServiceId[] =
-        testId === 'svcrecovertest'
-          ? ['uartd', 'consoled', 'virtio_diskd', 'xv6fsd', 'ext2d', 'fat32d', 'vfsd']
-          : ['ext2d', 'fat32d', 'virtio_diskd', 'vfsd'];
-      const fusedList = required.filter((s) => snap.services[s].status === 'fused');
-      if (fusedList.length > 0) {
-        throw new Error(
-          `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 ${spec.title}`
-        );
-      }
       // fscktest starts with clean offline fsck on dev 2 & 3, which is rejected
-      // if /mnt or /fat is currently mounted (e.g. after mountAll / Theater / vfsbench).
+      // if /mnt or /fat is currently mounted (e.g. after mountAll / Guided Tour / vfsbench).
       if (testId === 'fscktest') {
         if (snap.volumes.ext2.mounted) {
           await fsBridge.umountVolume('ext2');
@@ -216,6 +337,46 @@ export function createConsoleServer(opts?: {
     };
   }
 
+  async function runIpcLab(target: IpcLabCaseId | 'all'): Promise<IpcLabCaseResult[]> {
+    const snap = session.getSnapshot();
+    const required: ServiceId[] = [
+      'procd',
+      'timerd',
+      'xv6fsd',
+      'virtio_diskd',
+      'vfsd',
+      'consoled',
+      'uartd',
+    ];
+    const fusedList = required.filter((s) => snap.services[s].status === 'fused');
+    if (fusedList.length > 0) {
+      throw new Error(
+        `${fusedList.join(', ')} 处于熔断关闭态，请先点击右下角 RESET 恢复后再运行 IPC 实机实验`
+      );
+    }
+
+    const cmd = target === 'all' ? 'ipcdemo all' : `ipcdemo ${target}`;
+    const timings = createIpcDemoLineTimings();
+    const res = await session.execCommand(cmd, {
+      label: `实机运行 ${cmd}`,
+      timeoutMs: 35000,
+      quietMs: 100,
+      onLine: (line, nowMs) => recordIpcDemoTimingLine(timings, line, nowMs),
+    });
+
+    if (/exec ipcdemo failed/.test(res.body)) {
+      throw new Error(
+        `磁盘镜像中缺少 /ipcdemo，请运行 make -C src ARCH=${session.getArch()} fs.img 重新构建镜像`
+      );
+    }
+
+    const parsed = parseIpcDemoOutput(res.body, session.getArch(), timings, res.wallMs);
+    if (parsed.length === 0) {
+      throw new Error(`ipcdemo 输出解析失败: ${res.body.trim().slice(0, 140)}`);
+    }
+    return parsed;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -228,40 +389,55 @@ export function createConsoleServer(opts?: {
             snapshot: session.getSnapshot(),
             archProfiles: ARCH_PROFILES,
             benchmarks: BENCHMARK_BASELINES,
+            kernelMetrics: getKernelMetrics(),
           });
         }
 
-        if (method === 'GET' && pathname === '/api/narration') {
-          const manifestPath = path.join(publicDir, 'audio', 'narration.json');
-          if (!fs.existsSync(manifestPath)) {
-            return sendJson(res, 404, { error: 'narration.json not found' });
-          }
-          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-            version: number;
-            totalDurationSec: number;
-            cues: Array<Record<string, unknown> & { audioFile?: string }>;
-          };
-          const cues = manifest.cues.map((cue) => ({
-            ...cue,
-            audioAvailable:
-              typeof cue.audioFile === 'string' &&
-              fs.existsSync(path.join(publicDir, 'audio', cue.audioFile)),
-          }));
-          return sendJson(res, 200, { ...manifest, cues });
+        if (method === 'GET' && pathname === '/api/metrics') {
+          return sendJson(res, 200, {
+            kernelMetrics: getKernelMetrics(),
+          });
         }
 
         if (method === 'POST' && pathname === '/api/session/arch') {
-          const body = await readJsonBody<{ arch?: Arch }>(req);
+          const body = await readJsonBody<{ arch?: Arch; cpus?: number }>(req);
           if (body.arch !== 'riscv' && body.arch !== 'loongarch') {
             return sendJson(res, 400, { error: 'arch must be riscv or loongarch' });
           }
-          const snapshot = await session.start(body.arch, 'switch_arch');
-          return sendJson(res, 200, { snapshot });
+          if (
+            body.cpus !== undefined &&
+            (!Number.isInteger(body.cpus) || body.cpus < MIN_CPU_COUNT || body.cpus > MAX_CPU_COUNT)
+          ) {
+            return sendJson(res, 400, {
+              error: `cpus must be an integer between ${MIN_CPU_COUNT} and ${MAX_CPU_COUNT}`,
+            });
+          }
+          const snapshot = await session.start(body.arch, 'switch_arch', body.cpus);
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
+        }
+
+        if (method === 'POST' && pathname === '/api/session/cpus') {
+          const body = await readJsonBody<{ cpus?: number }>(req);
+          if (
+            typeof body.cpus !== 'number' ||
+            !Number.isInteger(body.cpus) ||
+            body.cpus < MIN_CPU_COUNT ||
+            body.cpus > MAX_CPU_COUNT
+          ) {
+            return sendJson(res, 400, {
+              error: `cpus must be an integer between ${MIN_CPU_COUNT} and ${MAX_CPU_COUNT}`,
+            });
+          }
+          const snapshot = await session.start(session.getArch(), 'switch_cpus', body.cpus);
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
         if (method === 'POST' && pathname === '/api/session/reset') {
-          const snapshot = await session.start(session.getArch(), 'reset');
-          return sendJson(res, 200, { snapshot });
+          const snapshot = await session.start(session.getArch(), 'reset', session.getCpus());
+          const kernelMetrics = broadcastMetrics();
+          return sendJson(res, 200, { snapshot, kernelMetrics });
         }
 
         if (method === 'POST' && pathname === '/api/service/kill') {
@@ -286,13 +462,55 @@ export function createConsoleServer(opts?: {
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
 
+        if (method === 'POST' && pathname === '/api/service/avalanche') {
+          const result = await session.avalancheKillAll();
+          return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
+        }
+
         if (method === 'POST' && pathname === '/api/exec') {
           const body = await readJsonBody<{ command?: string; timeoutMs?: number }>(req);
           if (!body.command || typeof body.command !== 'string') {
             return sendJson(res, 400, { error: 'Missing command' });
           }
+          if (Buffer.byteLength(body.command, 'utf8') > 480) {
+            return sendJson(res, 400, { error: 'Command exceeds 480-byte UART line limit' });
+          }
+          let timeoutMs: number | undefined;
+          if (body.timeoutMs !== undefined) {
+            if (
+              typeof body.timeoutMs !== 'number' ||
+              !Number.isFinite(body.timeoutMs) ||
+              body.timeoutMs < 1000 ||
+              body.timeoutMs > 180000
+            ) {
+              return sendJson(res, 400, {
+                error: 'timeoutMs must be a finite number between 1000 and 180000',
+              });
+            }
+            timeoutMs = Math.floor(body.timeoutMs);
+          }
+          const trimmedCmd = body.command.trim();
+          let syncProcsAfter = false;
+          let resetNonRootMountsAfter = false;
+          if (trimmedCmd === 'vfsrecovertest') {
+            // vfsrecovertest mounts ext2/fat32 on its own /vrec_* paths (EBUSY if /mnt or /fat
+            // are already mounted) and kills vfsd 4 times in rapid succession (must wait out any
+            // prior 5s crash window so init never trips the 5-crash/5s circuit breaker).
+            const snap = session.getSnapshot();
+            if (snap.volumes.ext2.mounted) {
+              await fsBridge.umountVolume('ext2');
+            }
+            if (snap.volumes.fat32.mounted) {
+              await fsBridge.umountVolume('fat32');
+            }
+            await session.waitCrashWindowCooldown(['vfsd']);
+            syncProcsAfter = true;
+            resetNonRootMountsAfter = true;
+          }
           const result = await session.execCommand(body.command, {
-            timeoutMs: body.timeoutMs,
+            timeoutMs,
+            syncProcsAfter,
+            resetNonRootMountsAfter,
           });
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
@@ -400,11 +618,31 @@ export function createConsoleServer(opts?: {
           return sendJson(res, 200, { result, snapshot: session.getSnapshot() });
         }
 
+        if (method === 'POST' && pathname === '/api/ipc-lab/run') {
+          const body = await readJsonBody<{ target?: string }>(req);
+          const target = body.target ?? 'all';
+          if (target !== 'all' && !isIpcLabCaseId(target)) {
+            return sendJson(res, 400, {
+              error: 'target must be one of all, badge, topo, grant, async, bench',
+            });
+          }
+          const results = await runIpcLab(target);
+          return sendJson(res, 200, { results, snapshot: session.getSnapshot() });
+        }
+
         if (method === 'GET' && pathname === '/api/source') {
           const relPath = url.searchParams.get('path') ?? '';
-          const parseOpt = (k: string) => {
+          const parseOpt = (k: string): number | undefined => {
             const v = url.searchParams.get(k);
-            return v ? Number(v) : undefined;
+            if (v === null || v === '') return undefined;
+            if (!/^\d+$/.test(v)) {
+              throw new HttpError(400, `Query parameter '${k}' must be a positive integer`);
+            }
+            const n = Number(v);
+            if (!Number.isSafeInteger(n) || n < 1) {
+              throw new HttpError(400, `Query parameter '${k}' must be a positive integer`);
+            }
+            return n;
           };
           const result = readRepoSource(repoRoot, relPath, {
             startLine: parseOpt('start'),
@@ -420,24 +658,20 @@ export function createConsoleServer(opts?: {
         return sendJson(res, 404, { error: `Unknown API route: ${pathname}` });
       }
 
-      // Serve static audio assets from web/public/audio/ or built web/dist/
+      // Serve built static assets from web/dist/
       const cleanRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const safeRel = path.posix.normalize(cleanRel);
       if (!safeRel.startsWith('..')) {
-        if (safeRel.startsWith('audio/')) {
-          const pubFile = path.join(publicDir, safeRel);
-          if (serveStaticFile(res, pubFile)) return;
-        }
         const distFile = path.join(distDir, safeRel);
-        if (serveStaticFile(res, distFile)) return;
+        if (serveStaticFile(req, res, distFile)) return;
         const distIndex = path.join(distDir, 'index.html');
-        if (!pathname.includes('.') && serveStaticFile(res, distIndex)) return;
+        if (!pathname.includes('.') && serveStaticFile(req, res, distIndex)) return;
       }
 
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not found. Run `npm run build` in web/ or open Vite dev server on :5173.');
     } catch (err) {
-      if (err instanceof SourceAccessError) {
+      if (err instanceof HttpError || err instanceof SourceAccessError) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -449,9 +683,10 @@ export function createConsoleServer(opts?: {
   wss.on('connection', (ws) => {
     clients.add(ws);
     ws.send(JSON.stringify({ type: 'snapshot', snapshot: session.getSnapshot() } satisfies ServerWsMessage));
+    ws.send(JSON.stringify({ type: 'metrics', metrics: getKernelMetrics() } satisfies ServerWsMessage));
     const hist = session.getTerminalHistory();
     if (hist) {
-      ws.send(JSON.stringify({ type: 'terminal', data: hist } satisfies ServerWsMessage));
+      ws.send(JSON.stringify({ type: 'terminal_history', data: hist } satisfies ServerWsMessage));
     }
 
     ws.on('message', (raw) => {
@@ -480,7 +715,13 @@ export function createConsoleServer(opts?: {
 
   const boot = async () => {
     if (opts?.autoBoot !== false) {
-      return await session.start(opts?.initialArch ?? 'loongarch', 'initial_boot');
+      const snap = await session.start(
+        opts?.initialArch ?? 'loongarch',
+        'initial_boot',
+        opts?.initialCpus ?? DEFAULT_CPU_COUNT
+      );
+      broadcastMetrics();
+      return snap;
     }
     return session.getSnapshot();
   };
@@ -498,8 +739,13 @@ if (isMain) {
   const host = process.env.HOST ?? '127.0.0.1';
   const initialArch: Arch =
     process.env.ARCH === 'riscv' ? 'riscv' : 'loongarch';
+  const envCpus = Number(process.env.CPUS ?? DEFAULT_CPU_COUNT);
+  const initialCpus =
+    Number.isInteger(envCpus) && envCpus >= MIN_CPU_COUNT && envCpus <= MAX_CPU_COUNT
+      ? envCpus
+      : DEFAULT_CPU_COUNT;
 
-  const app = createConsoleServer({ initialArch, autoBoot: true });
+  const app = createConsoleServer({ initialArch, initialCpus, autoBoot: true });
 
   const handleSignal = async (sig: string) => {
     console.log(`\n[web-console] received ${sig}, shutting down QEMU cleanly...`);
@@ -509,6 +755,22 @@ if (isMain) {
 
   process.on('SIGINT', () => void handleSignal('SIGINT'));
   process.on('SIGTERM', () => void handleSignal('SIGTERM'));
+
+  const onListenError = (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[web-console] ERROR: 端口 ${host}:${port} 已被占用（可能已有旧的 make web 正在运行）。\n` +
+          `  -> 请先停止旧实例，或改用其他端口启动：PORT=${port + 1} make web`
+      );
+      process.exit(1);
+    }
+    console.error('[web-console] server error:', err);
+    process.exit(1);
+  };
+  app.server.on('error', onListenError);
+  app.wss.on('error', () => {
+    // Server error listener above already reports bind failures cleanly.
+  });
 
   app.server.listen(port, host, () => {
     console.log(`[web-console] server listening on http://${host}:${port}`);

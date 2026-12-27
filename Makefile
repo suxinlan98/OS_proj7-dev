@@ -233,10 +233,8 @@ web:
 		exit 1; \
 	fi; \
 	for a in riscv loongarch; do \
-		if [ ! -f "build/$$a/kernel/kernel" ] || [ ! -f "build/$$a/fs.img" ]; then \
-			echo "[web] building missing $$a kernel and fs.img..."; \
-			MAKEFLAGS= $(MAKE) -C "$(XV6_DIR)" -j"$(BUILD_JOBS)" ARCH="$$a" kernel/kernel fs.img; \
-		fi; \
+		echo "[web] ensuring $$a kernel and fs.img are up to date..."; \
+		MAKEFLAGS= $(MAKE) -s -C "$(XV6_DIR)" -j"$(BUILD_JOBS)" ARCH="$$a" kernel/kernel fs.img; \
 	done; \
 	if [ ! -d "web/node_modules" ]; then \
 		echo "[web] installing npm dependencies..."; \
@@ -245,7 +243,7 @@ web:
 	NEED_BUILD=0; \
 	if [ ! -f "web/dist/index.html" ] || [ ! -f "web/dist-server/server/index.js" ]; then \
 		NEED_BUILD=1; \
-	elif [ -n "$$(find web/src web/server web/shared web/public web/index.html web/vite.config.ts web/package.json -type f -newer web/dist-server/server/index.js 2>/dev/null | head -n 1)" ]; then \
+	elif [ -n "$$(find web/src web/server web/shared web/index.html web/vite.config.ts web/package.json web/tsconfig.json web/tsconfig.server.json -type f \( -newer web/dist/index.html -o -newer web/dist-server/server/index.js \) 2>/dev/null | head -n 1)" ]; then \
 		NEED_BUILD=1; \
 	fi; \
 	if [ "$$NEED_BUILD" -eq 1 ]; then \

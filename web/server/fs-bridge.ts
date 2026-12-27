@@ -7,6 +7,21 @@ import type { QemuSession } from './qemu-session.js';
 import { parseLsOutput } from './telemetry-parser.js';
 
 const SAFE_PATH_RE = /^\/[A-Za-z0-9._/-]*$/;
+const DISALLOWED_TEXT_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+export function validateTextContent(content: string): number {
+  if (typeof content !== 'string') {
+    throw new Error('文件内容必须为字符串');
+  }
+  const byteLen = Buffer.byteLength(content, 'utf8');
+  if (byteLen > 8192) {
+    throw new Error(`在线编辑内容超过 8192 字节上限（当前 ${byteLen} 字节）`);
+  }
+  if (DISALLOWED_TEXT_CTRL_RE.test(content)) {
+    throw new Error('文件内容包含终端控制字符（如 NUL/Ctrl-A/Ctrl-D/Ctrl-P/Ctrl-U），已拒绝写入');
+  }
+  return byteLen;
+}
 
 export function validateGuestPath(rawPath: string): string {
   if (!rawPath || typeof rawPath !== 'string') {
@@ -77,6 +92,9 @@ export class FsBridge {
     const res = await this.session.execCommand(`ls ${safe}`, {
       label: `列出目录 ${safe}`,
     });
+    if (/(?:^|\n)(?:ls: (?:cannot open|cannot stat|path too long)|exec ls failed)/.test(res.body)) {
+      throw new Error(res.body.trim());
+    }
     return parseLsOutput(res.body, safe);
   }
 
@@ -85,8 +103,9 @@ export class FsBridge {
     const res = await this.session.execCommand(`cat ${safe}`, {
       label: `读取 ${safe}`,
       quietMs: 120,
+      preserveTrailingNewline: true,
     });
-    if (res.body.startsWith('cat: cannot open ')) {
+    if (/(?:^|\n)(?:cat: cannot open |cat: read error|exec cat failed)/.test(res.body)) {
       throw new Error(res.body.trim());
     }
     return { path: safe, content: res.body };
@@ -94,10 +113,7 @@ export class FsBridge {
 
   async writeFile(filePath: string, content: string): Promise<{ path: string; bytes: number }> {
     const safe = validateGuestPath(filePath);
-    const byteLen = Buffer.byteLength(content, 'utf8');
-    if (byteLen > 8192) {
-      throw new Error(`在线编辑内容超过 8192 字节上限（当前 ${byteLen} 字节）`);
-    }
+    const byteLen = validateTextContent(content);
     await this.session.writeFileViaCat(safe, content);
     return { path: safe, bytes: byteLen };
   }
@@ -107,7 +123,7 @@ export class FsBridge {
     const res = await this.session.execCommand(`mkdir ${safe}`, {
       label: `新建目录 ${safe}`,
     });
-    if (res.body.includes('failed to create')) {
+    if (res.body.includes('failed to create') || res.body.includes('exec mkdir failed')) {
       throw new Error(res.body.trim());
     }
     return { path: safe, raw: res.body };
@@ -121,7 +137,7 @@ export class FsBridge {
     const res = await this.session.execCommand(`rm ${safe}`, {
       label: `删除 ${safe}`,
     });
-    if (res.body.includes('failed to delete')) {
+    if (res.body.includes('failed to delete') || res.body.includes('exec rm failed')) {
       throw new Error(res.body.trim());
     }
     return { path: safe, raw: res.body };
@@ -130,11 +146,20 @@ export class FsBridge {
   async copyFile(srcPath: string, dstPath: string): Promise<{ src: string; dst: string; raw: string }> {
     const safeSrc = validateGuestPath(srcPath);
     const safeDst = validateGuestPath(dstPath);
+    if (safeSrc === safeDst) {
+      throw new Error('源路径与目标路径相同，已拒绝原地覆盖以免清空原文件');
+    }
     // xv6 does not ship `cp`; use native sh redirection `cat <src> > <dst>`
     const res = await this.session.execCommand(`cat ${safeSrc} > ${safeDst}`, {
       label: `跨卷复制 ${safeSrc} → ${safeDst}`,
     });
-    if (res.body.includes('cannot open') || res.body.includes('open ') && res.body.includes('failed')) {
+    if (
+      res.body.includes('cannot open') ||
+      res.body.includes('cat: write error') ||
+      res.body.includes('cat: read error') ||
+      res.body.includes('exec cat failed') ||
+      (res.body.includes('open ') && res.body.includes('failed'))
+    ) {
       throw new Error(res.body.trim());
     }
     return { src: safeSrc, dst: safeDst, raw: res.body };
@@ -148,7 +173,7 @@ export class FsBridge {
     });
     const m = /fsck:\s+(ext2|fat32)\s+dev\s+\d+\s+clean\s+\((\d+)\s+repaired\)/.exec(res.body);
     if (m) {
-      return {
+      const okRes: FsckResult = {
         volume,
         ok: true,
         repaired: Number(m[2]),
@@ -156,8 +181,10 @@ export class FsBridge {
         raw: m[0],
         at: Date.now(),
       };
+      this.session.recordFsckResult(volume, okRes);
+      return okRes;
     }
-    return {
+    const failRes: FsckResult = {
       volume,
       ok: false,
       repaired: 0,
@@ -165,6 +192,8 @@ export class FsBridge {
       raw: res.body.trim() || 'fsck: failed',
       at: Date.now(),
     };
+    this.session.recordFsckResult(volume, failRes);
+    return failRes;
   }
 
   async runFsckCycle(volume: 'ext2' | 'fat32'): Promise<{

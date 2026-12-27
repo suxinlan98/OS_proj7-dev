@@ -3,8 +3,15 @@
 
 export type Arch = 'riscv' | 'loongarch';
 
+export const ALLOWED_CPU_COUNTS = [1, 2, 3, 4, 6, 8] as const;
+export const MIN_CPU_COUNT = 1;
+export const MAX_CPU_COUNT = 8;
+export const DEFAULT_CPU_COUNT = 3;
+
 export type ServiceId =
   | 'init'
+  | 'procd'
+  | 'timerd'
   | 'uartd'
   | 'consoled'
   | 'virtio_diskd'
@@ -58,17 +65,32 @@ export interface VolumeState {
 
 export type PulseKind = 'sync' | 'notify' | 'dead' | 'dma' | 'init';
 
+export interface PulseHop {
+  edge: string;
+  direction: 'down' | 'up';
+  /** When true, animate packet from SVG path end back toward path start. */
+  reversePath?: boolean;
+  kind: PulseKind;
+  fromNode: SelectableNodeId;
+  toNode: SelectableNodeId;
+  protocol: string;
+  isolation: string;
+}
+
 export interface PulseEvent {
   id: string;
   edges: string[];
   kind: PulseKind;
   label?: string;
+  command?: string;
+  hops?: PulseHop[];
   ts: number;
 }
 
 export interface SessionSnapshot {
   sessionId: string;
   arch: Arch;
+  cpus: number;
   ready: boolean;
   busy: boolean;
   busyLabel: string | null;
@@ -76,6 +98,7 @@ export interface SessionSnapshot {
   shPid: number | null;
   shPrevPid: number | null;
   shRecoveryMs: number | null;
+  shRestartCount: number;
   shVerified: boolean;
   services: Record<ServiceId, ServiceState>;
   volumes: Record<VolumeId, VolumeState>;
@@ -110,6 +133,25 @@ export interface CrashLoopResult {
   raw: string;
 }
 
+export interface AvalancheServiceDelta {
+  service: Exclude<ServiceId, 'init' | 'procd'>;
+  oldPid: number | null;
+  newPid: number | null;
+  status: ServiceStatus;
+}
+
+export interface AvalancheResult {
+  command: string;
+  killedCount: number;
+  recoveredCount: number;
+  elapsedMs: number;
+  oldShPid: number | null;
+  newShPid: number | null;
+  services: AvalancheServiceDelta[];
+  message: string;
+  raw: string;
+}
+
 export interface BenchResult {
   volume: VolumeId;
   path: string;
@@ -138,6 +180,45 @@ export interface InvariantResult {
   at: number;
 }
 
+export type IpcLabCaseId = 'badge' | 'topo' | 'grant' | 'async' | 'bench';
+
+export interface IpcLabActor {
+  role: string;
+  pid: number;
+  tier?: number;
+}
+
+export interface IpcLabCheck {
+  id: string;
+  op: string;
+  rc: number;
+  expect: number;
+  ok: boolean;
+  detail: string;
+}
+
+export interface IpcLabMetric {
+  key: string;
+  label: string;
+  ticks: number;
+  wallMs: number;
+  count?: number;
+  extra?: Record<string, string>;
+}
+
+export interface IpcLabCaseResult {
+  id: IpcLabCaseId;
+  arch: Arch;
+  passed: boolean;
+  ticks: number;
+  wallMs: number;
+  actors: IpcLabActor[];
+  checks: IpcLabCheck[];
+  metrics: IpcLabMetric[];
+  raw: string;
+  at: number;
+}
+
 export interface SourceResponse {
   path: string;
   totalLines: number;
@@ -148,9 +229,66 @@ export interface SourceResponse {
   lines: Array<{ line: number; text: string }>;
 }
 
+export interface KernelSourceSubsystemStat {
+  name: string;
+  files: number;
+  lines: number;
+}
+
+export interface KernelSourceMetrics {
+  files: number;
+  lines: number;
+  headerFiles: number;
+  headerLines: number;
+  baselineCommit: string;
+  baselineFiles: number;
+  baselineLines: number;
+  deltaLines: number;
+  deltaPct: number;
+  subsystems: KernelSourceSubsystemStat[];
+}
+
+export interface KernelElfSymbolViolation {
+  category: string;
+  symbol: string;
+}
+
+export interface KernelElfSymbolGate {
+  rulesChecked: number;
+  rulesTotal: number;
+  definedSymbols: number;
+  violations: KernelElfSymbolViolation[];
+  passed: boolean;
+}
+
+export interface KernelArchElfMetrics {
+  arch: Arch;
+  elfPath: string;
+  available: boolean;
+  error?: string;
+  mtimeMs: number | null;
+  textBytes: number | null;
+  rodataBytes: number | null;
+  dataBytes: number | null;
+  bssBytes: number | null;
+  baselineTextBytes: number;
+  deltaBytes: number | null;
+  deltaPct: number | null;
+  symbolGate: KernelElfSymbolGate;
+}
+
+export interface KernelMetrics {
+  measuredAt: number;
+  baselineCommit: string;
+  source: KernelSourceMetrics;
+  elf: Record<Arch, KernelArchElfMetrics>;
+}
+
 export type ServerWsMessage =
   | { type: 'snapshot'; snapshot: SessionSnapshot }
+  | { type: 'metrics'; metrics: KernelMetrics }
   | { type: 'terminal'; data: string }
+  | { type: 'terminal_history'; data: string }
   | { type: 'terminal_reset'; arch: Arch; reason: string }
   | { type: 'pulse'; pulse: PulseEvent }
   | {
@@ -168,6 +306,14 @@ export type ServerWsMessage =
       newPid: number | null;
       recoveryMs: number | null;
       raw: string;
+    }
+  | {
+      type: 'avalanche_event';
+      phase: 'started' | 'recovered';
+      killedCount: number;
+      recoveredCount: number;
+      elapsedMs: number | null;
+      command: string;
     }
   | {
       type: 'toast';

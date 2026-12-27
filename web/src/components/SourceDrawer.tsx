@@ -14,21 +14,24 @@ interface SourceDrawerProps {
 }
 
 export function SourceDrawer({ open, title, links, onClose }: SourceDrawerProps) {
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [selection, setSelection] = useState<{ key: string; idx: number }>({
+    key: title,
+    idx: 0,
+  });
   const [data, setData] = useState<SourceResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const firstHlRef = useRef<HTMLDivElement | null>(null);
+
+  const drawerKey = `${title}|${links.map((l) => `${l.path}:${l.label}`).join(',')}`;
+  const activeIdx = selection.key === drawerKey ? selection.idx : 0;
+  const setActiveIdx = (idx: number) => setSelection({ key: drawerKey, idx });
 
   useEffect(() => {
     if (!loading && data && firstHlRef.current) {
       firstHlRef.current.scrollIntoView({ block: 'center', behavior: 'instant' });
     }
   }, [loading, data]);
-
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [title, links]);
 
   const currentLink = links[activeIdx] ?? links[0];
 

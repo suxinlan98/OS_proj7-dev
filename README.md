@@ -128,7 +128,7 @@ make verify-all                                # 环境检查、双架构构建�
 │   ├── tests/          # 测试脚本与示例程序（cmds.sh、hello.c）
 │   └── mkfs/           # xv6fs / FAT32 / initramfs 镜像打包工具
 ├── tests/              # 双架构测试套件、并发调度器（runner/）与测试指南
-├── web/                # 宿主机实机 Web 演示控制台（前端 UI、QEMU PTY 桥接与离线语音讲解）
+├── web/                # 宿主机实机 Web 演示控制台（前端 UI、QEMU PTY 桥接、IPC 机制实验与图文导览）
 ├── docs/               # 系统设计方案、开发日志、架构与基准文档、AI Prompt 归档及答辩材料
 ├── .github/            # 双架构 CI 工作流与静态门禁脚本（check_repo.py）
 ├── Dockerfile          # Ubuntu 24.04 双架构参考开发镜像
@@ -147,7 +147,7 @@ make verify-all                                # 环境检查、双架构构建�
 | [优势与创新点分析](docs/innovation-analysis.md) | 五项核心设计特点、三项工程落地与架构实现差异分析 |
 | [量化性能基准](docs/benchmark.md) | 双架构宏内核 vs 微内核端到端性能对比、内核体量变化与复现步骤 |
 | [AI 辅助开发说明](docs/ai-assisted-development.md) | AI 协作模式、工具使用、人工审查机制与典型开发案例（附 [Prompt 归档](docs/AI_prompts/README.md)） |
-| [Web 控制台方案](docs/web-console.md) | 双架构实机交互控制台、8 进程故障自愈与熔断实验及离线语音放映设计 |
+| [Web 控制台方案](docs/web-console.md) | 双架构实机交互控制台、10 进程（`init` + 9 服务）故障自愈与熔断、IPC 机制实验及交互式图文导览设计 |
 | [测试与验证指南](tests/README.md) | 28 项双架构测试套件说明、并发调度参数与静态门禁 |
 | [答辩 PPT](docs/presentation/汇报PPT.pptx) | 区域赛项目汇报演示文稿 |
 | [开源合规清单](docs/compliance.md) | 开源协议体系、上游基线锚点与逐文件第三方来源（另见 [协作规范](AGENTS.md)） |

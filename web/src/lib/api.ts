@@ -3,6 +3,7 @@
 
 import type {
   Arch,
+  AvalancheResult,
   BenchResult,
   ClientWsMessage,
   CrashLoopResult,
@@ -10,6 +11,9 @@ import type {
   FsEntry,
   InvariantResult,
   InvariantTestId,
+  IpcLabCaseId,
+  IpcLabCaseResult,
+  KernelMetrics,
   KillResult,
   ServerWsMessage,
   ServiceId,
@@ -31,12 +35,21 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const consoleApi = {
-  getState: () => apiFetch<{ snapshot: SessionSnapshot }>('/api/state'),
+  getState: () =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/state'),
 
-  switchArch: (arch: Arch) =>
-    apiFetch<{ snapshot: SessionSnapshot }>('/api/session/arch', {
+  getMetrics: () => apiFetch<{ kernelMetrics: KernelMetrics }>('/api/metrics'),
+
+  switchArch: (arch: Arch, cpus?: number) =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/session/arch', {
       method: 'POST',
-      body: JSON.stringify({ arch }),
+      body: JSON.stringify(cpus !== undefined ? { arch, cpus } : { arch }),
+    }),
+
+  switchCpus: (cpus: number) =>
+    apiFetch<{ snapshot: SessionSnapshot; kernelMetrics: KernelMetrics }>('/api/session/cpus', {
+      method: 'POST',
+      body: JSON.stringify({ cpus }),
     }),
 
   resetSession: () =>
@@ -57,6 +70,15 @@ export const consoleApi = {
       {
         method: 'POST',
         body: JSON.stringify({ service }),
+      }
+    ),
+
+  avalancheKillAll: () =>
+    apiFetch<{ result: AvalancheResult; snapshot: SessionSnapshot }>(
+      '/api/service/avalanche',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
       }
     ),
 
@@ -155,6 +177,12 @@ export const consoleApi = {
     apiFetch<{ result: InvariantResult; snapshot: SessionSnapshot }>('/api/verify/run', {
       method: 'POST',
       body: JSON.stringify({ test }),
+    }),
+
+  runIpcLab: (target: IpcLabCaseId | 'all') =>
+    apiFetch<{ results: IpcLabCaseResult[]; snapshot: SessionSnapshot }>('/api/ipc-lab/run', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
     }),
 
   readSource: (

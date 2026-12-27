@@ -66,4 +66,3 @@ Prompt 按主题分类存放在 `AI_prompts/` 下：
 ## 7. 图示与素材
 
 - [`assets/`](assets/)：README、架构、优势分析和 Web 文档共用的 SVG/PNG 图示。
-- [`../web/public/audio/README.md`](../web/public/audio/README.md)：宿主机侧 Web 控制台的 7 段离线中文讲解音频、`narration.json` 及音频规格说明。

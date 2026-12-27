@@ -71,27 +71,33 @@ export function readRepoSource(
   const allLines = text.split(/\r?\n/);
   const totalLines = allLines.length;
 
-  let highlightStart = opts?.highlightStart;
-  let highlightEnd = opts?.highlightEnd;
+  const finiteInt = (v: number | undefined): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : undefined;
+
+  let highlightStart = finiteInt(opts?.highlightStart);
+  let highlightEnd = finiteInt(opts?.highlightEnd);
 
   // Dynamic symbol anchor resolution keeps source highlights accurate across upstream edits.
   const anchor = opts?.anchor?.trim();
   if (anchor && anchor.length <= 128) {
     const idx = allLines.findIndex((line) => line.includes(anchor));
     if (idx >= 0) {
-      const span = Math.max(1, Math.min(200, Math.floor(opts?.span ?? 32)));
+      const spanVal = finiteInt(opts?.span) ?? 32;
+      const span = Math.max(1, Math.min(200, spanVal));
       highlightStart = idx + 1;
       highlightEnd = Math.min(totalLines, highlightStart + span - 1);
     }
   }
 
-  let startLine = Math.max(1, Math.floor(opts?.startLine ?? 1));
-  let endLine = Math.min(totalLines, Math.floor(opts?.endLine ?? totalLines));
+  const reqStart = finiteInt(opts?.startLine);
+  const reqEnd = finiteInt(opts?.endLine);
+  let startLine = Math.max(1, Math.min(totalLines, reqStart ?? 1));
+  let endLine = Math.max(1, Math.min(totalLines, reqEnd ?? totalLines));
 
   // If no explicit slice was requested and file is long, focus around highlight window
   if (
-    opts?.startLine === undefined &&
-    opts?.endLine === undefined &&
+    reqStart === undefined &&
+    reqEnd === undefined &&
     totalLines > 260 &&
     highlightStart !== undefined
   ) {
