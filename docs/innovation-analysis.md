@@ -56,7 +56,7 @@
 
 **解决的问题。** 块驱动与串口驱动迁出内核后，服务直接操作 MMIO 寄存器与 DMA 缓冲区。如果内核向用户态暴露原始物理地址或允许共享同一 4 KiB PCI BAR 页，权限边界容易被绕过；在无 IOMMU 平台上，一旦驱动崩溃，若未先令硬件停机就释放物理页，野 DMA 将破坏后续复用该页的内核或进程内存。
 
-**设计方案。** 内核彻底移除面向用户态的原始物理地址接口（`dvmmap`），以逻辑 `(dev_id, region)` 映射原语 `dev_map` / `dev_unmap`、纯逻辑描述符 `devinfo`（16 B，零物理地址）与受控总线开关 `dev_ctl(DEV_CTL_SET_BUS_MASTER)` 取而代之；LoongArch64 在启动期由 `la_pci_init()` 一次枚举 Bus 0、为各 BAR 分配页对齐且互不重叠的物理窗口，仅以只读权限（`VM_DEV_RO_PERM`）向属主驱动暴露所属 Function 的单页 ECAM 配置空间。设备所有权（`dev_mask`）、硬件 IRQ（`irq_mask`）与固定物理内存权限（`SYSCALL_MASK_PMEM`）均通过 `proc_priv` 配合全局独占位图（`claimed_devs` / `claimed_irqs`）按需独占授予；`pmem.c` 保持为纯固定物理内存分配器（零设备耦合、零延迟隔离池），向驱动返回剥离直接映射掩码后的逐页总线地址构造 Scatter-Gather 链。进程退出时 `kexit()` 严格按序执行 `ipc_proc_clear_image()` → `ipc_proc_close_caps()` → `irq_proc_exit()` → `devmap_exit_cleanup()`（逐个持有 `dev_id` 调用 `hal_dev_quiesce_dma(dev_id)`）→ `devmap_cleanup()` → `pmem_cleanup()` → `releaseproc_mem()` → `priv_release_locked(p, failed_devs)` → `dead_queue` 非阻塞通知。
+**设计方案。** 内核移除面向用户态的原始物理地址接口（`dvmmap`），以逻辑 `(dev_id, region)` 映射原语 `dev_map` / `dev_unmap`、逻辑描述符 `devinfo`（16 B，不含物理地址）与受控总线开关 `dev_ctl(DEV_CTL_SET_BUS_MASTER)` 取而代之；LoongArch64 在启动期由 `la_pci_init()` 一次枚举 Bus 0、为各 BAR 分配页对齐且互不重叠的物理窗口，仅以只读权限（`VM_DEV_RO_PERM`）向属主驱动暴露所属 Function 的单页 ECAM 配置空间。设备所有权（`dev_mask`）、硬件 IRQ（`irq_mask`）与固定物理内存权限（`SYSCALL_MASK_PMEM`）均通过 `proc_priv` 配合全局独占位图（`claimed_devs` / `claimed_irqs`）按需独占授予；`pmem.c` 作为独立的固定物理内存分配器（与具体设备解耦），向驱动返回剥离直接映射掩码后的逐页总线地址构造 Scatter-Gather 链。进程退出时 `kexit()` 严格按序执行 `ipc_proc_clear_image()` → `ipc_proc_close_caps()` → `irq_proc_exit()` → `devmap_exit_cleanup()`（逐个持有 `dev_id` 调用 `hal_dev_quiesce_dma(dev_id)`）→ `devmap_cleanup()` → `pmem_cleanup()` → `releaseproc_mem()` → `priv_release_locked(p, failed_devs)` → `dead_queue` 非阻塞通知。
 
 **实现亮点。** 将零物理地址暴露的逻辑设备映射、页对齐 PCI BAR、IRQ 独占授权、退出前按设备硬件 DMA 静默回读确认与故障硬件熔断串成内核强制闭环：RISC-V 写 VirtIO `status=0` 栅栏回读确认，LoongArch64 凭 `la_pci_init()` 缓存的唯一 VirtIO-blk Function 以 O(1) 清除 `PCI_COMMAND_MASTER` 并回读确认；若任一设备静默确认失败（`< 0`），`priv_release_locked()` 将其 `(1U << dev_id)` 位永久保留在 `claimed_devs` 中直接熔断该故障硬件，拒绝后续任何进程重申领（见图 3）。
 
@@ -94,7 +94,7 @@
 
 将进程管理、定时器、VFS、三类文件系统和外设驱动全面迁出内核的同时保持双架构与全部原有语义兼容，核心难点在于让 9 个独立服务在最小权限与严格 DAG 约束下长期稳定协同。
 
-当前 `init` 内嵌只读 `services.cpio` 封装全部 9 个常驻服务：`procd` 承载 POSIX 进程树与流式 ELF64 装载；`timerd` 独占 `SYS_timer_ctl` 并以动态 OOM 安全最小堆服务 `pause()` 与监管定时；`vfsd` 以 4 KiB 页分块池化维护 FD、管道、挂载表、`ETXTBSY` 与树形 `dcache`；`xv6fsd`、`ext2d`、`fat32d` 各自维护私有 O(1) 哈希 `bcache` 与异步写流水线，通过统一 15 类 `fs_abi` 操作与 `vfsd` 协作；`virtio_diskd` 零架构条件编译适配 RV64 VirtIO-MMIO 与 LA64 VirtIO-PCI Modern，并依据 64 位 `BLK_SLICE_BADGE(start, count)` 强制隔离逻辑磁盘切片；`consoled` 与 `uartd` 拆分为零特权零反链行规程与独占硬件驱动。
+当前 `init` 内嵌只读 `services.cpio` 封装全部 9 个常驻服务：`procd` 承载 POSIX 进程树与流式 ELF64 装载；`timerd` 独占 `SYS_timer_ctl` 并以动态 OOM 安全最小堆服务 `pause()` 与监管定时；`vfsd` 以 4 KiB 页分块池化维护 FD、管道、挂载表、`ETXTBSY` 与树形 `dcache`；`xv6fsd`、`ext2d`、`fat32d` 各自维护私有 O(1) 哈希 `bcache` 与异步写流水线，通过统一 15 类 `fs_abi` 操作与 `vfsd` 协作；`virtio_diskd` 无架构条件编译地适配 RV64 VirtIO-MMIO 与 LA64 VirtIO-PCI Modern，并依据 64 位 `BLK_SLICE_BADGE(start, count)` 强制隔离逻辑磁盘切片；`consoled` 与 `uartd` 拆分为无特权行规程服务与独占硬件串口驱动。
 
 核心实现见 [procd.c](../src/user/srv/procd.c#L1192)、[timerd.c](../src/user/srv/timerd.c#L251)、[fs_server.c](../src/user/srv/fs_server.c#L645)、[fs_abi.h](../src/abi/fs_abi.h#L91)、[xv6fsd.c](../src/user/srv/xv6fsd.c#L1457)、[ext2d.c](../src/user/srv/ext2d.c#L2747)、[fat32d.c](../src/user/srv/fat32d.c#L2734) 与 [virtio_diskd.c](../src/user/srv/virtio_diskd.c#L937)，静态门禁与双架构回归入口见 [check_repo.py](../.github/scripts/check_repo.py#L78) 与 [run_parallel.py](../tests/runner/run_parallel.py#L308)。
 

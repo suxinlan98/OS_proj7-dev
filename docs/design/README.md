@@ -5,6 +5,7 @@
 ## 文件结构
 
 - `design-proposal.md`：完整可编辑 Markdown 正文，包含目录链接和全部图表引用。
+- `design-proposal.pdf`：正式审阅与归档 PDF 版本，已嵌入全部 20 张图表。
 - `design-proposal.docx`：对应的 Word 可编辑版，已嵌入全部 20 张图表。
 - `figures/fig01` 至 `figures/fig10`：10 张系统机制示意图（已同步至 9 服务微内核与 `CREATED`/`FROZEN` 预启动装配、动态 `kpool`、Console 异步解耦及分级恢复边界）。
 - `figures/chart01` 至 `figures/chart10`：10 张双架构性能、体量、IPC 微基准、服务 MTTR、SMP 多核扩展与控制变量公平对照（`macro-ctrl`）隔离税对比图（提供 PNG 与 SVG）。
