@@ -24,7 +24,7 @@
 
 ### 1. 视觉与空间约束（Braun Instrument 定稿）
 - **美学与直观平衡**：采用博朗工业精密仪表风——暖灰阳极氧化铝机身（`#E8E7E2` / `#F6F5F1`）、纯墨黑（`#1A1A18`）、博朗国际橙（`#EA580C`，专用于当前选中链路与故障焦点）、沉静翠绿（`#15803D` / `#22C55E`，专用于健康指示与 `CAP_N` 异步通知）。克制用色但**绝不为了极简隐藏层级与 IPC 语义**。
-- **双段式单屏骨架**：`50px 顶部仪表栏`（含四视图切换、`1× / 0.3× 慢动作` 开关、`架构导览` 开关、`RV64 / LA64` 切换与实读 TCB 徽章）+ `全高核心双模块工作区（MOD.A 左 61% · MOD.B 右 39% 始终常驻）`，去除冗余底栏以最大化拓扑与终端可视面积。
+- **双段式单屏骨架**：`50px 顶部仪表栏`（含四视图切换、`1× / 0.3× 慢动作` 开关、`架构导览` 开关、`RV64 / LA64` 切换、SMP 核数选择 `1/2/3/4/6/8 核` 与实读 TCB 徽章）+ `全高核心双模块工作区（MOD.A 左 61% · MOD.B 右 39% 始终常驻）`，去除冗余底栏以最大化拓扑与终端可视面积。
 - **硬件感知双架构切换（`RV64` ↔ `LA64`）**：拨动右上角架构开关即切换真实 QEMU 进程（`qemu-system-riscv64` / `qemu-system-loongarch64`，均 `-smp 3`），同步联动更新界面全部平台实证信息（TCB `.text` 与 `FS/驱动` 符号门禁均实时解析磁盘已编译 ELF，冷启动耗时来自本次 QEMU 实测）：
   - **`RV64`**：`Sv39` · `VirtIO-MMIO v2` · `PLIC` · `128M` · `MMIO Status=0 复位回读静默`；
   - **`LA64`**：`4 级页表` · `VirtIO-PCI Modern` · `EXTIOI` · `1G` · `PCI Bus Master=0 回读静默`。
@@ -70,7 +70,7 @@
 - 前端同时展示客机真实 `uptime()` ticks（10 Hz）与服务端 UART 流式实测宿主机 `wallMs`，并渲染含真实子进程 PID 与拦截标记的交互式 SVG 泳道图与源码直达入口。
 
 ### 6. 常驻右模块 `MOD.B // LIVE QEMU PTY`
-- 暖炭黑（`#1A1A18`）`xterm.js` 真实伪终端，标头显示绿色在线点、`RV64/LA64 · SMP 3` 与真实冷启动耗时；高亮关键输出行（`init: restarted ...`、`crash loop detected`、回读校验与测试结果）。
+- 暖炭黑（`#1A1A18`）`xterm.js` 真实伪终端，标头显示绿色在线点、`RV64/LA64 · SMP <N>` 与真实冷启动耗时；高亮关键输出行（`init: restarted ...`、`crash loop detected`、回读校验与测试结果）。
 - 底部保留常用键帽（`⌘ 快捷指令`、`mount 三卷`、`ps`）与 `RESET`，并内置可展开的**分类快捷指令集（31 条实机命令，按「系统进程 / 三卷存储 / IPC 安全 / 故障自愈 / 性能回归」5 类分组）**，点击即可向实机下发并同步刷新左栏拓扑、视图 `03`/`04` 状态。
 
 ---
@@ -157,7 +157,7 @@ web/
    - 命令拼接严格使用 `;` 或逐条顺序执行，绝不使用 `&&` 或外壳引号；
    - `fs-bridge.ts` 对文件名与路径白名单校验（`^[A-Za-z0-9._/-]+$`）杜绝命令注入；
    - 文件内容写入采用 `cat > <path>` + 分块写入正文 + 发送 `Ctrl-D (\x04)` EOF（复用 `src/user/srv/consoled.c` 原生规范行规程），突破单行 128 B 与空格限制，且不新增任何客机工具。
-4. **隔离临时磁盘副本与进程组清理**：每个 Web 会话按 [tests/runner/run_qemu_case.py](../tests/runner/run_qemu_case.py) 相同机制使用 `cp --reflink=auto` 生成独立临时 `fs.img` 副本，调用 `make -C src ARCH=<arch> CPUS=3 qemu-prebuilt` 启动；切换架构、点击 `RESET` 或关闭浏览器/服务端时按进程组（PGID）彻底终止 QEMU 并回收临时镜像，绝不污染 `build/<arch>/fs.img` 或残留孤儿进程。
+4. **隔离临时磁盘副本与进程组清理**：每个 Web 会话按 [tests/runner/run_qemu_case.py](../tests/runner/run_qemu_case.py) 相同机制使用 `cp --reflink=auto` 生成独立临时 `fs.img` 副本，调用 `make -C src ARCH=<arch> CPUS=<N> qemu-prebuilt` 启动（默认 `3` 核，支持顶栏 `1/2/3/4/6/8` 核动态切换与 `POST /api/session/cpus`）；切换架构、核数、点击 `RESET` 或关闭浏览器/服务端时按进程组（PGID）彻底终止 QEMU 并回收临时镜像，绝不污染 `build/<arch>/fs.img` 或残留孤儿进程。
 5. **只读源码安全边界与仓库门禁**：`source-reader.ts` 仅允许读取规范化路径位于 `src/` 内的只读源码文件；落地时保持 `python3 .github/scripts/check_repo.py` 与 `make verify-all` 全绿，新增源码遵循 BSD-2-Clause 并在 [compliance.md](compliance.md) 登记前端依赖。
 
 ---
